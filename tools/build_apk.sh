@@ -7,6 +7,8 @@ APP="$ROOT/app"
 BUILD="$ROOT/build/apk"
 DIST="$ROOT/dist"
 VENDOR="$ROOT/tools/vendor"
+VERSION="1.6.0"
+APK_NAME="jingji-dadan-$VERSION.apk"
 
 ANDROID_JAR="/usr/lib/android-sdk/platforms/android-23/android.jar"
 AAPT="$(command -v aapt)"
@@ -22,6 +24,9 @@ fi
 rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/assets" "$DIST" "$ANDROID/signing"
 cp "$APP/index.html" "$APP/style.css" "$APP/logic.js" "$APP/app.js" "$BUILD/assets/"
+for extra in open.html manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png robots.txt; do
+  if [[ -f "$APP/$extra" ]]; then cp "$APP/$extra" "$BUILD/assets/"; fi
+done
 
 KEY_PEM="$ANDROID/signing/release-key.pem"
 KEY_PK8="$ANDROID/signing/release-key.pk8"
@@ -90,14 +95,14 @@ java -Xmx512m -cp "$VENDOR/apksigner.jar:$VENDOR/apksig.jar" \
   --key "$KEY_PK8" \
   --cert "$CERT" \
   --min-sdk-version 23 \
-  --out "$BUILD/jingji-dadan-1.2.1.apk" \
+  --out "$BUILD/$APK_NAME" \
   "$BUILD/aligned.apk"
 
 java -Xmx512m -cp "$VENDOR/apksigner.jar:$VENDOR/apksig.jar" \
   com.android.apksigner.ApkSignerTool verify \
   --verbose --print-certs \
-  "$BUILD/jingji-dadan-1.2.1.apk" > "$BUILD/verify.txt"
+  "$BUILD/$APK_NAME" > "$BUILD/verify.txt"
 
-cp "$BUILD/jingji-dadan-1.2.1.apk" "$DIST/jingji-dadan-1.2.1.apk"
-echo "输出：$DIST/jingji-dadan-1.2.1.apk"
+cp "$BUILD/$APK_NAME" "$DIST/$APK_NAME"
+echo "输出：$DIST/$APK_NAME"
 grep -E "Verified using|Verifies|Signer #1 certificate DN|Signer #1 certificate SHA-256 digest" "$BUILD/verify.txt" || true

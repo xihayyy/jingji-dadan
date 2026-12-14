@@ -114,6 +114,31 @@ function waitFor(check, timeout) {
   });
 }
 
+function jsonResponse(data, status) {
+  const text = JSON.stringify(data == null ? {} : data);
+  return {
+    ok: !status || (status >= 200 && status < 300),
+    status: status || 200,
+    text: () => Promise.resolve(text)
+  };
+}
+
+function installFetch(w, handler) {
+  const calls = [];
+  w.fetch = function (url, init) {
+    const method = String((init && init.method) || 'GET').toUpperCase();
+    let body = null;
+    if (init && init.body) {
+      try { body = JSON.parse(init.body); } catch (err) { body = init.body; }
+    }
+    const call = { url: String(url), method, body };
+    calls.push(call);
+    const result = handler ? handler(call) : {};
+    return Promise.resolve(jsonResponse(result));
+  };
+  return calls;
+}
+
 async function main() {
   await test('初始首页为空，市场价和两位接单人默认可用', () => {
     const { dom, d, w } = createApp();
@@ -126,7 +151,9 @@ async function main() {
     assert.match(el(d, '#marketContent').textContent, /标类/);
     click(d, '[data-tab="me"]');
     assert.equal(d.querySelectorAll('.user-card').length, 2);
-    assert.match(el(d, '#meContent').textContent, /还没有优惠券/);
+    assert.equal(d.querySelectorAll('#meContent .coupon-row').length, 7);
+    assert.match(el(d, '#meContent').textContent, /会员无门槛-5/);
+    assert.match(el(d, '#meContent').textContent, /代练通 ID 未绑定/);
     click(d, '[data-tab="stats"]');
     assert.match(el(d, '#statsContent').textContent, /本月还没有可统计的收入/);
     assert.equal(d.querySelectorAll('.compare-row').length, 2);
@@ -134,7 +161,7 @@ async function main() {
   });
 
   await test('记一笔：选人、市场价、+-计算、渠道自动手续费、优惠券和保存', () => {
-    const { dom, d, w } = createApp();
+    const { dom, d, w } = createApp(seedState({ coupons: [] }));
     click(d, '#fabAdd');
     assert.ok(el(d, '#recordOverlay').classList.contains('open'));
     click(d, '#recUsers [data-user-id="u2"]');
@@ -443,6 +470,7 @@ async function main() {
     const payload = JSON.parse(exported.content);
     assert.equal(payload.format, 'jingji-dadan-backup');
     assert.equal(payload.records.length, 1);
+    assert.ok(payload.profile && typeof payload.profile === 'object');
 
     const importState = seedState({
       users: [{ id: 'u1', name: '甲' }, { id: 'u2', name: '乙' }],
@@ -471,7 +499,7 @@ async function main() {
     after = stored(w);
     assert.equal(after.users[0].name, '接单人A');
     assert.equal(after.prices.length, 17);
-    assert.equal(after.coupons.length, 0);
+    assert.equal(after.coupons.length, 7);
     assert.equal(after.records.length, 0);
     dom.window.close();
   });
@@ -791,6 +819,49 @@ async function main() {
     dom.window.close();
   });
 
+  await test('个人主页可设置昵称、代练通 ID、微信号和渠道邮箱，邮箱必填', () => {
+    const { dom, d, w } = createApp(seedState());
+    click(d, '[data-tab="me"]');
+    assert.match(el(d, '#meContent').textContent, /代练通 ID 未绑定/);
+    click(d, '#meContent [data-action="open-profile"]');
+    assert.ok(el(d, '#profileOverlay').classList.contains('open'));
+    assert.match(el(d, '#profileBody').textContent, /还没有个性签名/);
+    click(d, '#profileBody [data-action="edit-profile"]');
+    setInput(w, '#profileNickname', '阿凯');
+    setInput(w, '#profileDlId', 'DL-998877');
+    setInput(w, '#profileBio', '只打算位，不接急单');
+    setInput(w, '#profileWechat', 'wx_kai');
+    click(d, '#profileBody [data-action="save-profile"]');
+    assert.equal(el(d, '#profileError').hidden, false);
+    assert.match(el(d, '#profileError').textContent, /至少添加 1 个有效的渠道邮箱/);
+    setInput(w, '#profileBody .profile-email-input', 'Kai@Example.com');
+    click(d, '#profileBody [data-profile-email-add]');
+    assert.equal(d.querySelectorAll('#profileBody .profile-email-input').length, 2);
+    const emailInputs = d.querySelectorAll('#profileBody .profile-email-input');
+    setInput(w, emailInputs[1], 'Backup@Example.com');
+    click(d, '#profileBody [data-profile-email-add]');
+    assert.equal(d.querySelectorAll('#profileBody .profile-email-input').length, 3);
+    click(d, '#profileBody [data-profile-email-remove="2"]');
+    assert.equal(d.querySelectorAll('#profileBody .profile-email-input').length, 2);
+    click(d, '#profileBody [data-action="save-profile"]');
+    const saved = stored(w).profile;
+    assert.equal(saved.nickname, '阿凯');
+    assert.equal(saved.dlId, 'DL-998877');
+    assert.equal(saved.bio, '只打算位，不接急单');
+    assert.equal(saved.wechatId, 'wx_kai');
+    assert.deepEqual(saved.emails, ['kai@example.com', 'backup@example.com']);
+    assert.equal(d.querySelector('#profileOverlay').classList.contains('open'), true);
+    assert.match(el(d, '#profileBody').textContent, /DL-998877/);
+    assert.match(el(d, '#profileBody').textContent, /只打算位，不接急单/);
+    assert.match(el(d, '#profileBody').textContent, /微信号：wx_kai/);
+    assert.match(el(d, '#profileBody').textContent, /渠道邮箱：kai@example.com/);
+    assert.match(el(d, '#profileBody').textContent, /渠道邮箱：backup@example.com/);
+    assert.match(el(d, '#meContent').textContent, /代练通 ID：DL-998877/);
+    click(d, '#profileOverlay [data-close="profile"]');
+    assert.equal(d.querySelector('#profileOverlay').classList.contains('open'), false);
+    dom.window.close();
+  });
+
   await test('关于页检查更新、显示下载并调用原生桥接', () => {
     const calls = { check: 0, downloads: [], urls: [] };
     const { dom, d, w } = createApp(null, (win) => {
@@ -802,28 +873,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v1\.2\.1/);
+    assert.match(el(d, '#meContent').textContent, /v1\.6\.0/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v1.3.0',
-      name: 'v1.3.0',
+      tag_name: 'v1.7.0',
+      name: 'v1.7.0',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-1.3.0.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.3.0/jingji-dadan-1.3.0.apk'
+        name: 'jingji-dadan-1.7.0.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.7.0/jingji-dadan-1.7.0.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.3\.0/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.7\.0/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.3.0.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.7.0.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -836,6 +907,199 @@ async function main() {
     click(d, '#meContent [data-action="check-update"]');
     w.__onUpdateResult(JSON.stringify({ ok: false, error: '检查更新失败，请检查网络后重试' }));
     assert.match(el(d, '#meContent').textContent, /检查更新失败/);
+    dom.window.close();
+  });
+
+  await test('启动后自动检查新版', async () => {
+    let checks = 0;
+    const { dom, d, w } = createApp(null, (win) => {
+      win.__native = {
+        checkUpdate() { checks += 1; }
+      };
+    });
+    await waitFor(() => checks === 1, 2000);
+    assert.equal(checks, 1);
+    dom.window.close();
+  });
+
+  await test('性能面板支持 60/120/144/165Hz 与性能模式切换', async () => {
+    const calls = { rates: [], modes: [] };
+    let currentRate = 120;
+    let currentMode = 'balanced';
+    const { dom, d, w } = createApp(null, (win) => {
+      win.__native = {
+        getPerformanceState() {
+          return JSON.stringify({
+            supported: true, rates: [60, 120, 144, 165], current: currentRate, mode: currentMode
+          });
+        },
+        setRefreshRate(rate) {
+          calls.rates.push(rate);
+          currentRate = rate;
+        },
+        setPerformanceMode(mode) {
+          calls.modes.push(mode);
+          currentMode = mode;
+        }
+      };
+    });
+    click(d, '[data-tab="me"]');
+    const text = el(d, '#meContent').textContent;
+    for (const rate of ['60Hz', '120Hz', '144Hz', '165Hz']) {
+      assert.match(text, new RegExp(rate));
+    }
+    assert.equal(el(d, '#meContent [data-refresh-rate="120"]').classList.contains('active'), true);
+
+    click(d, '#meContent [data-refresh-rate="165"]');
+    await waitFor(() => calls.rates.length === 1);
+    assert.equal(calls.rates[0], 165);
+    await waitFor(() => el(d, '#meContent [data-refresh-rate="165"]').classList.contains('active'));
+
+    click(d, '#meContent [data-perf-mode="performance"]');
+    await waitFor(() => calls.modes.length === 1);
+    assert.equal(calls.modes[0], 'performance');
+    await waitFor(() => el(d, '#meContent [data-perf-mode="performance"]').classList.contains('active'));
+    assert.match(el(d, '#meContent').textContent, /性能/);
+    dom.window.close();
+  });
+
+  await test('六个独立模块：商城在第三位且游客下单会跳转登录', () => {
+    const { dom, d } = createApp(null, (win) => { installFetch(win); });
+    const tabs = Array.from(d.querySelectorAll('.tab-btn')).map((node) => node.getAttribute('data-tab'));
+    assert.deepEqual(tabs, ['ledger', 'stats', 'mall', 'community', 'market', 'me']);
+    click(d, '[data-tab="mall"]');
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
+    assert.match(el(d, '#mallContent').textContent, /商城与代练账本完全分开/);
+    assert.match(el(d, '#mallContent').textContent, /商城下单必须注册账号/);
+    assert.match(el(d, '#mallContent').textContent, /合作入驻申请/);
+    assert.doesNotMatch(el(d, '#ledgerContent').textContent, /预约下单/);
+    click(d, '#mallContent [data-action="mall-order"]');
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'me');
+    assert.match(el(d, '#toast').textContent, /商城下单必须注册账号/);
+    click(d, '[data-tab="community"]');
+    assert.doesNotMatch(el(d, '#communityContent').textContent, /预约下单/);
+    assert.match(el(d, 'header').textContent, /鲸记/);
+    dom.window.close();
+  });
+
+  await test('游客可提交合作入驻申请，不写入代练账本', async () => {
+    const calls = [];
+    const { dom, d, w } = createApp(null, (win) => {
+      installFetch(win, (call) => {
+        if (call.method === 'POST' && call.url === '/api/mall/applications') {
+          calls.push(call);
+          return { ok: true, id: 9, createdAt: '2026-12-15T00:00:00Z' };
+        }
+        return {};
+      });
+    });
+    click(d, '[data-tab="mall"]');
+    click(d, '#mallContent [data-action="toggle-mall-apply"]');
+    assert.ok(el(d, '#mallApplyName'));
+    setInput(w, '#mallApplyName', '阿凯工作室');
+    setInput(w, '#mallApplyContact', 'wx-kai-2026');
+    setChange(w, '#mallApplyKind', '工作室合作');
+    setInput(w, '#mallApplyNote', '可以长期供货');
+    click(d, '#mallContent [data-action="submit-mall-apply"]');
+    await waitFor(() => /合作入驻申请已提交/.test(el(d, '#mallContent').textContent));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.name, '阿凯工作室');
+    assert.equal(calls[0].body.contact, 'wx-kai-2026');
+    assert.equal(calls[0].body.kind, '工作室合作');
+    assert.equal(calls[0].body.note, '可以长期供货');
+    const saved = stored(w);
+    assert.equal(saved ? saved.records.length : 0, 0);
+    dom.window.close();
+  });
+
+  await test('游客体验到期后阻止新增记账但现有页面仍可查看', () => {
+    const { dom, d, w } = createApp(null, (win) => {
+      win.localStorage.setItem('jingji.guest.firstUse.v1', String(Date.now() - 10 * 24 * 60 * 60 * 1000));
+    });
+    assert.match(el(d, '#ledgerContent').textContent, /游客体验期已结束/);
+    click(d, '#fabAdd');
+    assert.equal(el(d, '#recordOverlay').classList.contains('open'), false);
+    assert.match(el(d, '#toast').textContent, /游客体验期已结束/);
+    assert.equal(d.querySelectorAll('.screen.active').length, 1);
+    dom.window.close();
+  });
+
+  await test('已登录用户发帖会携带完整标题和正文', async () => {
+    let posts = [];
+    const calls = [];
+    const { dom, d, w } = createApp(null, (win) => {
+      win.localStorage.setItem('jingji.auth.v1', JSON.stringify({
+        token: 'test-token-0123456789abcdef0123456789',
+        username: 'tester',
+        role: 'user',
+        badge: 'gold',
+        badgeLabel: '黄金打手',
+        vipUntil: '',
+        vipActive: false,
+        unreadMessages: 0
+      }));
+      installFetch(win, (call) => {
+        calls.push(call);
+        if (call.url.startsWith('/api/me')) return { version: 0, unchanged: true };
+        if (call.url.startsWith('/api/community/posts')) {
+          if (call.method === 'POST') {
+            posts = [{
+              id: 1,
+              title: call.body.title,
+              content: call.body.content,
+              author: { username: 'tester', badge: 'gold', badgeLabel: '黄金打手' },
+              replyCount: 0,
+              createdAt: '2026-12-15T00:00:00Z'
+            }];
+            return { ok: true, id: 1 };
+          }
+          return { posts };
+        }
+        return {};
+      });
+    });
+    click(d, '[data-tab="community"]');
+    await waitFor(() => !/正在加载/.test(el(d, '#communityContent').textContent));
+    click(d, '#btnNewPost');
+    setInput(w, '#communityTitle', '发帖测试');
+    setInput(w, '#communityPostContent', '这是一条完整的社区正文');
+    click(d, '#communityContent [data-action="create-post"]');
+    await waitFor(() => /发帖测试/.test(el(d, '#communityContent').textContent));
+    const posted = calls.find((call) => call.method === 'POST' && call.url === '/api/community/posts');
+    assert.ok(posted);
+    assert.equal(posted.body.title, '发帖测试');
+    assert.equal(posted.body.content, '这是一条完整的社区正文');
+    assert.doesNotMatch(el(d, '#communityContent').textContent, /正在加载/);
+    dom.window.close();
+  });
+
+  await test('反馈弹层提交后保存工单并显示成功提示', async () => {
+    const calls = [];
+    const { dom, d, w } = createApp(null, (win) => {
+      installFetch(win, (call) => {
+        calls.push(call);
+        if (call.method === 'POST' && call.url === '/api/feedback') {
+          return { ticket: 'ticket-0123456789abcdef' };
+        }
+        if (call.method === 'POST' && call.url === '/api/feedback/list') {
+          return { items: [], retentionHours: 168 };
+        }
+        return {};
+      });
+    });
+    click(d, '[data-tab="me"]');
+    click(d, '#meContent [data-action="open-feedback"]');
+    assert.equal(el(d, '#feedbackOverlay').classList.contains('open'), true);
+    setInput(w, '#feedbackContent', '申请一个合作入驻入口');
+    click(d, '#feedbackBody [data-action="submit-feedback"]');
+    await waitFor(() => /反馈已提交/.test(el(d, '#feedbackBody').textContent));
+    const posted = calls.find((call) => call.method === 'POST' && call.url === '/api/feedback');
+    assert.ok(posted);
+    assert.equal(posted.body.category, '功能建议');
+    assert.equal(posted.body.content, '申请一个合作入驻入口');
+    assert.equal(posted.body.appVersion, '1.6.0');
+    assert.ok(String(posted.body.deviceId || '').length >= 8);
+    assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
   });
 

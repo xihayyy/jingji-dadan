@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a3d33">
+  <title>鲸记·打单 管理端</title>
+  <link rel="stylesheet" href="admin.css?v=1.02">
+</head>
+<body>
+  <div class="login-view" id="loginView">
+    <section class="login-card">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">王</span>
+        <span class="brand-text">
+          <strong>鲸记·打单</strong>
+          <small>管理端 v1.02</small>
+        </span>
+      </div>
+      <h1>管理员登录</h1>
+      <p class="login-lead">登录后可查看服务器上所有用户的打单数据，并重置密码或删除普通账号。</p>
+      <label class="field-block">
+        <span class="field-label">管理员账号</span>
+        <input class="field-input" id="loginUser" type="text" maxlength="24" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="管理员用户名">
+      </label>
+      <label class="field-block">
+        <span class="field-label">密码</span>
+        <input class="field-input" id="loginPass" type="password" maxlength="128" autocomplete="current-password" placeholder="管理员密码">
+      </label>
+      <p class="form-error" id="loginError" role="alert" hidden></p>
+      <button class="primary-btn login-btn" id="loginBtn" type="button">登录管理端</button>
+      <p class="login-foot">仅管理员账号可用 · 忘记密码请联系服务器维护者</p>
+    </section>
+  </div>
+
+  <div class="app-view" id="appView" hidden>
+    <header class="topbar">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">王</span>
+        <span class="brand-text">
+          <strong>鲸记·打单 管理端</strong>
+          <small>管理员系统 v1.02</small>
+        </span>
+      </div>
+      <div class="top-actions">
+        <span class="live-status" id="liveStatus"></span>
+        <span class="who" id="whoami"></span>
+        <button class="ghost-btn sm" type="button" data-action="change-my-password">修改密码</button>
+        <button class="ghost-btn sm" type="button" data-action="logout">退出</button>
+      </div>
+    </header>
+    <nav class="admin-nav" id="adminNav" aria-label="管理端功能">
+      <button type="button" class="nav-btn active" data-action="switch-view" data-view="dashboard">概览</button>
+      <button type="button" class="nav-btn" data-action="switch-view" data-view="feedback">反馈</button>
+      <button type="button" class="nav-btn" data-action="switch-view" data-view="verifications">认证</button>
+      <button type="button" class="nav-btn" data-action="switch-view" data-view="welfare">福利</button>
+      <button type="button" class="nav-btn" data-action="switch-view" data-view="announcements">公告</button>
+      <button type="button" class="nav-btn" data-action="switch-view" data-view="mall">商城</button>
+    </nav>
+    <main class="main" id="main">
+      <div class="loading-card">正在加载管理数据…</div>
+    </main>
+  </div>
+
+  <div class="modal-root" id="modalRoot" hidden>
+    <div class="modal-backdrop" data-modal-close></div>
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <h2 id="modalTitle"></h2>
+      <div class="modal-body" id="modalBody"></div>
+      <p class="form-error" id="modalError" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button class="ghost-btn" type="button" data-modal-close>取消</button>
+        <button class="primary-btn" id="modalConfirm" type="button">确定</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/logic.js?v=1.6.0"></script>
+  <script src="admin.js?v=1.02"></script>
+</body>
+</html>

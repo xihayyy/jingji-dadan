@@ -15,3 +15,5 @@ android/signing/*.keystore
 *.iml
 .idea/
 .vscode/
+
+__pycache__/

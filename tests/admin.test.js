@@ -1,0 +1,641 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { JSDOM } = require('jsdom');
+const L = require('../app/logic.js');
+
+const ROOT = path.resolve(__dirname, '..');
+const HTML = fs.readFileSync(path.join(ROOT, 'admin/index.html'), 'utf8')
+  .replace(/<script src="[^"]+"><\/script>/g, '');
+const LOGIC = fs.readFileSync(path.join(ROOT, 'app/logic.js'), 'utf8');
+const ADMIN = fs.readFileSync(path.join(ROOT, 'admin/admin.js'), 'utf8');
+
+let passed = 0;
+async function test(name, fn) {
+  await fn();
+  passed += 1;
+  console.log('  ok  ' + name);
+}
+
+function waitFor(check, timeout) {
+  const limit = Date.now() + (timeout || 1500);
+  return new Promise((resolve, reject) => {
+    function tick() {
+      try {
+        if (check()) return resolve();
+      } catch (err) {
+        return reject(err);
+      }
+      if (Date.now() > limit) return reject(new Error('等待超时'));
+      setTimeout(tick, 10);
+    }
+    tick();
+  });
+}
+
+function createMock() {
+  const now = new Date().toISOString();
+  const profile = { nickname: '阿凯', dlId: 'DL-998877', bio: '只打算位', avatar: 'data:image/jpeg;base64,AAAA' };
+  const data = {
+    version: 3,
+    users: [{ id: 'u1', name: '接单人A' }, { id: 'u2', name: '接单人B' }],
+    coupons: [{ id: 'c1', name: '50-3', amountCents: 300, createdAt: 1 }],
+    prices: [{ id: 'p1', service: '排位上星', rank: '星耀', unit: '星', minCents: 1000, maxCents: 2500 }],
+    records: [
+      {
+        id: 'r1', userId: 'u1', date: L.todayYmd(), createdAt: 100,
+        service: '排位上星', rank: '星耀', title: '老板号', qty: 3, unit: '星',
+        channel: '代练妈妈', channelType: '公共频道',
+        amountCents: 3600, feeCents: 400, couponDeductionCents: 0, note: '测试备注'
+      },
+      {
+        id: 'r2', userId: 'u2', date: L.todayYmd(), createdAt: 200,
+        service: '陪练', rank: '娱乐', amountCents: 5000, feeCents: 0, couponDeductionCents: 0, voided: true
+      }
+    ],
+    profile
+  };
+  const summary = {
+    id: 2, username: '阿凯', role: 'user', dlId: 'DL-998877', nickname: '阿凯', bio: '只打算位',
+    hasAvatar: true, createdAt: now, updatedAt: now, version: 3,
+    isFormal: true, accountClass: 'formal', isBanned: false,
+    recordCount: 1, voidedCount: 1, amountCents: 3600, feeCents: 400,
+    couponDeductionCents: 0, netCents: 3200, couponCount: 1, priceCount: 1, memberCount: 2
+  };
+  const adminUser = {
+    id: 1, username: 'admin', role: 'admin', dlId: '', nickname: '', bio: '',
+    hasAvatar: false, createdAt: now, updatedAt: now, version: 0,
+    isFormal: false, accountClass: 'guest', isBanned: false,
+    recordCount: 0, voidedCount: 0, amountCents: 0, feeCents: 0,
+    couponDeductionCents: 0, netCents: 0, couponCount: 0, priceCount: 0, memberCount: 0
+  };
+  const mock = {
+    calls: [], data, profile, users: [adminUser, summary], unread: 1, token: 'A'.repeat(43),
+    deviceLimit: 2,
+    feedback: [{
+      id: 31, userId: 2, category: '功能建议', content: '希望增加批量导出功能',
+      contact: 'wx-kai-2026', appVersion: '1.6.0', status: 'open', replies: [],
+      createdAt: now, updatedAt: now, archived: false, resolvedAt: '', expiresAt: '',
+      user: summary
+    }],
+    feedbackArchive: [],
+    welfareLog: [],
+    mallApps: [{
+      id: 11, name: '阿凯工作室', contact: 'wx-kai-2026', kind: '工作室合作', note: '可以长期供货',
+      status: 'pending', adminNote: '', createdAt: now, handledAt: '',
+      user: { id: 2, username: '阿凯', role: 'user', badge: 'gold', badgeLabel: '黄金打手' }
+    }],
+    mallOrders: [{
+      id: 21, userId: 2, product: '超凡先锋商城预约单', quantity: 2, contact: 'wx-kai-2026',
+      note: '晚上联系', status: 'pending', createdAt: now, handledAt: '',
+      user: { id: 2, username: '阿凯', role: 'user', badge: 'gold', badgeLabel: '黄金打手' }
+    }]
+  };
+
+  mock.fetch = function (url, init) {
+    init = init || {};
+    const method = String(init.method || 'GET').toUpperCase();
+    let body = null;
+    if (init.body) {
+      try { body = JSON.parse(init.body); } catch (err) { body = null; }
+    }
+    mock.calls.push({ url, method, body });
+    const respond = (status, obj) => Promise.resolve({
+      ok: status >= 200 && status < 300,
+      status,
+      text: () => Promise.resolve(JSON.stringify(obj))
+    });
+    const parsed = new URL(url, 'https://dadan.local');
+    const pathname = parsed.pathname;
+
+    if (method === 'POST' && pathname === '/api/login') {
+      if (body && body.username === 'admin' && body.password === 'admin123') {
+        return respond(200, { ok: true, token: mock.token, username: 'admin', role: 'admin' });
+      }
+      if (body && body.username === 'norm' && body.password === 'norm123') {
+        return respond(200, { ok: true, token: mock.token, username: 'norm', role: 'user' });
+      }
+      return respond(401, { error: '用户名或密码不对' });
+    }
+    if (method === 'POST' && pathname === '/api/logout') return respond(200, { ok: true });
+    if (method === 'GET' && pathname === '/api/admin/overview') {
+      return respond(200, {
+        ok: true, serverTime: now,
+        totals: {
+          accountCount: mock.users.length, adminCount: 1, boundDlIdCount: 1, avatarCount: 1,
+          recordCount: 1, voidedCount: 1, amountCents: 3600, feeCents: 400,
+          couponDeductionCents: 0, netCents: 3200
+        },
+        storage: {
+          limitBytes: 2147483648, dataDirBytes: 104857600, dbBytes: 65536,
+          storedDataBytes: 20000, diskFreeBytes: 100000000000, diskTotalBytes: 200000000000,
+          percent: 12.3, level: 'ok'
+        },
+        load: {
+          cpuPercent: 42.5, memoryPercent: 55.1, diskPercent: 66.2, percent: 66.2,
+          cpuCount: 4, load1: 1.2, memoryUsedBytes: 4294967296, memoryTotalBytes: 8589934592,
+          diskUsedBytes: 100000000000, diskTotalBytes: 200000000000, level: 'ok', sampledAt: now
+        },
+        banPresets: [
+          { key: 'risk_10m', label: '风险管控 10分钟', seconds: 600, reason: '风险管控' },
+          { key: 'risk_1h', label: '风险管控 1小时', seconds: 3600, reason: '风险管控' },
+          { key: 'risk_24h', label: '风险预警 24小时', seconds: 86400, reason: '风险预警' },
+          { key: 'maintenance_1h', label: '服务器维护 1小时', seconds: 3600, reason: '服务器维护' },
+          { key: 'violation_warning', label: '违规词警告', seconds: 600, reason: '违规词警告' }
+        ],
+        maxBanSeconds: 315360000,
+        deviceRegistrationLimit: mock.deviceLimit,
+        feedbackRetentionHours: 168,
+        guestTrialDays: 3,
+        mailConfigured: false,
+        alerts: [{
+          id: 1, kind: 'storage', level: 'warn', message: '服务器存储空间接近上限，请检查。',
+          createdAt: now, seen: mock.unread === 0
+        }],
+        unreadAlertCount: mock.unread
+      });
+    }
+    if (method === 'POST' && pathname === '/api/admin/alerts/read') {
+      mock.unread = 0;
+      return respond(200, { ok: true });
+    }
+    if (method === 'GET' && pathname === '/api/admin/users') {
+      const q = String(parsed.searchParams.get('q') || '').toLowerCase();
+      const offset = Number(parsed.searchParams.get('offset')) || 0;
+      const limit = Number(parsed.searchParams.get('limit')) || 50;
+      const allItems = mock.users.slice();
+      const classes = {
+        all: allItems.length,
+        formal: allItems.filter((u) => u.isFormal).length,
+        guest: allItems.filter((u) => !u.isFormal).length,
+        banned: allItems.filter((u) => u.isBanned).length
+      };
+      const accountClass = String(parsed.searchParams.get('class') || 'all');
+      let items = allItems.filter((u) => !q ||
+        u.username.toLowerCase().includes(q) ||
+        (u.nickname || '').toLowerCase().includes(q) ||
+        (u.dlId || '').toLowerCase().includes(q));
+      if (accountClass === 'formal') items = items.filter((u) => u.isFormal);
+      if (accountClass === 'guest') items = items.filter((u) => !u.isFormal);
+      if (accountClass === 'banned') items = items.filter((u) => u.isBanned);
+      const total = items.length;
+      items = items.slice(offset, offset + limit);
+      return respond(200, {
+        ok: true, total, limit, offset, users: items, viewer: { id: 1, username: 'admin' },
+        classes, class: ['formal', 'guest', 'banned'].includes(accountClass) ? accountClass : 'all'
+      });
+    }
+    if (method === 'GET' && (/^\/api\/admin\/users\/\d+$/).test(pathname)) {
+      const id = Number(pathname.split('/').pop());
+      const user = mock.users.find((u) => u.id === id);
+      return respond(200, { ok: true, user, data: id === 2 ? mock.data : { users: [], coupons: [], prices: [], records: [] } });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/users\/\d+\/reset-password$/).test(pathname)) {
+      return respond(200, { ok: true });
+    }
+    if (method === 'DELETE' && (/^\/api\/admin\/users\/\d+$/).test(pathname)) {
+      const id = Number(pathname.split('/').pop());
+      mock.users = mock.users.filter((u) => u.id !== id);
+      return respond(200, { ok: true });
+    }
+    if (method === 'POST' && pathname === '/api/account/password') {
+      if (body && body.oldPassword === 'admin123') return respond(200, { ok: true });
+      return respond(400, { error: '原密码不对' });
+    }
+    if (method === 'PUT' && pathname === '/api/admin/settings') {
+      const limit = Number(body && body.deviceRegistrationLimit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
+        return respond(400, { error: '设备注册上限需在 1–10 次之间' });
+      }
+      mock.deviceLimit = limit;
+      return respond(200, { ok: true, deviceRegistrationLimit: limit, maxDeviceRegistrationLimit: 10 });
+    }
+    if (method === 'GET' && pathname === '/api/admin/feedback') {
+      const status = String(parsed.searchParams.get('status') || 'open');
+      const q = String(parsed.searchParams.get('q') || '').toLowerCase();
+      let items = status === 'resolved' ? mock.feedbackArchive : mock.feedback.filter((item) => !item.archived);
+      if (q) {
+        items = items.filter((item) => String(item.content || '').toLowerCase().includes(q) ||
+          String(item.contact || '').toLowerCase().includes(q));
+      }
+      return respond(200, {
+        ok: true, items: items.slice(), status,
+        openCount: mock.feedback.length, resolvedCount: mock.feedbackArchive.length,
+        retentionHours: 168, mailConfigured: false
+      });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/feedback\/\d+\/reply$/).test(pathname)) {
+      const id = Number(pathname.split('/')[4]);
+      const item = mock.feedback.find((entry) => entry.id === id);
+      if (!item) return respond(409, { error: '这条反馈已完成并压缩归档，不能再回复' });
+      item.replies.push({ text: body.reply, by: 'admin', at: now });
+      item.status = 'replied';
+      if (body && body.resolve) {
+        item.archived = true;
+        item.status = 'resolved';
+        item.resolvedAt = now;
+        item.expiresAt = new Date(Date.now() + 168 * 3600 * 1000).toISOString();
+        mock.feedback = mock.feedback.filter((entry) => entry.id !== id);
+        mock.feedbackArchive.push(item);
+      }
+      return respond(200, {
+        ok: true, archived: !!(body && body.resolve),
+        resolvedAt: item.resolvedAt, expiresAt: item.expiresAt, retentionHours: 168
+      });
+    }
+    if (method === 'GET' && pathname === '/api/admin/welfare') {
+      return respond(200, { ok: true, items: mock.welfareLog.slice().reverse(), mailConfigured: false });
+    }
+    if (method === 'POST' && pathname === '/api/admin/welfare') {
+      const target = mock.users.find((entry) => entry.id === Number(body && body.userId));
+      mock.welfareLog.push({
+        id: 101 + mock.welfareLog.length, userId: Number(body.userId), username: target ? target.username : '',
+        title: body.title, content: body.content, vipDays: Number(body.vipDays) || 0,
+        createdAt: now, read: false, emailTo: 'kai@example.com',
+        emailStatus: body.sendEmail ? 'unconfigured' : 'none'
+      });
+      return respond(200, {
+        ok: true, broadcast: false, recipientCount: 1, vipDays: Number(body.vipDays) || 0,
+        sendEmail: !!body.sendEmail, mailConfigured: false,
+        emailCounts: { queued: 0, unconfigured: body.sendEmail ? 1 : 0, skipped: 0, none: 0 }
+      });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/users\/\d+\/ban$/).test(pathname)) {
+      const id = Number(pathname.split('/')[4]);
+      const target = mock.users.find((entry) => entry.id === id);
+      if (!target) return respond(404, { error: '这个账号不存在' });
+      const seconds = Number(body && body.durationSeconds) || 0;
+      target.isBanned = seconds > 0;
+      target.banReason = seconds > 0 ? String(body.reason || '') : '';
+      target.bannedUntil = seconds > 0 ? new Date(Date.now() + seconds * 1000).toISOString() : '';
+      return respond(200, { ok: true, user: target, bannedUntil: target.bannedUntil });
+    }
+    if (method === 'GET' && pathname === '/api/admin/mall-applications') {
+      const counts = { pending: 0, handled: 0 };
+      mock.mallApps.forEach((item) => { counts[item.status] = (counts[item.status] || 0) + 1; });
+      return respond(200, { ok: true, items: mock.mallApps, counts });
+    }
+    if (method === 'GET' && pathname === '/api/admin/mall-orders') {
+      return respond(200, { ok: true, items: mock.mallOrders });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/mall-applications\/\d+\/handle$/).test(pathname)) {
+      const id = Number(pathname.split('/')[4]);
+      mock.mallApps.forEach((item) => {
+        if (item.id === id) {
+          item.status = body && body.status === 'handled' ? 'handled' : 'pending';
+          item.handledAt = item.status === 'handled' ? now : '';
+        }
+      });
+      return respond(200, { ok: true });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/mall-orders\/\d+\/handle$/).test(pathname)) {
+      const id = Number(pathname.split('/')[4]);
+      mock.mallOrders.forEach((item) => {
+        if (item.id === id) {
+          item.status = body && body.status === 'handled' ? 'handled' : 'pending';
+          item.handledAt = item.status === 'handled' ? now : '';
+        }
+      });
+      return respond(200, { ok: true });
+    }
+    return respond(404, { error: '接口不存在' });
+  };
+  return mock;
+}
+
+function createApp(mock) {
+  const dom = new JSDOM(HTML, {
+    url: 'https://dadan.local/admin/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true
+  });
+  const w = dom.window;
+  w.scrollTo = function () {};
+  w.localStorage.setItem('jingji.autoUpdate', '0');
+  w.fetch = mock.fetch;
+  w.eval(LOGIC);
+  w.eval(ADMIN);
+  return { dom, w, d: w.document };
+}
+
+function el(d, selector) {
+  const node = d.querySelector(selector);
+  assert.ok(node, '找不到元素: ' + selector);
+  return node;
+}
+
+function click(d, target) {
+  const node = typeof target === 'string' ? el(d, target) : target;
+  node.click();
+  return node;
+}
+
+function setInput(w, selector, value) {
+  const node = el(w.document, selector);
+  node.value = value;
+  node.dispatchEvent(new w.Event('input', { bubbles: true }));
+}
+
+async function main() {
+  await test('管理端登录：普通账号被拒绝，管理员进入仪表盘', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    assert.match(el(d, '#loginView').textContent, /管理员登录/);
+    assert.equal(el(d, '#appView').hidden, true);
+
+    setInput(w, '#loginUser', 'norm');
+    setInput(w, '#loginPass', 'norm123');
+    click(d, '#loginBtn');
+    await waitFor(() => /不是管理员/.test(el(d, '#loginError').textContent));
+    assert.equal(el(d, '#appView').hidden, true);
+
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => !el(d, '#appView').hidden && d.querySelectorAll('#usersArea .user-card').length === 2);
+    assert.match(el(d, '#main').textContent, /服务器数据总览/);
+    assert.match(el(d, '#alertArea').textContent, /管理员预警/);
+    assert.match(el(d, '#statsArea').textContent, /服务器存储空间/);
+    assert.match(el(d, '#statsArea').textContent, /净收入合计/);
+    assert.match(el(d, '#whoami').textContent, /管理员 · admin/);
+    dom.window.close();
+  });
+
+  await test('管理端显示服务器负荷、折叠账号并支持正式/游客筛选', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+
+    assert.match(el(d, '#statsArea').textContent, /服务器当前负荷/);
+    assert.match(el(d, '#statsArea').textContent, /综合负荷/);
+    assert.match(el(d, '#statsArea').textContent, /CPU/);
+    assert.match(el(d, '#statsArea').textContent, /采样时间/);
+    assert.match(el(d, '#dataArea').textContent, /设备注册限制/);
+    assert.equal(el(d, '#deviceLimitInput').value, '2');
+    assert.match(el(d, '#dataArea').textContent, /168 小时后自动清除/);
+
+    const cards = d.querySelectorAll('#usersArea details.user-card.compact');
+    assert.equal(cards.length, 2);
+    assert.equal(cards[0].open, false);
+    assert.equal(d.querySelectorAll('#usersArea .class-tab').length, 4);
+
+    click(d, '#usersArea [data-action="user-class"][data-class="formal"]');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 1 &&
+      /@阿凯/.test(el(d, '#usersArea').textContent));
+    const formalCall = mock.calls.filter((call) => call.method === 'GET' &&
+      call.url.indexOf('/api/admin/users?') === 0).pop();
+    assert.match(formalCall.url, /class=formal/);
+    assert.doesNotMatch(el(d, '#usersArea').textContent, /@admin/);
+
+    click(d, '#usersArea [data-action="user-class"][data-class="guest"]');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 1 &&
+      /@admin/.test(el(d, '#usersArea').textContent));
+    assert.match(el(d, '#usersArea').textContent, /游客未绑定/);
+
+    setInput(w, '#deviceLimitInput', '3');
+    click(d, '[data-action="save-device-limit"]');
+    await waitFor(() => mock.deviceLimit === 3);
+    const saveCall = mock.calls.filter((call) => call.method === 'PUT' &&
+      call.url === '/api/admin/settings').pop();
+    assert.ok(saveCall);
+    assert.equal(saveCall.body.deviceRegistrationLimit, 3);
+    dom.window.close();
+  });
+
+  await test('管理端搜索、查看账号详情、重置密码和删除账号', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+
+    setInput(w, '#usersSearch', '阿凯');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 1);
+    const searchCall = mock.calls.filter((call) => call.method === 'GET' && call.url.indexOf('/api/admin/users?') === 0).pop();
+    assert.match(searchCall.url, /q=/);
+
+    click(d, '#usersArea [data-action="open-user"][data-user-id="2"]');
+    await waitFor(() => /只打算位/.test(el(d, '#main').textContent));
+    assert.match(el(d, '#main').textContent, /账单记录（2）/);
+    assert.match(el(d, '#main').textContent, /测试备注/);
+    assert.match(el(d, '#main').textContent, /DL-998877/);
+    assert.match(el(d, '#main').textContent, /已作废/);
+
+    click(d, '#main [data-action="open-reset"]');
+    await waitFor(() => !el(d, '#modalRoot').hidden);
+    setInput(w, '#resetPass1', 'newpass123');
+    setInput(w, '#resetPass2', 'newpass123');
+    click(d, '#modalConfirm');
+    await waitFor(() => el(d, '#modalRoot').hidden);
+    assert.ok(mock.calls.some((call) => call.method === 'POST' && /\/api\/admin\/users\/2\/reset-password$/.test(call.url)));
+
+    click(d, '#main [data-action="delete-user"]');
+    await waitFor(() => !el(d, '#modalRoot').hidden);
+    assert.match(el(d, '#modalBody').textContent, /无法恢复/);
+    click(d, '#modalConfirm');
+    await waitFor(() => el(d, '#modalRoot').hidden);
+    assert.ok(mock.calls.some((call) => call.method === 'DELETE' && /\/api\/admin\/users\/2$/.test(call.url)));
+
+    click(d, '[data-action="read-alerts"]');
+    await waitFor(() => mock.unread === 0);
+    dom.window.close();
+  });
+
+  await test('管理端回复反馈并可完成压缩归档', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+
+    click(d, '[data-action="switch-view"][data-view="feedback"]');
+    await waitFor(() => /希望增加批量导出功能/.test(el(d, '#feedbackArea').textContent));
+    assert.match(el(d, '#main').textContent, /保留 168 小时后自动清除/);
+    assert.match(el(d, '#feedbackArea').textContent, /wx-kai-2026/);
+    assert.match(el(d, '#feedbackArea').textContent, /功能建议/);
+    assert.match(el(d, '#feedbackArea').textContent, /@阿凯/);
+
+    click(d, '#feedbackArea [data-action="reply-feedback"][data-resolve="1"]');
+    await waitFor(() => !el(d, '#modalRoot').hidden);
+    assert.match(el(d, '#modalTitle').textContent, /回复并完成反馈/);
+    setInput(w, '#feedbackReplyText', '已记录，会尽快安排');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.feedbackArchive.length === 1);
+    await waitFor(() => el(d, '#modalRoot').hidden && mock.feedback.length === 0);
+    const call = mock.calls.filter((entry) => entry.method === 'POST' &&
+      /\/api\/admin\/feedback\/31\/reply$/.test(entry.url)).pop();
+    assert.ok(call);
+    assert.equal(call.body.reply, '已记录，会尽快安排');
+    assert.equal(call.body.resolve, true);
+    await waitFor(() => /暂时没有反馈/.test(el(d, '#feedbackArea').textContent));
+
+    click(d, '#feedbackTabs [data-action="feedback-status"][data-status="resolved"]');
+    await waitFor(() => /希望增加批量导出功能/.test(el(d, '#feedbackArea').textContent));
+    assert.match(el(d, '#feedbackArea').textContent, /已归档/);
+    assert.match(el(d, '#feedbackArea').textContent, /自动清除/);
+    assert.match(el(d, '#feedbackArea').textContent, /已记录，会尽快安排/);
+    dom.window.close();
+  });
+
+  await test('管理端可发送站内福利并明确提示邮件未配置', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+
+    click(d, '[data-action="switch-view"][data-view="welfare"]');
+    await waitFor(() => d.querySelectorAll('#welfareUsersArea .user-pick').length === 2);
+    assert.match(el(d, '#welfareMailNote').textContent, /尚未配置 SMTP/);
+    assert.match(el(d, '#welfareMailNote').textContent, /站内消息和 VIP 福利会正常到账/);
+    assert.equal(el(d, '#welfareSendEmail').checked, false);
+    click(d, '#welfareUsersArea [data-action="pick-welfare-user"][data-user-id="2"]');
+    await waitFor(() => /阿凯/.test(el(d, '#welfareSelected').textContent));
+
+    setInput(w, '#welfareTitle', '版本福利');
+    setInput(w, '#welfareContent', '感谢使用，赠送 7 天 VIP');
+    setInput(w, '#welfareVipDays', '7');
+    click(d, '#welfareSendEmail');
+    click(d, '[data-action="send-welfare"]');
+    await waitFor(() => mock.welfareLog.length === 1);
+    await waitFor(() => /已发送给 1 个账号/.test(el(d, '#toast').textContent));
+    const call = mock.calls.filter((entry) => entry.method === 'POST' &&
+      entry.url === '/api/admin/welfare').pop();
+    assert.ok(call);
+    assert.equal(call.body.userId, 2);
+    assert.equal(call.body.title, '版本福利');
+    assert.equal(call.body.vipDays, 7);
+    assert.equal(call.body.sendEmail, true);
+    assert.match(el(d, '#toast').textContent, /邮件未配置 SMTP，未发出/);
+    await waitFor(() => /版本福利/.test(el(d, '#welfareLogArea').textContent));
+    assert.match(el(d, '#welfareLogArea').textContent, /未配置 SMTP/);
+    dom.window.close();
+  });
+
+  await test('管理端封禁弹窗包含预设并自动填充时长', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+
+    click(d, '#usersArea [data-action="open-user"][data-user-id="2"]');
+    await waitFor(() => d.querySelector('#main [data-action="ban-user"]'));
+    click(d, '#main [data-action="ban-user"]');
+    await waitFor(() => !el(d, '#modalRoot').hidden);
+    assert.match(el(d, '#modalBody').textContent, /最长 3650 天/);
+    const preset = el(d, '#banPreset');
+    assert.equal(preset.options.length, 6);
+    preset.value = 'risk_24h';
+    preset.dispatchEvent(new w.Event('change', { bubbles: true }));
+    assert.equal(el(d, '#banAmount').value, '86400');
+    assert.equal(el(d, '#banUnit').value, '1');
+    assert.equal(el(d, '#banReason').value, '风险预警');
+
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.users.find((user) => user.id === 2).isBanned === true);
+    await waitFor(() => el(d, '#modalRoot').hidden);
+    const call = mock.calls.filter((entry) => entry.method === 'POST' &&
+      /\/api\/admin\/users\/2\/ban$/.test(entry.url)).pop();
+    assert.ok(call);
+    assert.equal(call.body.durationSeconds, 86400);
+    assert.equal(call.body.preset, 'risk_24h');
+    assert.equal(call.body.reason, '风险预警');
+    await waitFor(() => d.querySelector('#main [data-action="unban-user"]'));
+    assert.match(el(d, '#main').textContent, /封禁至/);
+    dom.window.close();
+  });
+
+  await test('管理端可修改自己的密码', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-action="change-my-password"]');
+    await waitFor(() => !el(d, '#modalRoot').hidden);
+    setInput(w, '#adminOldPass', 'admin123');
+    setInput(w, '#adminNewPass1', 'newadmin456');
+    setInput(w, '#adminNewPass2', 'newadmin456');
+    click(d, '#modalConfirm');
+    await waitFor(() => el(d, '#modalRoot').hidden);
+    const call = mock.calls.filter((c) => c.method === 'POST' && c.url === '/api/account/password').pop();
+    assert.ok(call);
+    assert.equal(call.body.oldPassword, 'admin123');
+    assert.equal(call.body.newPassword, 'newadmin456');
+    assert.match(el(d, '#toast').textContent, /管理员密码已修改/);
+    dom.window.close();
+  });
+
+  await test('登录过期会自动回到登录页', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => !el(d, '#appView').hidden);
+    mock.fetch = function () {
+      return Promise.resolve({
+        ok: false,
+        status: 401,
+        text: () => Promise.resolve(JSON.stringify({ error: '登录已过期，请重新登录' }))
+      });
+    };
+    w.fetch = mock.fetch;
+    click(d, '[data-action="refresh-all"]');
+    await waitFor(() => !el(d, '#loginView').hidden);
+    assert.match(el(d, '#loginError').textContent, /登录已过期/);
+    dom.window.close();
+  });
+
+  await test('管理端可查看合作入驻申请和商城预约订单并处理', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-action="switch-view"][data-view="mall"]');
+    await waitFor(() => /阿凯工作室/.test(el(d, '#main').textContent));
+    assert.equal(d.querySelectorAll('#mallTabs').length, 1);
+    assert.match(el(d, '#main').textContent, /合作入驻申请/);
+    assert.match(el(d, '#main').textContent, /联系方式：wx-kai-2026/);
+    assert.match(el(d, '#main').textContent, /合作说明：可以长期供货/);
+    assert.match(el(d, '#main').textContent, /@阿凯/);
+
+    click(d, '#main [data-action="mall-apply-handle"][data-id="11"]');
+    await waitFor(() => mock.mallApps[0].status === 'handled');
+    await waitFor(() => /恢复待处理/.test(el(d, '#main').textContent));
+    const appCall = mock.calls.filter((call) => call.method === 'POST' && /mall-applications\/11\/handle$/.test(call.url)).pop();
+    assert.ok(appCall);
+    assert.equal(appCall.body.status, 'handled');
+
+    click(d, '#mallTabs [data-action="mall-tab"][data-tab="orders"]');
+    await waitFor(() => /超凡先锋商城预约单/.test(el(d, '#mallArea').textContent));
+    assert.match(el(d, '#mallArea').textContent, /数量 2/);
+    assert.match(el(d, '#mallArea').textContent, /晚上联系/);
+    assert.match(el(d, '#mallArea').textContent, /下单账号：.*@阿凯/);
+    click(d, '#mallArea [data-action="mall-order-handle"][data-id="21"]');
+    await waitFor(() => mock.mallOrders[0].status === 'handled');
+    await waitFor(() => /恢复待处理/.test(el(d, '#mallArea').textContent));
+    const orderCall = mock.calls.filter((call) => call.method === 'POST' && /mall-orders\/21\/handle$/.test(call.url)).pop();
+    assert.ok(orderCall);
+    assert.equal(orderCall.body.status, 'handled');
+    dom.window.close();
+  });
+
+  console.log('\n' + passed + ' admin tests passed');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

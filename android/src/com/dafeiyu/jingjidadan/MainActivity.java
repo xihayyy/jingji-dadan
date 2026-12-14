@@ -6,11 +6,15 @@ import android.app.DownloadManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Bundle;
+import android.provider.Settings;
+import android.view.Display;
+import android.view.WindowManager;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
@@ -30,21 +34,27 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.Charset;
+import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
 import org.json.JSONObject;
 
 public class MainActivity extends Activity {
 
     private static final String LOCAL_HOST = "dadan.local";
+    private static final String API_HOST = "jingji-dadan.go.altare.global";
+    private static final String API_BASE_URL = "https://" + API_HOST;
     private static final String START_URL = "https://" + LOCAL_HOST + "/index.html";
     private static final int REQ_PICK_FILE = 1001;
     private static final int REQ_EXPORT_FILE = 1002;
     private static final int REQ_DOWNLOAD_STORAGE = 1003;
-    private static final String UPDATE_API = "https://api.github.com/repos/xihayyy/jingji-dadan/releases/latest";
-    private static final String USER_AGENT = "JingjiDadan/1.2.0";
+    private static final String UPDATE_API = API_BASE_URL + "/api/version";
+    private static final String USER_AGENT = "JingjiDadan/1.6.0";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -52,11 +62,17 @@ public class MainActivity extends Activity {
     private String pendingExportName;
     private String pendingDownloadUrl;
     private String pendingDownloadName;
+    private List<Integer> refreshRates = new ArrayList<Integer>();
+    private int currentRefreshRate = 0;
+    private String performanceMode = "balanced";
+    private SharedPreferences nativePrefs;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         applySystemBars();
+        nativePrefs = getSharedPreferences("jingji_native", MODE_PRIVATE);
+        performanceMode = nativePrefs.getString("performance_mode", "balanced");
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#F6F4EE"));
@@ -85,6 +101,8 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new LocalClient());
         webView.setWebChromeClient(new LocalChromeClient());
         setContentView(webView);
+        collectDisplayInfo();
+        applyPerformanceMode();
         webView.loadUrl(START_URL);
     }
 
@@ -106,6 +124,7 @@ public class MainActivity extends Activity {
         @Override
         @SuppressWarnings("deprecation")
         public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+            if (isApiUrl(url)) return null;
             return localResponse(url);
         }
 
@@ -121,6 +140,12 @@ public class MainActivity extends Activity {
         if (url == null) return false;
         Uri uri = Uri.parse(url);
         return "https".equals(uri.getScheme()) && LOCAL_HOST.equals(uri.getHost());
+    }
+
+    private boolean isApiUrl(String url) {
+        if (url == null) return false;
+        Uri uri = Uri.parse(url);
+        return "https".equals(uri.getScheme()) && API_HOST.equals(uri.getHost());
     }
 
     private WebResourceResponse blockedResponse() {
@@ -199,7 +224,7 @@ public class MainActivity extends Activity {
                 intent.setType("application/json");
             }
             try {
-                startActivityForResult(Intent.createChooser(intent, "选择备份文件"), REQ_PICK_FILE);
+                startActivityForResult(Intent.createChooser(intent, "选择文件"), REQ_PICK_FILE);
                 return true;
             } catch (Exception err) {
                 if (filePathCallback != null) {
@@ -267,7 +292,148 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void collectDisplayInfo() {
+        try {
+            WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            if (wm == null) return;
+            Display display = wm.getDefaultDisplay();
+            Display.Mode current = display.getMode();
+            if (current != null) currentRefreshRate = Math.round(current.getRefreshRate());
+            TreeSet<Integer> unique = new TreeSet<Integer>();
+            Display.Mode[] modes = display.getSupportedModes();
+            if (modes != null) {
+                for (Display.Mode mode : modes) {
+                    int rate = Math.round(mode.getRefreshRate());
+                    if (rate >= 30 && rate <= 240) unique.add(rate);
+                }
+            }
+            refreshRates = new ArrayList<Integer>(unique);
+        } catch (Exception err) {
+            refreshRates = new ArrayList<Integer>();
+        }
+    }
+
+    private void applyPerformanceMode() {
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                boolean sustained = "performance".equals(performanceMode);
+                java.lang.reflect.Method method = getWindow().getClass()
+                        .getMethod("setSustainedPerformanceMode", boolean.class);
+                method.invoke(getWindow(), Boolean.valueOf(sustained));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String performanceStateJson() {
+        try {
+            JSONObject obj = new JSONObject();
+            org.json.JSONArray rates = new org.json.JSONArray();
+            for (Integer rate : refreshRates) rates.put(rate.intValue());
+            obj.put("supported", refreshRates != null && !refreshRates.isEmpty());
+            obj.put("rates", rates);
+            obj.put("current", currentRefreshRate);
+            obj.put("mode", performanceMode);
+            return obj.toString();
+        } catch (Exception err) {
+            return "{\"supported\":false,\"rates\":[],\"current\":0,\"mode\":\"balanced\"}";
+        }
+    }
+
     private class Bridge {
+        @JavascriptInterface
+        public String apiBase() {
+            return API_BASE_URL;
+        }
+
+        @JavascriptInterface
+        public String deviceId() {
+            try {
+                String raw = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+                if (raw == null || raw.length() == 0) raw = "fallback:" + Build.FINGERPRINT + ":" + Build.MODEL;
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                byte[] bytes = digest.digest(("jingji-dadan:" + raw).getBytes("UTF-8"));
+                StringBuilder hex = new StringBuilder();
+                for (byte item : bytes) hex.append(String.format("%02x", item & 0xff));
+                return "and-" + hex.toString();
+            } catch (Exception err) {
+                return "and-" + Build.FINGERPRINT.replaceAll("[^A-Za-z0-9_.:-]", "_");
+            }
+        }
+
+        @JavascriptInterface
+        public String getPerformanceState() {
+            return performanceStateJson();
+        }
+
+        @JavascriptInterface
+        public String getRefreshRates() {
+            return performanceStateJson();
+        }
+
+        @JavascriptInterface
+        public void setRefreshRate(final int rate) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                        if (wm == null) { toast("当前设备不支持修改刷新率"); return; }
+                        Display display = wm.getDefaultDisplay();
+                        Display.Mode chosen = null;
+                        Display.Mode[] modes = display.getSupportedModes();
+                        if (modes != null) {
+                            for (Display.Mode mode : modes) {
+                                if (Math.round(mode.getRefreshRate()) == rate) {
+                                    if (chosen == null || mode.getModeId() == display.getMode().getModeId()) chosen = mode;
+                                }
+                            }
+                        }
+                        if (chosen == null) { toast("当前设备不支持 " + rate + "Hz"); return; }
+                        WindowManager.LayoutParams params = getWindow().getAttributes();
+                        params.preferredDisplayModeId = chosen.getModeId();
+                        getWindow().setAttributes(params);
+                        currentRefreshRate = rate;
+                    } catch (Exception err) {
+                        toast("修改刷新率失败，请检查系统设置");
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setPerformanceMode(final String mode) {
+            final String next = "performance".equals(mode) ? "performance" :
+                    ("saver".equals(mode) ? "saver" : "balanced");
+            performanceMode = next;
+            try {
+                nativePrefs.edit().putString("performance_mode", next).apply();
+            } catch (Exception ignored) {
+            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() { applyPerformanceMode(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void shareText(final String text) {
+            if (text == null || text.length() == 0) return;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_SEND);
+                        intent.setType("text/plain");
+                        intent.putExtra(Intent.EXTRA_TEXT, text);
+                        startActivity(Intent.createChooser(intent, "分享鲸记·打单"));
+                    } catch (Exception err) {
+                        toast("无法打开分享面板");
+                    }
+                }
+            });
+        }
+
         @JavascriptInterface
         public void exportFile(final String fileName, final String content) {
             runOnUiThread(new Runnable() {
@@ -342,9 +508,8 @@ public class MainActivity extends Activity {
             connection.setConnectTimeout(10000);
             connection.setReadTimeout(10000);
             connection.setUseCaches(false);
-            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("User-Agent", USER_AGENT);
-            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
             int status = connection.getResponseCode();
             InputStream stream = status >= 200 && status < 300
                     ? connection.getInputStream() : connection.getErrorStream();
@@ -356,8 +521,8 @@ public class MainActivity extends Activity {
             } else {
                 result.put("ok", false);
                 result.put("status", status);
-                if (status == 404) result.put("error", "还没有发布版本");
-                else if (status == 403 || status == 429) result.put("error", "GitHub 接口暂时受限，请稍后再试");
+                if (status == 404) result.put("error", "更新服务暂未发布版本");
+                else if (status == 429) result.put("error", "检查太频繁，请稍后再试");
                 else result.put("error", "更新服务返回 " + status);
             }
         } catch (Exception err) {
@@ -411,7 +576,7 @@ public class MainActivity extends Activity {
             Uri uri = Uri.parse(url);
             if (!"https".equals(uri.getScheme())) return false;
             String host = uri.getHost();
-            return "github.com".equals(host) || "www.github.com".equals(host) ||
+            return API_HOST.equals(host) || "github.com".equals(host) || "www.github.com".equals(host) ||
                     "xihayyy.github.io".equals(host);
         } catch (Exception err) {
             return false;
@@ -425,7 +590,7 @@ public class MainActivity extends Activity {
             if (!"https".equals(uri.getScheme())) return false;
             String host = uri.getHost();
             if (host == null) return false;
-            return "github.com".equals(host) || host.endsWith(".githubusercontent.com") ||
+            return API_HOST.equals(host) || "github.com".equals(host) || host.endsWith(".githubusercontent.com") ||
                     "objects.githubusercontent.com".equals(host);
         } catch (Exception err) {
             return false;

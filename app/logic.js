@@ -2,12 +2,22 @@
 (function (root) {
   'use strict';
 
-  var APP_VERSION = 2;
+  var APP_VERSION = 3;
   var STORAGE_KEY = 'jingji.dadan.v1';
   var WEEK_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   var CHANNELS = ['代练通', '私人单', '代练妈妈', '其他渠道'];
   var CHANNEL_TYPES = ['公共频道', '优选频道', '内部频道'];
   var SERVICE_FEE_CAP_CENTS = 2000;
+  var SYSTEM_COUPON_TS = 1735689600000;
+  var SYSTEM_COUPONS = [
+    { id: 'sys_c50_3', name: '50-3', amountCents: 300 },
+    { id: 'sys_c100_5', name: '100-5', amountCents: 500 },
+    { id: 'sys_c20_2', name: '20-2', amountCents: 200 },
+    { id: 'sys_c100_4', name: '100-4', amountCents: 400 },
+    { id: 'sys_c_vip_5', name: '会员无门槛-5', amountCents: 500 },
+    { id: 'sys_c10_1', name: '10-1', amountCents: 100 },
+    { id: 'sys_c50_5', name: '50-5', amountCents: 500 }
+  ];
 
   function uid(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -382,13 +392,25 @@
     });
   }
 
+  function makeSystemCoupons() {
+    return SYSTEM_COUPONS.map(function (coupon) {
+      return {
+        id: coupon.id,
+        name: coupon.name,
+        amountCents: coupon.amountCents,
+        createdAt: SYSTEM_COUPON_TS
+      };
+    });
+  }
+
   function createDefaultState() {
     return {
       version: APP_VERSION,
       users: makeDefaultUsers(),
-      coupons: [],
+      coupons: makeSystemCoupons(),
       prices: makeDefaultPrices(),
-      records: []
+      records: [],
+      profile: normalizeProfile(null)
     };
   }
 
@@ -437,6 +459,56 @@
       maxCents: maxCents,
       note: asString(raw.note, 80),
       createdAt: Number(raw.createdAt) || fallbackNow
+    };
+  }
+
+  var EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+  var MAX_EMAILS = 5;
+
+  function normalizeEmail(value) {
+    var text = String(value == null ? '' : value).trim().toLowerCase();
+    if (!text || text.length > 120 || !EMAIL_RE.test(text)) return '';
+    return text;
+  }
+
+  function isValidEmail(value) {
+    return !!normalizeEmail(value);
+  }
+
+  function normalizeEmails(value) {
+    var list = Array.isArray(value) ? value : (typeof value === 'string' ? [value] : []);
+    var out = [];
+    for (var i = 0; i < list.length && out.length < MAX_EMAILS; i += 1) {
+      var email = normalizeEmail(list[i]);
+      if (email && out.indexOf(email) < 0) out.push(email);
+    }
+    return out;
+  }
+
+  function normalizeWechatId(value) {
+    var text = String(value == null ? '' : value).trim();
+    if (!text || text.length > 64 || /\s/.test(text)) return '';
+    return text;
+  }
+
+  function isValidWechatId(value) {
+    return !!normalizeWechatId(value);
+  }
+
+  function normalizeProfile(raw) {
+    var src = raw && typeof raw === 'object' ? raw : {};
+    var avatar = String(src.avatar == null ? '' : src.avatar).trim();
+    if (avatar.length > 250000 ||
+        !/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(avatar)) {
+      avatar = '';
+    }
+    return {
+      nickname: asString(src.nickname, 16),
+      dlId: asString(src.dlId, 32),
+      bio: asString(src.bio, 60),
+      avatar: avatar,
+      wechatId: normalizeWechatId(src.wechatId),
+      emails: normalizeEmails(src.emails)
     };
   }
 
@@ -518,6 +590,7 @@
   function normalizeState(raw) {
     var now = Date.now();
     var state = raw && typeof raw === 'object' ? raw : {};
+    var previousVersion = Number(state.version) || 0;
     var users = normalizeUsers(state.users);
 
     var coupons = [];
@@ -525,6 +598,17 @@
       state.coupons.forEach(function (c) {
         var item = normalizeCoupon(c, now);
         if (item) coupons.push(item);
+      });
+    }
+    if (previousVersion < 3) {
+      var existingCoupons = {};
+      coupons.forEach(function (coupon) {
+        existingCoupons[coupon.name + '\u0000' + coupon.amountCents] = true;
+      });
+      makeSystemCoupons().forEach(function (coupon) {
+        if (!existingCoupons[coupon.name + '\u0000' + coupon.amountCents]) {
+          coupons.push(coupon);
+        }
       });
     }
 
@@ -553,7 +637,8 @@
       users: users,
       coupons: coupons,
       prices: prices,
-      records: records
+      records: records,
+      profile: normalizeProfile(state.profile)
     };
   }
 
@@ -769,8 +854,16 @@
     evaluateExpression: evaluateExpression,
     evalMoneyExpression: evalMoneyExpression,
     makeDefaultPrices: makeDefaultPrices,
+    makeSystemCoupons: makeSystemCoupons,
     makeDefaultUsers: makeDefaultUsers,
     normalizeUsers: normalizeUsers,
+    normalizeProfile: normalizeProfile,
+    normalizeEmail: normalizeEmail,
+    isValidEmail: isValidEmail,
+    normalizeEmails: normalizeEmails,
+    normalizeWechatId: normalizeWechatId,
+    isValidWechatId: isValidWechatId,
+    MAX_EMAILS: MAX_EMAILS,
     createDefaultState: createDefaultState,
     normalizeState: normalizeState,
     normalizeRecord: normalizeRecord,

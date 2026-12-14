@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b2f28">
+  <title>鲸记·打单｜打开网页版或下载安卓安装包</title>
+  <meta name="description" content="鲸记·打单是王者荣耀代练收入记账工具。可直接使用网页版，也可下载安卓安装包。">
+  <link rel="icon" type="image/png" href="/icon-192.png?v=1.6.0">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=1.6.0">
+  <style>
+    :root {
+      --bg: #f5f3ec;
+      --paper: #fffdf8;
+      --ink: #17211f;
+      --ink-2: #56605c;
+      --ink-3: #8c938d;
+      --green: #0b3a31;
+      --green-2: #145c4c;
+      --gold: #d69b38;
+      --gold-soft: #faf0db;
+      --line: rgba(23, 33, 31, .10);
+      --shadow: 0 16px 38px rgba(11, 47, 40, .13);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      color: var(--ink);
+      background:
+        radial-gradient(900px 420px at 100% -10%, rgba(214, 155, 56, .20), transparent 62%),
+        radial-gradient(700px 460px at -10% 100%, rgba(20, 92, 76, .16), transparent 64%),
+        var(--bg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { width: min(960px, 100%); margin: 0 auto; padding: 28px 18px 42px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { width: 48px; height: 48px; border-radius: 14px; box-shadow: 0 6px 16px rgba(11,47,40,.22); }
+    .brand-name { font-size: 18px; font-weight: 800; letter-spacing: .04em; color: var(--green); }
+    .brand-sub { margin-top: 2px; font-size: 11px; color: var(--ink-3); letter-spacing: .16em; }
+    .top-link {
+      padding: 9px 14px; border: 1px solid var(--line); border-radius: 999px;
+      color: var(--green); background: rgba(255, 253, 248, .72); text-decoration: none;
+      font-size: 13px; font-weight: 700; white-space: nowrap;
+    }
+    .hero {
+      position: relative; overflow: hidden;
+      padding: 30px 24px 26px; border-radius: 28px; color: #f8f4e8;
+      background: linear-gradient(145deg, #0b3a31 0%, #0f4a3d 56%, #145c4c 100%);
+      box-shadow: var(--shadow);
+    }
+    .hero::after {
+      content: ""; position: absolute; right: -50px; top: -80px; width: 250px; height: 250px;
+      border-radius: 50%; border: 1px solid rgba(240, 197, 111, .28);
+      box-shadow: 0 0 0 26px rgba(240, 197, 111, .04), 0 0 0 56px rgba(240, 197, 111, .035);
+      pointer-events: none;
+    }
+    .eyebrow { margin: 0 0 10px; color: var(--gold); font-size: 11px; font-weight: 700; letter-spacing: .22em; }
+    h1 { margin: 0; font-size: clamp(28px, 6vw, 40px); line-height: 1.18; letter-spacing: -.02em; }
+    .hero p { margin: 14px 0 0; max-width: 560px; color: rgba(248, 244, 232, .82); font-size: 14px; line-height: 1.75; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; position: relative; z-index: 1; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      min-height: 46px; padding: 0 20px; border-radius: 15px; border: 0; cursor: pointer;
+      font: inherit; font-size: 14px; font-weight: 800; text-decoration: none;
+      transition: transform .15s ease, opacity .15s ease;
+    }
+    .btn:active { transform: scale(.975); }
+    .btn-primary { color: #1e2a25; background: linear-gradient(135deg, #f0c56f, #d69b38); box-shadow: 0 10px 22px rgba(0,0,0,.18); }
+    .btn-ghost { color: #f8f4e8; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.18); }
+    .notice {
+      display: none; margin: 14px 0 0; padding: 12px 14px; border-radius: 14px;
+      color: #4b3108; background: var(--gold-soft); border: 1px solid rgba(214,155,56,.32);
+      font-size: 13px; line-height: 1.65;
+    }
+    .notice.show { display: block; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
+    .card {
+      padding: 20px; border-radius: 22px; background: rgba(255, 253, 248, .88);
+      border: 1px solid rgba(23, 33, 31, .07); box-shadow: 0 8px 24px rgba(11, 47, 40, .06);
+    }
+    .card-icon {
+      display: grid; place-items: center; width: 42px; height: 42px; border-radius: 13px;
+      margin-bottom: 12px; font-size: 20px; background: #eaf3ef; color: var(--green);
+    }
+    .card h2 { margin: 0 0 7px; font-size: 16px; }
+    .card p { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
+    .card .btn { width: 100%; margin-top: 14px; min-height: 42px; font-size: 13px; }
+    .btn-green { color: #fff; background: var(--green-2); }
+    .btn-line { color: var(--green); background: transparent; border: 1px solid rgba(11, 58, 49, .2); }
+    .steps { margin: 18px 0 0; padding: 20px 22px; border-radius: 22px; background: rgba(255,255,255,.55); border: 1px solid var(--line); }
+    .steps h2 { margin: 0 0 14px; font-size: 15px; }
+    .steps ol { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 13px; line-height: 1.9; }
+    .foot { margin-top: 22px; text-align: center; color: var(--ink-3); font-size: 12px; line-height: 1.8; }
+    .hidden { display: none !important; }
+    @media (max-width: 620px) {
+      .wrap { padding: 18px 14px 34px; }
+      .hero { padding: 25px 18px 22px; border-radius: 24px; }
+      .grid { grid-template-columns: 1fr; }
+      .top-link { padding: 8px 11px; font-size: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="topbar">
+      <a class="brand" href="/" style="text-decoration:none">
+        <img src="/icon-192.png?v=1.6.0" alt="鲸记·打单图标">
+        <span>
+          <span class="brand-name">鲸记·打单</span>
+          <span class="brand-sub" style="display:block">王者代练收入记账</span>
+        </span>
+      </a>
+      <a class="top-link" href="/">打开网页版</a>
+    </header>
+
+    <section class="hero">
+      <p class="eyebrow">JINGJI · DADAN</p>
+      <h1>记录每一单<br>算清每一笔</h1>
+      <p>只记王者荣耀代练收入，分开记录两位接单人，优惠券抵扣手续费，金额支持加减算式。网页版和安卓 App 都能用。</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" id="apkBtn" href="/downloads/jingji-dadan-1.6.0.apk?v=1.6.0" download="jingji-dadan-1.6.0.apk">下载安卓安装包</a>
+        <a class="btn btn-ghost" href="/">先用网页版</a>
+      </div>
+      <div class="notice" id="wechatNotice">微信内不能直接安装安卓包。请点右上角「···」→「在浏览器打开」，再下载安装包；网页版也可以直接使用。</div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <div class="card-icon">安卓</div>
+        <h2>下载安卓 App</h2>
+        <p>适合日常记账，支持离线使用、计算键盘、商城预约、社区和云端同步。</p>
+        <a class="btn btn-green" id="apkBtn2" href="/downloads/jingji-dadan-1.6.0.apk?v=1.6.0" download="jingji-dadan-1.6.0.apk">下载 APK · 1.6.0</a>
+      </article>
+      <article class="card">
+        <div class="card-icon">网页</div>
+        <h2>网页版 / iPhone</h2>
+        <p>不用安装，浏览器打开就能记账。iPhone 可在 Safari 中点「分享」→「添加到主屏幕」，像 App 一样使用。</p>
+        <a class="btn btn-line" href="/">打开网页版</a>
+      </article>
+    </section>
+
+    <section class="steps">
+      <h2>使用说明</h2>
+      <ol>
+        <li>安卓手机下载安装包后，按系统提示允许安装；更新版本会保留本机账本。</li>
+        <li>网页版适合 iPhone 和电脑，登录后可与安卓 App 同步账本。</li>
+        <li>记账不需要登录也能使用；商城预约下单需要先注册账号。</li>
+        <li>遇到安装或更新问题，可在「我的 → 反馈与建议」里告诉我们。</li>
+      </ol>
+    </section>
+
+    <footer class="foot">
+      数据默认保存在本机，登录后会同步云端。<br>
+      <span id="uaHint"></span>
+    </footer>
+  </main>
+  <script>
+    (function () {
+      var ua = navigator.userAgent || '';
+      var isWechat = /MicroMessenger/i.test(ua);
+      var isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      var isAndroid = /Android/i.test(ua);
+      var hint = document.getElementById('uaHint');
+      if (isWechat) {
+        document.getElementById('wechatNotice').classList.add('show');
+      }
+      if (isIOS) {
+        document.getElementById('apkBtn').classList.add('hidden');
+        var apk2 = document.getElementById('apkBtn2');
+        apk2.classList.add('hidden');
+        if (hint) hint.textContent = '已识别为 iPhone / iPad，建议直接使用网页版或添加到主屏幕。';
+      } else if (isAndroid) {
+        if (hint) hint.textContent = '已识别为安卓设备，可直接下载安装包。';
+      } else {
+        if (hint) hint.textContent = '当前是浏览器访问，安卓设备可下载安装包，其他设备建议使用网页版。';
+      }
+    })();
+  </script>
+</body>
+</html>

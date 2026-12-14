@@ -6,9 +6,15 @@
   <meta name="theme-color" content="#F6F4EE">
   <meta name="color-scheme" content="light">
   <meta name="format-detection" content="telephone=no">
-  <link rel="icon" href="data:,">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="鲸记·打单">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.webmanifest?v=1.6.0">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1.6.0">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=1.6.0">
   <title>鲸记·打单</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=1.6.0">
 </head>
 <body>
   <div id="app">
@@ -35,6 +41,35 @@
         <section class="screen" data-screen="stats">
           <div class="scroll" id="statsScroll">
             <div id="statsContent"></div>
+          </div>
+        </section>
+
+        <section class="screen" data-screen="mall">
+          <div class="scroll" id="mallScroll">
+            <header class="topbar">
+              <div class="brand">
+                <div class="brand-text">
+                  <h1>超凡先锋商城</h1>
+                  <small>商城与记账分开 · 下单需注册账号</small>
+                </div>
+              </div>
+            </header>
+            <div id="mallContent"></div>
+          </div>
+        </section>
+
+        <section class="screen" data-screen="community">
+          <div class="scroll" id="communityScroll">
+            <header class="topbar">
+              <div class="brand">
+                <div class="brand-text">
+                  <h1>社区</h1>
+                  <small>交流经验 · 分享打单心得</small>
+                </div>
+              </div>
+              <button class="small-primary" id="btnNewPost" type="button">发帖</button>
+            </header>
+            <div id="communityContent"></div>
           </div>
         </section>
 
@@ -79,6 +114,14 @@
         <button class="tab-btn" data-tab="stats" type="button" aria-label="统计">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>
           <span>统计</span>
+        </button>
+        <button class="tab-btn" data-tab="mall" type="button" aria-label="商城">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l1 12H4L5 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
+          <span>商城</span>
+        </button>
+        <button class="tab-btn" data-tab="community" type="button" aria-label="社区">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 13h5"/></svg>
+          <span>社区</span>
         </button>
         <button class="tab-btn" data-tab="market" type="button" aria-label="市场价">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-4 3 3 5-7"/></svg>
@@ -439,6 +482,45 @@
     </section>
   </div>
 
+  <!-- 反馈与建议 -->
+  <div class="overlay" id="feedbackOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="feedback"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="feedbackTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="feedback">关闭</button>
+        <h2 id="feedbackTitle">反馈与建议</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="feedbackBody"></div>
+    </section>
+  </div>
+
+  <!-- 认证中心 -->
+  <div class="overlay" id="verificationOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="verification"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="verificationTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="verification">关闭</button>
+        <h2 id="verificationTitle">认证中心</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="verificationBody"></div>
+    </section>
+  </div>
+
+  <!-- 商城预约下单 -->
+  <div class="overlay" id="mallOrderOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="mallOrder"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="mallOrderTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="mallOrder">关闭</button>
+        <h2 id="mallOrderTitle">商城预约下单</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="mallOrderBody"></div>
+    </section>
+  </div>
+
   <!-- 确认对话框 -->
   <div class="overlay center" id="confirmOverlay" aria-hidden="true">
     <div class="overlay-backdrop" data-close="confirm"></div>
@@ -452,10 +534,74 @@
     </section>
   </div>
 
+  <!-- 个人主页 -->
+  <div class="overlay" id="profileOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="profile"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="profile">关闭</button>
+        <h2 id="profileTitle">个人主页</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body profile-sheet-body" id="profileBody"></div>
+    </section>
+  </div>
+
+  <!-- 忘记密码 -->
+  <div class="overlay" id="forgotOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="forgot"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="forgotTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="forgot">取消</button>
+        <h2 id="forgotTitle">忘记密码</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body">
+        <div class="forgot-tabs" role="tablist" aria-label="找回密码方式">
+          <button class="forgot-tab is-active" type="button" role="tab" aria-selected="true" data-forgot-method="dl">用户名 + 代练通 ID</button>
+          <button class="forgot-tab" type="button" role="tab" aria-selected="false" data-forgot-method="wechat">微信号 + 渠道邮箱</button>
+        </div>
+        <p class="field-hint" id="forgotHint">账号必须先在个人主页绑定代练通 ID，并完成一次云端同步。未绑定或忘记绑定信息的账号，请联系管理员重置。</p>
+        <div class="forgot-fields" id="forgotDlFields">
+          <label class="field-block">
+            <span class="field-label">用户名</span>
+            <input class="field-input" id="forgotUser" type="text" maxlength="24" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="登录时用的用户名">
+          </label>
+          <label class="field-block">
+            <span class="field-label">代练通绑定 ID</span>
+            <input class="field-input" id="forgotDlId" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="在个人主页填写的代练通 ID">
+          </label>
+        </div>
+        <div class="forgot-fields" id="forgotWechatFields" hidden>
+          <label class="field-block">
+            <span class="field-label">微信号</span>
+            <input class="field-input" id="forgotWechat" type="text" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="在个人主页绑定的微信号">
+          </label>
+          <label class="field-block">
+            <span class="field-label">渠道邮箱（任意一个已绑定的邮箱）</span>
+            <input class="field-input" id="forgotEmail" type="email" maxlength="120" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="例如 123456@qq.com">
+          </label>
+        </div>
+        <label class="field-block">
+          <span class="field-label">新密码</span>
+          <input class="field-input" id="forgotPass" type="password" maxlength="128" autocomplete="new-password" placeholder="至少 6 位">
+        </label>
+        <label class="field-block">
+          <span class="field-label">确认新密码</span>
+          <input class="field-input" id="forgotPass2" type="password" maxlength="128" autocomplete="new-password" placeholder="再输入一次新密码">
+        </label>
+        <div class="form-error" id="forgotError" role="alert" hidden></div>
+      </div>
+      <footer class="sheet-foot">
+        <button class="primary-btn" id="forgotSubmit" type="button" data-action="forgot-submit">验证并重置密码</button>
+      </footer>
+    </section>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="importFile" accept=".json,application/json" hidden>
 
-  <script src="logic.js"></script>
-  <script src="app.js"></script>
+  <script src="logic.js?v=1.6.0"></script>
+  <script src="app.js?v=1.6.0"></script>
 </body>
 </html>

@@ -1,0 +1,3404 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""鲸记·打单 —— 账号与云同步服务。
+
+只使用 Python 标准库：静态页面 + 账号注册/登录 + SQLite 数据同步。
+数据存储在 /data/ledger.db，页面文件在 /data/www。
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import smtplib
+import sqlite3
+import ssl
+import sys
+import threading
+import time
+import traceback
+import zlib
+from datetime import datetime, timezone
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+BASE_DIR = os.environ.get("DATA_DIR", "/data")
+WWW_DIR = os.environ.get("WWW_DIR", os.path.join(BASE_DIR, "www"))
+DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "ledger.db"))
+HOST = os.environ.get("HOST", "0.0.0.0")
+PORT = int(os.environ.get("PORT", "8000"))
+
+PBKDF2_ROUNDS = 260000
+SESSION_TTL = 30 * 24 * 3600
+MAX_BODY = 2 * 1024 * 1024
+MAX_DATA_BYTES = 1500 * 1024
+STORAGE_LIMIT_MB = max(64, int(os.environ.get("STORAGE_LIMIT_MB", "2048")))
+STORAGE_LIMIT_BYTES = STORAGE_LIMIT_MB * 1024 * 1024
+PUBLIC_BASE_URL = str(os.environ.get("PUBLIC_BASE_URL") or "https://jingji-dadan.go.altare.global").rstrip("/")
+
+MAX_BAN_SECONDS = 3650 * 24 * 3600
+MAX_DEVICE_LIMIT = 10
+DEFAULT_DEVICE_LIMIT = 2
+FEEDBACK_RETENTION_HOURS = 168
+FEEDBACK_RETENTION_SECONDS = FEEDBACK_RETENTION_HOURS * 3600
+GUEST_TRIAL_DAYS = 3
+WELFARE_MAX_VIP_DAYS = 365
+FEEDBACK_CATEGORIES = (
+    "功能建议",
+    "问题反馈",
+    "账号问题",
+    "认证问题",
+    "违规举报",
+    "其他",
+)
+BADGE_LABELS = {
+    "user": "普通用户",
+    "booster": "打手",
+    "gold": "黄金打手",
+    "god": "战神打手",
+    "admin": "管理员",
+}
+BADGE_THRESHOLDS = {
+    "booster": 1200,
+    "gold": 1800,
+    "god": 2100,
+    "admin": 0,
+}
+BADGE_RANKS = {
+    "user": 0,
+    "booster": 1,
+    "gold": 2,
+    "god": 3,
+    "admin": 4,
+}
+BAN_PRESETS = (
+    {"key": "risk_10m", "label": "风险管控 10分钟", "seconds": 600, "reason": "风险管控"},
+    {"key": "risk_1h", "label": "风险管控 1小时", "seconds": 3600, "reason": "风险管控"},
+    {"key": "risk_24h", "label": "风险预警 24小时", "seconds": 86400, "reason": "风险预警"},
+    {"key": "maintenance_1h", "label": "服务器维护 1小时", "seconds": 3600, "reason": "服务器维护"},
+    {"key": "violation_warning", "label": "违规词警告", "seconds": 600, "reason": "违规词警告"},
+)
+DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,128}$")
+RELEASE_PATH = os.path.join(BASE_DIR, "release.json")
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_\u4e00-\u9fff]{3,24}$")
+EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9]"
+    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+MAX_EMAILS = 5
+
+
+def normalize_email(value):
+    text = str(value or "").strip().lower()
+    if not text or len(text) > 120 or not EMAIL_RE.fullmatch(text):
+        return ""
+    return text
+
+
+def normalize_emails(value):
+    if isinstance(value, str):
+        values = [value]
+    elif isinstance(value, (list, tuple)):
+        values = list(value)
+    else:
+        values = []
+    out = []
+    for item in values:
+        email = normalize_email(item)
+        if email and email not in out:
+            out.append(email)
+        if len(out) >= MAX_EMAILS:
+            break
+    return out
+
+
+def parse_stored_emails(value):
+    try:
+        parsed = json.loads(value or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        parsed = []
+    return normalize_emails(parsed)
+
+
+def normalize_wechat_id(value):
+    text = str(value or "").strip()
+    if not text or len(text) > 64 or any(ch.isspace() for ch in text):
+        return ""
+    return text
+
+
+def normalize_device_id(value):
+    text = str(value or "").strip()
+    if not DEVICE_ID_RE.fullmatch(text):
+        return ""
+    return text
+
+
+def hash_device_id(value):
+    """设备号只用于注册次数限制，数据库里只保存不可逆摘要。"""
+    return hashlib.sha256(("dadan-device:" + value).encode("utf-8")).hexdigest()
+
+
+def token_ticket_digest(ticket):
+    return hashlib.sha256(("dadan-feedback:" + str(ticket or "")).encode("utf-8")).hexdigest()
+
+
+def badge_label(badge):
+    return BADGE_LABELS.get(str(badge or "user"), BADGE_LABELS["user"])
+
+
+def valid_badge(badge, allow_user=False):
+    value = str(badge or "").strip()
+    if value == "user":
+        return allow_user
+    return value in BADGE_LABELS
+
+
+def pack_json_text(obj):
+    """用于反馈归档等需要确定压缩存储的数据。"""
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return "z2:" + base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
+
+
+def unpack_json_text(text, fallback=None):
+    try:
+        if isinstance(text, str) and text.startswith("z2:"):
+            raw = zlib.decompress(base64.b64decode(text[3:].encode("ascii")))
+            value = json.loads(raw.decode("utf-8"))
+        else:
+            value = json.loads(text or "null")
+    except Exception:
+        return fallback
+    return value if value is not None else fallback
+
+
+def get_setting(key, default=""):
+    with DB_LOCK:
+        row = DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return default
+    return row["value"]
+
+
+def set_setting(key, value):
+    with DB_LOCK:
+        DB.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+
+
+def device_registration_limit():
+    try:
+        value = int(get_setting("device_registration_limit", str(DEFAULT_DEVICE_LIMIT)))
+    except (TypeError, ValueError):
+        value = DEFAULT_DEVICE_LIMIT
+    return max(1, min(MAX_DEVICE_LIMIT, value))
+
+
+def email_owner_id(conn, email, exclude_user_id=None):
+    email = normalize_email(email)
+    if not email:
+        return None
+    rows = conn.execute("SELECT id, emails_json FROM users").fetchall()
+    for row in rows:
+        if exclude_user_id is not None and int(row["id"]) == int(exclude_user_id):
+            continue
+        if email in parse_stored_emails(row["emails_json"]):
+            return int(row["id"])
+    return None
+
+
+def mail_config():
+    host = str(os.environ.get("SMTP_HOST") or "").strip()
+    user = str(os.environ.get("SMTP_USER") or "").strip()
+    password = str(os.environ.get("SMTP_PASSWORD") or "")
+    sender = str(os.environ.get("SMTP_FROM") or user).strip()
+    try:
+        port = int(os.environ.get("SMTP_PORT") or 0)
+    except ValueError:
+        port = 0
+    security = str(os.environ.get("SMTP_SECURITY") or "").strip().lower()
+    if not security:
+        security = "ssl" if port == 465 else "starttls"
+    if not port:
+        port = 465 if security == "ssl" else (587 if security == "starttls" else 25)
+    configured = bool(host and sender and security in ("ssl", "starttls", "plain"))
+    return {
+        "configured": configured,
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "sender": sender,
+        "sender_name": str(os.environ.get("SMTP_FROM_NAME") or "鲸记·打单").strip(),
+        "security": security,
+    }
+
+
+def mail_configured():
+    return bool(mail_config()["configured"])
+
+
+def send_mail_now(to_email, subject, text):
+    cfg = mail_config()
+    if not cfg["configured"]:
+        raise RuntimeError("未配置 SMTP 发信服务")
+    message = EmailMessage()
+    message["From"] = cfg["sender_name"] + " <" + cfg["sender"] + ">"
+    message["To"] = to_email
+    message["Subject"] = subject
+    message["Date"] = formatdate(localtime=False)
+    message["Message-ID"] = make_msgid(domain="jingji-dadan.local")
+    message.set_content(text)
+    context = ssl.create_default_context()
+    if cfg["security"] == "ssl":
+        client = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=20, context=context)
+    else:
+        client = smtplib.SMTP(cfg["host"], cfg["port"], timeout=20)
+    try:
+        client.ehlo()
+        if cfg["security"] == "starttls":
+            client.starttls(context=context)
+            client.ehlo()
+        if cfg["user"] and cfg["password"]:
+            client.login(cfg["user"], cfg["password"])
+        client.send_message(message)
+    finally:
+        try:
+            client.quit()
+        except Exception:
+            pass
+
+
+def queue_mail(conn, user_id, to_email, subject, text, now=None):
+    """写入发件箱。没有配置 SMTP 时明确记为未配置，而不是假装已发送。"""
+    to_email = normalize_email(to_email)
+    created = now or now_ts()
+    if not to_email:
+        return {"to": "", "status": "skipped", "error": "没有可用邮箱"}
+    if not mail_configured():
+        conn.execute(
+            "INSERT INTO mail_outbox (user_id, to_email, subject, body, status, error, created_at) "
+            "VALUES (?, ?, ?, ?, 'unconfigured', ?, ?)",
+            (user_id, to_email, subject, text, "未配置 SMTP 发信服务", created),
+        )
+        return {"to": to_email, "status": "unconfigured", "error": "未配置 SMTP 发信服务"}
+    conn.execute(
+        "INSERT INTO mail_outbox (user_id, to_email, subject, body, status, created_at) "
+        "VALUES (?, ?, ?, ?, 'queued', ?)",
+        (user_id, to_email, subject, text, created),
+    )
+    return {"to": to_email, "status": "queued", "error": ""}
+
+
+def process_mail_outbox(limit=20):
+    if not mail_configured():
+        return 0
+    sent = 0
+    with DB_LOCK:
+        rows = DB.execute(
+            "SELECT id, to_email, subject, body FROM mail_outbox "
+            "WHERE status = 'queued' ORDER BY id LIMIT ?",
+            (max(1, min(int(limit), 100)),),
+        ).fetchall()
+    for row in rows:
+        try:
+            send_mail_now(row["to_email"], row["subject"], row["body"])
+            with DB_LOCK:
+                DB.execute(
+                    "UPDATE mail_outbox SET status = 'sent', sent_at = ?, error = '' WHERE id = ?",
+                    (now_ts(), row["id"]),
+                )
+            sent += 1
+        except Exception as err:
+            with DB_LOCK:
+                DB.execute(
+                    "UPDATE mail_outbox SET status = 'failed', error = ? WHERE id = ?",
+                    (str(err)[:300], row["id"]),
+                )
+    return sent
+
+
+def mail_worker_loop():
+    while True:
+        try:
+            process_mail_outbox(20)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(3)
+
+
+def cleanup_feedback_archives(now=None):
+    current = now or now_ts()
+    with DB_LOCK:
+        cursor = DB.execute(
+            "DELETE FROM feedback_archive WHERE expire_at <= ?",
+            (current,),
+        )
+    return cursor.rowcount if cursor is not None else 0
+
+
+def feedback_cleanup_loop():
+    while True:
+        try:
+            cleanup_feedback_archives()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(300)
+
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/logic.js": ("logic.js", "application/javascript; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/admin": ("admin/index.html", "text/html; charset=utf-8"),
+    "/admin/": ("admin/index.html", "text/html; charset=utf-8"),
+    "/admin/index.html": ("admin/index.html", "text/html; charset=utf-8"),
+    "/admin/admin.css": ("admin/admin.css", "text/css; charset=utf-8"),
+    "/admin/admin.js": ("admin/admin.js", "application/javascript; charset=utf-8"),
+    "/open": ("open.html", "text/html; charset=utf-8"),
+    "/open.html": ("open.html", "text/html; charset=utf-8"),
+    "/download": ("open.html", "text/html; charset=utf-8"),
+    "/download.html": ("open.html", "text/html; charset=utf-8"),
+    "/ios": ("open.html", "text/html; charset=utf-8"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/apple-touch-icon.png": ("icon-192.png", "image/png"),
+    "/robots.txt": ("robots.txt", "text/plain; charset=utf-8"),
+}
+
+ALLOWED_ORIGINS = {
+    "https://dadan.local",
+    "https://jingji-dadan.go.altare.global",
+}
+
+DB = None
+DB_LOCK = threading.RLock()
+
+_rate_lock = threading.Lock()
+_rate_events = {}
+
+
+class ApiError(Exception):
+    def __init__(self, status, message, code=None, extra=None):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.code = code
+        self.extra = extra if isinstance(extra, dict) else {}
+
+
+def now_ts():
+    return int(time.time())
+
+
+def iso_utc(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def hash_password(password, salt_hex):
+    return hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), PBKDF2_ROUNDS
+    ).hex()
+
+
+def token_digest(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def rate_limited(key, limit, window):
+    now = time.time()
+    with _rate_lock:
+        events = [t for t in _rate_events.get(key, []) if now - t < window]
+        if len(events) >= limit:
+            _rate_events[key] = events
+            return True
+        events.append(now)
+        _rate_events[key] = events
+        if len(_rate_events) > 4000:
+            for old in list(_rate_events):
+                kept = [t for t in _rate_events[old] if now - t < 3600]
+                if kept:
+                    _rate_events[old] = kept
+                else:
+                    _rate_events.pop(old, None)
+        return False
+
+
+def open_db():
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=15, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=15000")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            pass_hash TEXT NOT NULL,
+            salt TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            data_json TEXT,
+            version INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            role TEXT NOT NULL DEFAULT 'user',
+            dl_id TEXT,
+            wechat_id TEXT,
+            emails_json TEXT NOT NULL DEFAULT '[]',
+            badge TEXT NOT NULL DEFAULT 'user',
+            vip_until INTEGER NOT NULL DEFAULT 0,
+            banned_until INTEGER NOT NULL DEFAULT 0,
+            ban_reason TEXT NOT NULL DEFAULT '',
+            ban_preset TEXT NOT NULL DEFAULT '',
+            banned_at INTEGER NOT NULL DEFAULT 0,
+            banned_by INTEGER,
+            device_hash TEXT
+        )
+        """
+    )
+    existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    migrations = (
+        ("role", "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'"),
+        ("dl_id", "ALTER TABLE users ADD COLUMN dl_id TEXT"),
+        ("wechat_id", "ALTER TABLE users ADD COLUMN wechat_id TEXT"),
+        ("emails_json", "ALTER TABLE users ADD COLUMN emails_json TEXT NOT NULL DEFAULT '[]'"),
+        ("badge", "ALTER TABLE users ADD COLUMN badge TEXT NOT NULL DEFAULT 'user'"),
+        ("vip_until", "ALTER TABLE users ADD COLUMN vip_until INTEGER NOT NULL DEFAULT 0"),
+        ("banned_until", "ALTER TABLE users ADD COLUMN banned_until INTEGER NOT NULL DEFAULT 0"),
+        ("ban_reason", "ALTER TABLE users ADD COLUMN ban_reason TEXT NOT NULL DEFAULT ''"),
+        ("ban_preset", "ALTER TABLE users ADD COLUMN ban_preset TEXT NOT NULL DEFAULT ''"),
+        ("banned_at", "ALTER TABLE users ADD COLUMN banned_at INTEGER NOT NULL DEFAULT 0"),
+        ("banned_by", "ALTER TABLE users ADD COLUMN banned_by INTEGER"),
+        ("device_hash", "ALTER TABLE users ADD COLUMN device_hash TEXT"),
+    )
+    for column, statement in migrations:
+        if column not in existing_columns:
+            conn.execute(statement)
+    conn.execute("UPDATE users SET badge = 'admin' WHERE role = 'admin' AND (badge IS NULL OR badge = '' OR badge = 'user')")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('device_registration_limit', ?)",
+        (str(DEFAULT_DEVICE_LIMIT),),
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            category TEXT NOT NULL DEFAULT '其他',
+            content TEXT NOT NULL,
+            contact TEXT NOT NULL DEFAULT '',
+            app_version TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            replies_json TEXT NOT NULL DEFAULT '[]',
+            ticket_hash TEXT NOT NULL UNIQUE,
+            device_hash TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS feedback_archive (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            original_id INTEGER NOT NULL,
+            user_id INTEGER,
+            ticket_hash TEXT,
+            payload TEXT NOT NULL,
+            resolved_at INTEGER NOT NULL,
+            expire_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'welfare',
+            vip_days INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            read_at INTEGER NOT NULL DEFAULT 0,
+            email_to TEXT NOT NULL DEFAULT '',
+            email_status TEXT NOT NULL DEFAULT 'none'
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mail_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            to_email TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            body TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            sent_at INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS announcements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            level TEXT NOT NULL DEFAULT 'info',
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL DEFAULT 0,
+            created_by INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS verifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            badge TEXT NOT NULL,
+            peak_score INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            admin_note TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            reviewed_at INTEGER NOT NULL DEFAULT 0,
+            reviewed_by INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS community_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS community_replies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            post_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mall_applications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            name TEXT NOT NULL,
+            contact TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            admin_note TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            handled_at INTEGER NOT NULL DEFAULT 0,
+            handled_by INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mall_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            product TEXT NOT NULL DEFAULT '超凡先锋商城预约',
+            quantity INTEGER NOT NULL DEFAULT 1,
+            contact TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at INTEGER NOT NULL,
+            handled_at INTEGER NOT NULL DEFAULT 0,
+            handled_by INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            level TEXT NOT NULL DEFAULT 'warn',
+            message TEXT NOT NULL,
+            dedupe_key TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            seen INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_device_hash ON users(device_hash)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_wechat "
+        "ON users(wechat_id COLLATE NOCASE) "
+        "WHERE wechat_id IS NOT NULL AND wechat_id <> ''"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_user ON feedback(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_ticket ON feedback(ticket_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_archive_user ON feedback_archive(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_archive_expire ON feedback_archive(expire_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_user ON user_messages(user_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mail_status ON mail_outbox(status, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_announcements_active ON announcements(active, expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_verifications_status ON verifications(status, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_community_posts ON community_posts(id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_community_replies ON community_replies(post_id, id)")
+    return conn
+
+
+def init_db():
+    global DB
+    directory = os.path.dirname(DB_PATH)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    DB = open_db()
+
+
+def materialize_binary_uploads():
+    """把通过纯文本通道上传的 .b64 资源还原成二进制文件。
+
+    Altare 的 files put 会把非 UTF-8 字节替换成 U+FFFD，因此 APK、PNG
+    等文件需要先以 base64 文本上传到 DATA_DIR/binary，再由启动流程还原。
+    目标路径始终限制在 WWW_DIR 内；测试或没有待还原文件时直接跳过。
+    """
+    source_root = os.path.join(BASE_DIR, "binary")
+    if not os.path.isdir(source_root):
+        return
+    www_root = os.path.abspath(WWW_DIR)
+    for directory, _subdirs, names in os.walk(source_root):
+        for name in names:
+            if not name.endswith(".b64"):
+                continue
+            source = os.path.join(directory, name)
+            relative = os.path.relpath(source, source_root)[:-4]
+            target = os.path.abspath(os.path.join(www_root, relative))
+            if not target.startswith(www_root + os.sep):
+                print("跳过越界的二进制上传: " + relative, flush=True)
+                continue
+            try:
+                with open(source, "rb") as handle:
+                    payload = base64.b64decode(handle.read().strip(), validate=True)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                temporary = target + ".uploading"
+                with open(temporary, "wb") as handle:
+                    handle.write(payload)
+                os.replace(temporary, target)
+            except (OSError, ValueError) as error:
+                print("还原二进制上传失败 %s: %s" % (relative, error), flush=True)
+
+
+def bootstrap_admin():
+    """首次启动时从 /data/admin_setup.txt 创建管理员，成功后删除该文件。"""
+    path = os.path.join(BASE_DIR, "admin_setup.txt")
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        print("admin_setup.txt is invalid; skipped", flush=True)
+        return
+    username = str(config.get("username") or "").strip()
+    password = str(config.get("password") or "")
+    reset = bool(config.get("reset"))
+    if not USERNAME_RE.fullmatch(username) or len(password) < 6 or len(password) > 128:
+        print("admin_setup.txt has an invalid username or password; skipped", flush=True)
+        return
+    salt = secrets.token_hex(16)
+    pass_hash = hash_password(password, salt)
+    now = now_ts()
+    with DB_LOCK:
+        admin = DB.execute("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").fetchone()
+        target = DB.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        if admin is not None and not reset:
+            print("admin account already exists; admin_setup.txt skipped", flush=True)
+        elif target is None:
+            DB.execute(
+                """
+                INSERT INTO users (username, pass_hash, salt, created_at, updated_at, role)
+                VALUES (?, ?, ?, ?, ?, 'admin')
+                """,
+                (username, pass_hash, salt, now, now),
+            )
+            print("admin account created: " + username, flush=True)
+        else:
+            DB.execute(
+                "UPDATE users SET pass_hash = ?, salt = ?, role = 'admin' WHERE id = ?",
+                (pass_hash, salt, target["id"]),
+            )
+            DB.execute("DELETE FROM sessions WHERE user_id = ?", (target["id"],))
+            print("admin account updated: " + username, flush=True)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def safe_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            return default
+
+
+def encode_stored_data(serialized):
+    """把用户数据压缩后以文本存进 SQLite；太短或压缩无效时保留原文。"""
+    raw = serialized if isinstance(serialized, (bytes, bytearray)) else str(serialized).encode("utf-8")
+    if len(raw) >= 512:
+        packed = zlib.compress(bytes(raw), 9)
+        encoded = "z1:" + base64.b64encode(packed).decode("ascii")
+        if len(encoded) < len(raw):
+            return encoded
+    return raw.decode("utf-8", "replace")
+
+
+def decode_stored_data(text):
+    if not text:
+        return None
+    try:
+        if isinstance(text, str) and text.startswith("z1:"):
+            packed = base64.b64decode(text[3:].encode("ascii"))
+            raw = zlib.decompress(packed)
+            data = json.loads(raw.decode("utf-8"))
+        else:
+            data = json.loads(text)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def parse_user_data(row):
+    return decode_stored_data(row["data_json"])
+
+
+def summarize_data(data):
+    data = data or {}
+    records = data.get("records") if isinstance(data.get("records"), list) else []
+    effective = [
+        record for record in records
+        if isinstance(record, dict) and not record.get("voided")
+    ]
+    amount = fee = coupon = net = 0
+    for record in effective:
+        a = max(0, safe_int(record.get("amountCents")))
+        f = max(0, safe_int(record.get("feeCents")))
+        c = min(max(0, safe_int(record.get("couponDeductionCents"))), f)
+        amount += a
+        fee += f
+        coupon += c
+        net += a - f + c
+    coupons = data.get("coupons") if isinstance(data.get("coupons"), list) else []
+    prices = data.get("prices") if isinstance(data.get("prices"), list) else []
+    users = data.get("users") if isinstance(data.get("users"), list) else []
+    return {
+        "recordCount": len(effective),
+        "voidedCount": len(records) - len(effective),
+        "amountCents": amount,
+        "feeCents": fee,
+        "couponDeductionCents": coupon,
+        "netCents": net,
+        "couponCount": len(coupons),
+        "priceCount": len(prices),
+        "memberCount": len(users),
+    }
+
+
+def user_summary(row):
+    data = parse_user_data(row)
+    profile = data.get("profile") if isinstance((data or {}).get("profile"), dict) else {}
+    metrics = summarize_data(data)
+    nickname = str(profile.get("nickname") or "").strip()
+    dl_id = str(row["dl_id"] or "").strip()
+    if not dl_id:
+        dl_id = str(profile.get("dlId") or "").strip()
+    wechat_id = str(row["wechat_id"] or "").strip() if "wechat_id" in row.keys() else ""
+    if not wechat_id:
+        wechat_id = normalize_wechat_id(profile.get("wechatId"))
+    emails = parse_stored_emails(row["emails_json"]) if "emails_json" in row.keys() else []
+    if not emails:
+        emails = normalize_emails(profile.get("emails"))
+    keys = row.keys()
+    role = row["role"] or "user"
+    badge = row["badge"] if "badge" in keys and row["badge"] else "user"
+    if role == "admin" and badge != "admin":
+        badge = "admin"
+    vip_until = safe_int(row["vip_until"]) if "vip_until" in keys else 0
+    banned_until = safe_int(row["banned_until"]) if "banned_until" in keys else 0
+    ban_reason = str(row["ban_reason"] or "") if "ban_reason" in keys else ""
+    ban_preset = str(row["ban_preset"] or "") if "ban_preset" in keys else ""
+    now = now_ts()
+    summary = {
+        "id": row["id"],
+        "username": row["username"],
+        "role": role,
+        "badge": badge,
+        "badgeLabel": badge_label(badge),
+        "dlId": dl_id,
+        "wechatId": wechat_id,
+        "emails": emails,
+        "isFormal": bool(emails),
+        "accountClass": "formal" if emails else "guest",
+        "vipUntil": iso_utc(vip_until) if vip_until else "",
+        "vipActive": vip_until > now,
+        "bannedUntil": iso_utc(banned_until) if banned_until else "",
+        "banReason": ban_reason,
+        "banPreset": ban_preset,
+        "isBanned": banned_until > now,
+        "nickname": nickname,
+        "bio": str(profile.get("bio") or ""),
+        "hasAvatar": bool(profile.get("avatar")),
+        "createdAt": iso_utc(safe_int(row["created_at"])),
+        "updatedAt": iso_utc(safe_int(row["updated_at"])),
+        "version": safe_int(row["version"]),
+    }
+    summary.update(metrics)
+    return summary
+
+
+def add_alert(kind, level, message, dedupe_key="", window=1800):
+    """写一条管理员预警；同样的预警在窗口期内只保留一条。"""
+    now = now_ts()
+    with DB_LOCK:
+        existing = DB.execute(
+            "SELECT id FROM alerts WHERE kind = ? AND dedupe_key = ? AND created_at > ?",
+            (kind, dedupe_key, now - window),
+        ).fetchone()
+        if existing is not None:
+            return False
+        DB.execute(
+            "INSERT INTO alerts (kind, level, message, dedupe_key, created_at) VALUES (?, ?, ?, ?, ?)",
+            (kind, level, message, dedupe_key, now),
+        )
+        DB.execute(
+            "DELETE FROM alerts WHERE id NOT IN (SELECT id FROM alerts ORDER BY id DESC LIMIT 500)"
+        )
+    return True
+
+
+def directory_size(path):
+    total = 0
+    try:
+        for directory, _dirs, files in os.walk(path):
+            for name in files:
+                try:
+                    total += os.path.getsize(os.path.join(directory, name))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
+def storage_stats():
+    db_size = 0
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            db_size += os.path.getsize(DB_PATH + suffix)
+        except OSError:
+            pass
+    with DB_LOCK:
+        row = DB.execute("SELECT COALESCE(SUM(LENGTH(data_json)), 0) FROM users").fetchone()
+        stored_data_bytes = int(row[0] or 0) if row else 0
+    data_dir_bytes = directory_size(BASE_DIR)
+    try:
+        disk = shutil.disk_usage(BASE_DIR)
+        disk_total = disk.total
+        disk_free = disk.free
+    except OSError:
+        disk_total = 0
+        disk_free = 0
+    percent = round(data_dir_bytes * 100.0 / STORAGE_LIMIT_BYTES, 1) if STORAGE_LIMIT_BYTES else 0
+    level = "ok"
+    if percent >= 90 or (disk_total and disk_free < 50 * 1024 * 1024):
+        level = "critical"
+    elif percent >= 75 or (disk_total and disk_free < 150 * 1024 * 1024):
+        level = "warn"
+    return {
+        "limitBytes": STORAGE_LIMIT_BYTES,
+        "dataDirBytes": data_dir_bytes,
+        "dbBytes": db_size,
+        "storedDataBytes": stored_data_bytes,
+        "diskFreeBytes": disk_free,
+        "diskTotalBytes": disk_total,
+        "percent": percent,
+        "level": level,
+    }
+
+
+def check_storage_alert():
+    stats = storage_stats()
+    if stats["level"] == "critical":
+        add_alert(
+            "storage",
+            "critical",
+            "服务器存储空间告急：数据目录已用 %.1f%%（约 %.1f MB），请尽快清理或扩容。"
+            % (stats["percent"], stats["dataDirBytes"] / 1048576.0),
+            "storage:critical",
+            900,
+        )
+    elif stats["level"] == "warn":
+        add_alert(
+            "storage",
+            "warn",
+            "服务器存储空间接近上限：数据目录已用 %d%%，建议检查备份并清理旧数据。"
+            % int(stats["percent"]),
+            "storage:warn",
+            1800,
+        )
+    return stats
+
+
+_unknown_events = {}
+
+
+def note_unknown_request(ip, path):
+    now = time.time()
+    with _rate_lock:
+        events = [t for t in _unknown_events.get(ip, []) if now - t < 300]
+        events.append(now)
+        _unknown_events[ip] = events
+        count = len(events)
+        if len(_unknown_events) > 2000:
+            for key in list(_unknown_events):
+                kept = [t for t in _unknown_events[key] if now - t < 300]
+                if kept:
+                    _unknown_events[key] = kept
+                else:
+                    _unknown_events.pop(key, None)
+    if count >= 20:
+        add_alert(
+            "unknown_requests",
+            "warn",
+            "疑似异常扫描：IP %s 在 5 分钟内触发了 %d 次未知请求（例如 %s）。"
+            % (ip, count, (path or "?")[:80]),
+            "unknown:" + ip,
+            600,
+        )
+
+
+def create_session(user_id):
+    token = secrets.token_urlsafe(32)
+    now = now_ts()
+    DB.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+    DB.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+        (token_digest(token), user_id, now, now + SESSION_TTL),
+    )
+    return token
+
+
+def ban_error(row):
+    """返回封禁错误；未封禁或已到期返回 None。"""
+    until = safe_int(row["banned_until"]) if "banned_until" in row.keys() else 0
+    if until <= now_ts():
+        return None
+    reason = str(row["ban_reason"] or "") if "ban_reason" in row.keys() else ""
+    preset = str(row["ban_preset"] or "") if "ban_preset" in row.keys() else ""
+    if not reason:
+        reason = "违反平台规则"
+    message = "账号已被封禁至 " + iso_utc(until) + "，原因：" + reason
+    return ApiError(
+        423,
+        message,
+        code="banned",
+        extra={
+            "banned": True,
+            "bannedUntil": iso_utc(until),
+            "banReason": reason,
+            "banPreset": preset,
+        },
+    )
+
+
+def deliver_user_message(
+    conn,
+    user_id,
+    title,
+    content,
+    kind="system",
+    vip_days=0,
+    email="",
+    send_email=False,
+    now=None,
+    email_subject=None,
+    email_body=None,
+):
+    """写一条站内消息，并在需要且配置了 SMTP 时排入真实邮件发件箱。"""
+    created = now or now_ts()
+    email_status = "none"
+    email_to = ""
+    if send_email and email:
+        subject = email_subject or ("[鲸记·打单] " + title)
+        body = email_body or (
+            content
+            + "\n\n"
+            + ("本次福利包含 VIP " + str(vip_days) + " 天。\n" if vip_days else "")
+            + "打开鲸记·打单：" + PUBLIC_BASE_URL + "/\n"
+            + "本邮件由鲸记·打单系统发送，请勿直接回复。"
+        )
+        result = queue_mail(conn, user_id, email, subject, body, created)
+        email_to = result["to"]
+        email_status = result["status"]
+    conn.execute(
+        """
+        INSERT INTO user_messages
+            (user_id, title, content, kind, vip_days, created_at, email_to, email_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (user_id, title, content, kind, max(0, int(vip_days)), created, email_to, email_status),
+    )
+    return {"email": email_to, "status": email_status}
+
+
+def _cpu_times():
+    with open("/proc/stat", "r", encoding="utf-8") as handle:
+        parts = handle.readline().split()
+    values = [int(part) for part in parts[1:]]
+    idle = values[3] + (values[4] if len(values) > 4 else 0)
+    return sum(values), idle
+
+
+def server_load_info():
+    """服务器综合负荷：CPU、内存、磁盘三项里最高的百分比，附明细。"""
+    cpu_percent = 0.0
+    try:
+        total1, idle1 = _cpu_times()
+        time.sleep(0.12)
+        total2, idle2 = _cpu_times()
+        total_delta = max(1, total2 - total1)
+        idle_delta = max(0, idle2 - idle1)
+        cpu_percent = max(0.0, min(100.0, (total_delta - idle_delta) * 100.0 / total_delta))
+    except Exception:
+        try:
+            cpu_percent = max(0.0, min(100.0, os.getloadavg()[0] * 100.0 / max(1, os.cpu_count() or 1)))
+        except Exception:
+            cpu_percent = 0.0
+    memory_percent = 0.0
+    memory_total = memory_used = 0
+    try:
+        mem = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as handle:
+            for line in handle:
+                key, _, rest = line.partition(":")
+                value = rest.strip().split(" ")[0]
+                if key in ("MemTotal", "MemAvailable", "MemFree", "Buffers", "Cached"):
+                    mem[key] = int(value) * 1024
+        memory_total = int(mem.get("MemTotal") or 0)
+        available = mem.get("MemAvailable")
+        if available is None:
+            available = (mem.get("MemFree") or 0) + (mem.get("Buffers") or 0) + (mem.get("Cached") or 0)
+        memory_used = max(0, memory_total - available)
+        if memory_total:
+            memory_percent = max(0.0, min(100.0, memory_used * 100.0 / memory_total))
+    except Exception:
+        memory_percent = 0.0
+    disk_percent = 0.0
+    disk_total = disk_used = 0
+    try:
+        disk = shutil.disk_usage(BASE_DIR)
+        disk_total = disk.total
+        disk_used = disk.used
+        if disk_total:
+            disk_percent = max(0.0, min(100.0, disk_used * 100.0 / disk_total))
+    except Exception:
+        disk_percent = 0.0
+    overall = max(cpu_percent, memory_percent, disk_percent)
+    load1 = 0.0
+    try:
+        load1 = float(os.getloadavg()[0])
+    except Exception:
+        pass
+    return {
+        "percent": round(overall, 1),
+        "cpuPercent": round(cpu_percent, 1),
+        "memoryPercent": round(memory_percent, 1),
+        "diskPercent": round(disk_percent, 1),
+        "cpuCount": int(os.cpu_count() or 1),
+        "load1": round(load1, 2),
+        "memoryUsedBytes": memory_used,
+        "memoryTotalBytes": memory_total,
+        "diskUsedBytes": disk_used,
+        "diskTotalBytes": disk_total,
+        "sampledAt": iso_utc(now_ts()),
+    }
+
+
+def release_info():
+    """正式服客户端发布信息。缺失或损坏时返回空版本，不影响主服务。"""
+    info = {}
+    try:
+        with open(RELEASE_PATH, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+        if isinstance(raw, dict):
+            info = raw
+    except (OSError, ValueError, json.JSONDecodeError):
+        info = {}
+    version = str(info.get("version") or "").strip()
+    if version and not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
+        version = ""
+    apk_url = str(info.get("apkUrl") or "").strip()
+    if apk_url and not (apk_url.startswith("https://") or apk_url.startswith("/")):
+        apk_url = ""
+    return {
+        "version": version,
+        "apkUrl": apk_url,
+        "apkName": str(info.get("apkName") or ("jingji-dadan-" + version + ".apk" if version else "")),
+        "notes": str(info.get("notes") or ""),
+        "publishedAt": str(info.get("publishedAt") or ""),
+        "sha256": str(info.get("sha256") or ""),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "JingjiDadan/1.0"
+    sys_version = ""
+
+    # ---------- 响应工具 ----------
+    def _send_bytes(self, status, body, content_type, head=False, cache="no-cache"):
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "same-origin")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            if self.path.startswith("/admin"):
+                self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
+            origin = self.headers.get("Origin", "")
+            if origin in ALLOWED_ORIGINS:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+            if not head and body:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _send_json(self, status, obj):
+        body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self._send_bytes(status, body, "application/json; charset=utf-8", cache="no-store")
+
+    def _dispatch(self, function):
+        try:
+            function()
+        except ApiError as err:
+            if err.status == 404:
+                try:
+                    note_unknown_request(self._client_ip(), self.path.split("?", 1)[0])
+                except Exception:
+                    traceback.print_exc()
+            payload = {"error": err.message}
+            if err.code:
+                payload["code"] = err.code
+            payload.update(err.extra)
+            self._send_json(err.status, payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            traceback.print_exc()
+            try:
+                self._send_json(500, {"error": "服务器暂时出错，请稍后再试"})
+            except Exception:
+                pass
+
+    # ---------- 请求解析 ----------
+    def _url(self):
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path or "/")
+        if "\x00" in path:
+            raise ApiError(400, "请求路径无效")
+        return path, parse_qs(parsed.query)
+
+    def _client_ip(self):
+        forwarded = self.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip() or "unknown"
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _read_json(self):
+        length = self.headers.get("Content-Length")
+        if length is None:
+            raise ApiError(411, "缺少请求内容")
+        try:
+            size = int(length)
+        except ValueError:
+            raise ApiError(400, "请求内容长度无效")
+        if size <= 0:
+            raise ApiError(400, "请求内容为空")
+        if size > MAX_BODY:
+            raise ApiError(413, "数据太大")
+        raw = self.rfile.read(size)
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ApiError(400, "请求内容不是有效的 JSON")
+        if not isinstance(obj, dict):
+            raise ApiError(400, "请求内容格式不对")
+        return obj
+
+    def _current_user(self):
+        header = self.headers.get("Authorization", "")
+        if not header.lower().startswith("bearer "):
+            return None
+        token = header[7:].strip()
+        if len(token) < 20:
+            return None
+        digest = token_digest(token)
+        now = now_ts()
+        with DB_LOCK:
+            return DB.execute(
+                """
+                SELECT u.id, u.username, u.data_json, u.version, u.updated_at,
+                       u.role, u.dl_id, u.created_at, u.wechat_id, u.emails_json,
+                       u.badge, u.vip_until, u.banned_until, u.ban_reason,
+                       u.ban_preset, u.banned_at, u.banned_by, u.device_hash
+                FROM sessions s JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = ? AND s.expires_at > ?
+                """,
+                (digest, now),
+            ).fetchone()
+
+    def _require_user(self):
+        user = self._current_user()
+        if user is None:
+            raise ApiError(401, "登录已过期，请重新登录")
+        blocked = ban_error(user)
+        if blocked is not None:
+            raise blocked
+        return user
+
+    def _require_admin(self):
+        user = self._require_user()
+        if (user["role"] or "user") != "admin":
+            raise ApiError(403, "需要管理员权限")
+        return user
+
+    # ---------- 静态文件 ----------
+    def _serve_static(self, path, head=False):
+        if path.startswith("/downloads/"):
+            name = path[len("/downloads/"):]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.apk", name):
+                raise ApiError(404, "页面不存在")
+            file_path = os.path.join(WWW_DIR, "downloads", name)
+            try:
+                with open(file_path, "rb") as handle:
+                    body = handle.read()
+            except OSError:
+                raise ApiError(404, "安装包不存在")
+            self._send_bytes(
+                200,
+                body,
+                "application/vnd.android.package-archive",
+                head=head,
+                cache="public, max-age=300",
+            )
+            return
+        entry = STATIC_FILES.get(path)
+        if not entry:
+            raise ApiError(404, "页面不存在")
+        filename, content_type = entry
+        file_path = os.path.join(WWW_DIR, filename)
+        try:
+            with open(file_path, "rb") as handle:
+                body = handle.read()
+        except OSError:
+            raise ApiError(404, "页面尚未部署")
+        self._send_bytes(200, body, content_type, head=head, cache="no-cache")
+
+    # ---------- 接口 ----------
+    def _health(self):
+        with DB_LOCK:
+            DB.execute("SELECT 1").fetchone()
+        self._send_json(200, {"ok": True, "time": now_ts()})
+
+    def _api_register(self):
+        if rate_limited("register:" + self._client_ip(), 60, 3600):
+            raise ApiError(429, "注册太频繁，请稍后再试")
+        body = self._read_json()
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        email = normalize_email(body.get("email"))
+        device_id = normalize_device_id(body.get("deviceId"))
+        raw_wechat = body.get("wechatId")
+        wechat_id = normalize_wechat_id(raw_wechat)
+        if not USERNAME_RE.fullmatch(username):
+            raise ApiError(400, "用户名需为 3–24 位中文、字母、数字或下划线")
+        if not email:
+            raise ApiError(400, "请填写有效的邮箱地址")
+        if raw_wechat is not None and str(raw_wechat).strip() and not wechat_id:
+            raise ApiError(400, "微信号格式不对")
+        if len(password) < 6:
+            raise ApiError(400, "密码至少 6 位")
+        if len(password) > 128:
+            raise ApiError(400, "密码太长了")
+        if not device_id:
+            raise ApiError(400, "缺少设备标识，请更新到最新版本后再注册", code="device_required")
+        salt = secrets.token_hex(16)
+        pass_hash = hash_password(password, salt)
+        now = now_ts()
+        device_hash = hash_device_id(device_id)
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                duplicate_username = DB.execute(
+                    "SELECT id FROM users WHERE username = ? COLLATE NOCASE",
+                    (username,),
+                ).fetchone()
+                if duplicate_username is not None:
+                    raise ApiError(
+                        409,
+                        "该用户名已被注册，请登录；有问题请反馈，我们将在 3 个工作日内处理",
+                        code="username_taken",
+                    )
+                duplicate_email = email_owner_id(DB, email)
+                if duplicate_email is not None:
+                    raise ApiError(
+                        409,
+                        "该邮箱已被注册，请登录；有问题请反馈，我们将在 3 个工作日内处理",
+                        code="email_taken",
+                    )
+                if wechat_id:
+                    duplicate_wechat = DB.execute(
+                        "SELECT id FROM users WHERE wechat_id = ? COLLATE NOCASE",
+                        (wechat_id,),
+                    ).fetchone()
+                    if duplicate_wechat is not None:
+                        raise ApiError(
+                            409,
+                            "该微信号已被注册，请登录；有问题请反馈，我们将在 3 个工作日内处理",
+                            code="wechat_taken",
+                        )
+                device_count = DB.execute(
+                    "SELECT COUNT(*) AS count FROM users WHERE device_hash = ?",
+                    (device_hash,),
+                ).fetchone()
+                limit = device_registration_limit()
+                if int(device_count["count"] or 0) >= limit:
+                    raise ApiError(
+                        409,
+                        "注册失败：当前设备注册次数已达上限（" + str(limit) + " 次），请登录已有账号",
+                        code="device_limit",
+                        extra={"deviceRegistrationLimit": limit},
+                    )
+                vip_until = now + 7 * 24 * 3600
+                cursor = DB.execute(
+                    """
+                    INSERT INTO users
+                        (username, pass_hash, salt, created_at, updated_at, wechat_id,
+                         emails_json, badge, vip_until, device_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'user', ?, ?)
+                    """,
+                    (
+                        username,
+                        pass_hash,
+                        salt,
+                        now,
+                        now,
+                        wechat_id,
+                        json.dumps([email]),
+                        vip_until,
+                        device_hash,
+                    ),
+                )
+                user_id = cursor.lastrowid
+                deliver_user_message(
+                    DB,
+                    user_id,
+                    "欢迎加入鲸记·打单",
+                    "账号注册成功，新用户已获赠 7 天 VIP。VIP 到期时间："
+                    + iso_utc(vip_until)
+                    + "。在「我的 → 消息通知」可以查看福利与系统通知。",
+                    kind="system",
+                    vip_days=7,
+                    email=email,
+                    send_email=True,
+                    now=now,
+                )
+                token = create_session(user_id)
+                DB.execute("COMMIT")
+            except sqlite3.IntegrityError as err:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                if "users.wechat_id" in str(err):
+                    raise ApiError(409, "该微信号已被注册，请登录", code="wechat_taken")
+                raise ApiError(409, "该用户名已被注册，请登录", code="username_taken")
+            except ApiError:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        self._send_json(200, {
+            "ok": True,
+            "token": token,
+            "username": username,
+            "role": "user",
+            "badge": "user",
+            "vipUntil": iso_utc(vip_until),
+            "vipActive": True,
+            "vipDays": 7,
+        })
+
+    def _api_login(self):
+        if rate_limited("login:" + self._client_ip(), 40, 600):
+            raise ApiError(429, "尝试太频繁，请稍后再试")
+        body = self._read_json()
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        if not username or not password:
+            raise ApiError(400, "请输入用户名和密码")
+        if len(password) > 128:
+            raise ApiError(401, "用户名或密码不对")
+        with DB_LOCK:
+            user = DB.execute(
+                """
+                SELECT id, username, pass_hash, salt, role, dl_id, badge, vip_until,
+                       banned_until, ban_reason, ban_preset, banned_at, banned_by
+                FROM users WHERE username = ?
+                """,
+                (username,),
+            ).fetchone()
+        if user is None:
+            # 用一个固定的假哈希做一次运算，避免通过响应时间判断用户名是否存在。
+            hash_password("wrong-password-placeholder", "0" * 32)
+            raise ApiError(401, "用户名或密码不对")
+        candidate = hash_password(password, user["salt"])
+        if not hmac.compare_digest(candidate, user["pass_hash"]):
+            raise ApiError(401, "用户名或密码不对")
+        blocked = ban_error(user)
+        if blocked is not None:
+            raise blocked
+        with DB_LOCK:
+            token = create_session(user["id"])
+            stored_name = user["username"]
+            role = user["role"] or "user"
+            badge = user["badge"] if user["badge"] else ("admin" if role == "admin" else "user")
+            vip_until = safe_int(user["vip_until"])
+            now = now_ts()
+        self._send_json(200, {
+            "ok": True,
+            "token": token,
+            "username": stored_name,
+            "role": role,
+            "badge": badge,
+            "vipUntil": iso_utc(vip_until) if vip_until else "",
+            "vipActive": vip_until > now,
+        })
+
+    def _api_logout(self):
+        header = self.headers.get("Authorization", "")
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+            if len(token) >= 20:
+                with DB_LOCK:
+                    DB.execute("DELETE FROM sessions WHERE token_hash = ?", (token_digest(token),))
+        self._send_json(200, {"ok": True})
+
+    def _api_me(self, query):
+        user = self._require_user()
+        since_values = query.get("since")
+        since = None
+        if since_values:
+            try:
+                since = int(since_values[0])
+            except (TypeError, ValueError):
+                since = None
+        version = int(user["version"] or 0)
+        role = user["role"] or "user"
+        badge = user["badge"] if user["badge"] else ("admin" if role == "admin" else "user")
+        if role == "admin":
+            badge = "admin"
+        vip_until = safe_int(user["vip_until"])
+        now = now_ts()
+        with DB_LOCK:
+            unread_row = DB.execute(
+                "SELECT COUNT(*) AS count FROM user_messages WHERE user_id = ? AND read_at = 0",
+                (user["id"],),
+            ).fetchone()
+        payload = {
+            "ok": True,
+            "username": user["username"],
+            "role": role,
+            "badge": badge,
+            "badgeLabel": badge_label(badge),
+            "vipUntil": iso_utc(vip_until) if vip_until else "",
+            "vipActive": vip_until > now,
+            "wechatId": str(user["wechat_id"] or ""),
+            "emails": parse_stored_emails(user["emails_json"]),
+            "unreadMessages": int(unread_row["count"] or 0) if unread_row else 0,
+            "dlId": str(user["dl_id"] or ""),
+            "version": version,
+            "updatedAt": iso_utc(int(user["updated_at"] or 0)),
+        }
+        if since is not None and since == version:
+            payload["unchanged"] = True
+        else:
+            payload["data"] = decode_stored_data(user["data_json"])
+        self._send_json(200, payload)
+
+    def _api_save(self):
+        user = self._require_user()
+        body = self._read_json()
+        data = body.get("data")
+        if not isinstance(data, dict):
+            raise ApiError(400, "数据格式不对")
+        for key in ("users", "coupons", "prices", "records"):
+            if not isinstance(data.get(key), list):
+                raise ApiError(400, "数据格式不对")
+        try:
+            serialized = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError):
+            raise ApiError(400, "数据格式不对")
+        if len(serialized) > MAX_DATA_BYTES:
+            raise ApiError(413, "数据太大，无法同步")
+        stored = encode_stored_data(serialized)
+        now = now_ts()
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                profile = data.get("profile")
+                profile_update = {}
+                if isinstance(profile, dict):
+                    profile_update["dl_id"] = str(profile.get("dlId") or "").strip()[:64]
+                    if "wechatId" in profile:
+                        raw_wechat = profile.get("wechatId")
+                        wechat_id = normalize_wechat_id(raw_wechat)
+                        if str(raw_wechat or "").strip() and not wechat_id:
+                            raise ApiError(400, "微信号格式不对")
+                        existing_wechat = str(user["wechat_id"] or "").strip()
+                        # 新账号首次同步时，旧设备本机资料往往还没有微信号字段。
+                        # 不能让它把注册时绑定好的微信号清空。
+                        if not wechat_id and existing_wechat and not user["data_json"]:
+                            wechat_id = existing_wechat
+                        if wechat_id:
+                            duplicate = DB.execute(
+                                "SELECT id FROM users WHERE wechat_id = ? COLLATE NOCASE AND id != ?",
+                                (wechat_id, user["id"]),
+                            ).fetchone()
+                            if duplicate is not None:
+                                raise ApiError(409, "这个微信号已被其他账号绑定")
+                        profile_update["wechat_id"] = wechat_id
+                    if "emails" in profile:
+                        incoming_emails = normalize_emails(profile.get("emails"))
+                        existing_emails = parse_stored_emails(user["emails_json"])
+                        # 渠道邮箱在新版 App 中不能清空；旧设备首次同步时提交的空列表
+                        # 也不应该覆盖注册时保存的邮箱。
+                        if incoming_emails or not existing_emails:
+                            for candidate_email in incoming_emails:
+                                if candidate_email in existing_emails:
+                                    continue
+                                if email_owner_id(DB, candidate_email, user["id"]) is not None:
+                                    raise ApiError(
+                                        409,
+                                        "该邮箱已被其他账号绑定，请更换邮箱",
+                                        code="email_taken",
+                                    )
+                            profile_update["emails_json"] = json.dumps(
+                                incoming_emails,
+                                ensure_ascii=False,
+                            )
+                columns = [
+                    "data_json = ?",
+                    "version = version + 1",
+                    "updated_at = ?",
+                ]
+                params = [stored, now]
+                for column in ("dl_id", "wechat_id", "emails_json"):
+                    if column in profile_update:
+                        columns.append(column + " = ?")
+                        params.append(profile_update[column])
+                params.append(user["id"])
+                DB.execute(
+                    "UPDATE users SET " + ", ".join(columns) + " WHERE id = ?",
+                    params,
+                )
+                row = DB.execute(
+                    "SELECT version FROM users WHERE id = ?", (user["id"],)
+                ).fetchone()
+                DB.execute("COMMIT")
+            except sqlite3.IntegrityError:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise ApiError(409, "这个微信号已被其他账号绑定")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        check_storage_alert()
+        self._send_json(200, {
+            "ok": True,
+            "version": int(row["version"]) if row else 0,
+            "updatedAt": iso_utc(now),
+        })
+
+    def _api_forgot(self):
+        if rate_limited("forgot:" + self._client_ip(), 20, 600):
+            raise ApiError(429, "尝试太频繁，请稍后再试")
+        body = self._read_json()
+        username = str(body.get("username") or "").strip()
+        dl_id = str(body.get("dlId") or "").strip()[:64]
+        raw_wechat = str(body.get("wechatId") or "").strip()
+        email = normalize_email(body.get("email"))
+        new_password = str(body.get("newPassword") or "")
+        if len(new_password) < 6:
+            raise ApiError(400, "新密码至少 6 位")
+        if len(new_password) > 128:
+            raise ApiError(400, "新密码太长了")
+        if username or dl_id:
+            if not username or not dl_id:
+                raise ApiError(400, "请输入用户名和代练通ID")
+            with DB_LOCK:
+                user = DB.execute(
+                    "SELECT id, dl_id FROM users WHERE username = ?", (username,)
+                ).fetchone()
+            bound_id = str(user["dl_id"] or "").strip() if user else ""
+            if user is None or not bound_id or not hmac.compare_digest(bound_id, dl_id):
+                # 不区分账号不存在、未绑定和 ID 不匹配，避免被用来探测账号。
+                raise ApiError(400, "用户名或代练通ID不匹配，或账号还未绑定代练通ID")
+            target_id = user["id"]
+        else:
+            wechat_id = normalize_wechat_id(raw_wechat)
+            if not wechat_id or not email:
+                raise ApiError(400, "请输入微信号和已绑定的渠道邮箱")
+            with DB_LOCK:
+                rows = DB.execute(
+                    "SELECT id, emails_json FROM users WHERE wechat_id = ? COLLATE NOCASE",
+                    (wechat_id,),
+                ).fetchall()
+            matches = [row for row in rows if email in parse_stored_emails(row["emails_json"])]
+            if len(matches) != 1:
+                # 同样不区分未绑定、邮箱不匹配和重复绑定，避免探测账号。
+                raise ApiError(400, "微信号或邮箱不匹配，或账号还未绑定微信号和渠道邮箱")
+            target_id = matches[0]["id"]
+        salt = secrets.token_hex(16)
+        pass_hash = hash_password(new_password, salt)
+        with DB_LOCK:
+            DB.execute(
+                "UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?",
+                (pass_hash, salt, target_id),
+            )
+            DB.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
+        self._send_json(200, {"ok": True})
+
+    def _api_change_password(self):
+        user = self._require_user()
+        body = self._read_json()
+        old_password = str(body.get("oldPassword") or "")
+        new_password = str(body.get("newPassword") or "")
+        if not old_password or not new_password:
+            raise ApiError(400, "请输入原密码和新密码")
+        if len(new_password) < 6:
+            raise ApiError(400, "新密码至少 6 位")
+        if len(new_password) > 128:
+            raise ApiError(400, "新密码太长了")
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT pass_hash, salt FROM users WHERE id = ?", (user["id"],)
+            ).fetchone()
+        if row is None:
+            raise ApiError(401, "登录已过期，请重新登录")
+        candidate = hash_password(old_password, row["salt"])
+        if not hmac.compare_digest(candidate, row["pass_hash"]):
+            raise ApiError(400, "原密码不对")
+        salt = secrets.token_hex(16)
+        pass_hash = hash_password(new_password, salt)
+        header = self.headers.get("Authorization", "")
+        current_digest = token_digest(header[7:].strip()) if header.lower().startswith("bearer ") else ""
+        with DB_LOCK:
+            DB.execute(
+                "UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?",
+                (pass_hash, salt, user["id"]),
+            )
+            if current_digest:
+                DB.execute(
+                    "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                    (user["id"], current_digest),
+                )
+        self._send_json(200, {"ok": True})
+
+    # ---------- 管理员接口 ----------
+    def _admin_fetch_user(self, user_id):
+        with DB_LOCK:
+            return DB.execute(
+                """
+                SELECT id, username, data_json, version, updated_at, role, dl_id,
+                       wechat_id, emails_json, created_at, badge, vip_until,
+                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash
+                FROM users WHERE id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+
+    def _api_admin_overview(self):
+        self._require_admin()
+        storage = check_storage_alert()
+        with DB_LOCK:
+            rows = DB.execute(
+                """
+                SELECT id, username, data_json, version, updated_at, role, dl_id,
+                       wechat_id, emails_json, created_at, badge, vip_until,
+                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash
+                FROM users ORDER BY id
+                """
+            ).fetchall()
+        totals = {
+            "accountCount": len(rows),
+            "adminCount": 0,
+            "boundDlIdCount": 0,
+            "boundWechatCount": 0,
+            "boundEmailCount": 0,
+            "avatarCount": 0,
+            "recordCount": 0,
+            "voidedCount": 0,
+            "amountCents": 0,
+            "feeCents": 0,
+            "couponDeductionCents": 0,
+            "netCents": 0,
+            "formalUserCount": 0,
+            "guestUnboundCount": 0,
+            "bannedCount": 0,
+            "vipActiveCount": 0,
+            "verifiedCount": 0,
+        }
+        for row in rows:
+            summary = user_summary(row)
+            if summary["role"] == "admin":
+                totals["adminCount"] += 1
+            if summary["dlId"]:
+                totals["boundDlIdCount"] += 1
+            if summary.get("wechatId"):
+                totals["boundWechatCount"] += 1
+            if summary.get("emails"):
+                totals["boundEmailCount"] += 1
+            if summary["hasAvatar"]:
+                totals["avatarCount"] += 1
+            if summary.get("isFormal"):
+                totals["formalUserCount"] += 1
+            else:
+                totals["guestUnboundCount"] += 1
+            if summary.get("isBanned"):
+                totals["bannedCount"] += 1
+            if summary.get("vipActive"):
+                totals["vipActiveCount"] += 1
+            if summary.get("badge") != "user":
+                totals["verifiedCount"] += 1
+            for key in (
+                "recordCount", "voidedCount", "amountCents", "feeCents",
+                "couponDeductionCents", "netCents",
+            ):
+                totals[key] += summary[key]
+        with DB_LOCK:
+            alert_rows = DB.execute(
+                """
+                SELECT id, kind, level, message, created_at, seen
+                FROM alerts ORDER BY id DESC LIMIT 20
+                """
+            ).fetchall()
+            unread_row = DB.execute(
+                "SELECT COUNT(*) AS count FROM alerts WHERE seen = 0"
+            ).fetchone()
+            feedback_row = DB.execute(
+                "SELECT COUNT(*) AS count FROM feedback"
+            ).fetchone()
+            verification_row = DB.execute(
+                "SELECT COUNT(*) AS count FROM verifications WHERE status = 'pending'"
+            ).fetchone()
+            archive_row = DB.execute(
+                "SELECT COUNT(*) AS count FROM feedback_archive"
+            ).fetchone()
+        alerts = [
+            {
+                "id": row["id"],
+                "kind": row["kind"],
+                "level": row["level"],
+                "message": row["message"],
+                "createdAt": iso_utc(int(row["created_at"] or 0)),
+                "seen": bool(row["seen"]),
+            }
+            for row in alert_rows
+        ]
+        self._send_json(200, {
+            "ok": True,
+            "serverTime": iso_utc(now_ts()),
+            "totals": totals,
+            "storage": storage,
+            "load": server_load_info(),
+            "alerts": alerts,
+            "unreadAlertCount": int(unread_row["count"]) if unread_row else 0,
+            "feedbackOpenCount": int(feedback_row["count"]) if feedback_row else 0,
+            "feedbackArchivedCount": int(archive_row["count"]) if archive_row else 0,
+            "verificationPendingCount": int(verification_row["count"]) if verification_row else 0,
+            "mailConfigured": mail_configured(),
+            "deviceRegistrationLimit": device_registration_limit(),
+            "feedbackRetentionHours": FEEDBACK_RETENTION_HOURS,
+            "banPresets": list(BAN_PRESETS),
+            "maxBanSeconds": MAX_BAN_SECONDS,
+            "guestTrialDays": GUEST_TRIAL_DAYS,
+        })
+
+    def _api_admin_alerts_read(self):
+        self._require_admin()
+        with DB_LOCK:
+            DB.execute("UPDATE alerts SET seen = 1 WHERE seen = 0")
+        self._send_json(200, {"ok": True})
+
+    def _api_admin_users(self, query, admin):
+        keyword = str((query.get("q") or [""])[0] or "").strip().lower()
+        try:
+            limit = int((query.get("limit") or ["100"])[0])
+        except (TypeError, ValueError):
+            limit = 100
+        try:
+            offset = int((query.get("offset") or ["0"])[0])
+        except (TypeError, ValueError):
+            offset = 0
+        limit = max(1, min(limit, 500))
+        offset = max(0, offset)
+        with DB_LOCK:
+            rows = DB.execute(
+                """
+                SELECT id, username, data_json, version, updated_at, role, dl_id,
+                       wechat_id, emails_json, created_at, badge, vip_until,
+                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash
+                FROM users ORDER BY updated_at DESC, id DESC
+                """
+            ).fetchall()
+        summaries = [user_summary(row) for row in rows]
+        class_counts = {
+            "all": len(summaries),
+            "formal": sum(1 for item in summaries if item.get("isFormal")),
+            "guest": sum(1 for item in summaries if not item.get("isFormal")),
+            "banned": sum(1 for item in summaries if item.get("isBanned")),
+        }
+        if keyword:
+            summaries = [
+                item for item in summaries
+                if keyword in item["username"].lower()
+                or keyword in item["nickname"].lower()
+                or keyword in item["dlId"].lower()
+                or keyword in item.get("wechatId", "").lower()
+                or keyword in item.get("badgeLabel", "").lower()
+                or any(keyword in email for email in item.get("emails", []))
+            ]
+        account_class = str((query.get("class") or ["all"])[0] or "all").strip().lower()
+        if account_class == "formal":
+            summaries = [item for item in summaries if item.get("isFormal")]
+        elif account_class == "guest":
+            summaries = [item for item in summaries if not item.get("isFormal")]
+        elif account_class == "banned":
+            summaries = [item for item in summaries if item.get("isBanned")]
+        total = len(summaries)
+        page = summaries[offset:offset + limit]
+        self._send_json(200, {
+            "ok": True,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "users": page,
+            "classes": class_counts,
+            "class": account_class if account_class in ("formal", "guest", "banned") else "all",
+            "viewer": {"id": admin["id"], "username": admin["username"]},
+        })
+
+    def _api_admin_user_detail(self, user_id):
+        self._require_admin()
+        row = self._admin_fetch_user(user_id)
+        if row is None:
+            raise ApiError(404, "这个账号不存在")
+        data = parse_user_data(row)
+        if data is None:
+            data = {"version": 0, "users": [], "coupons": [], "prices": [], "records": []}
+        self._send_json(200, {
+            "ok": True,
+            "user": user_summary(row),
+            "data": data,
+        })
+
+    def _api_admin_reset_password(self, user_id):
+        self._require_admin()
+        body = self._read_json()
+        new_password = str(body.get("newPassword") or "")
+        if len(new_password) < 6:
+            raise ApiError(400, "新密码至少 6 位")
+        if len(new_password) > 128:
+            raise ApiError(400, "新密码太长了")
+        row = self._admin_fetch_user(user_id)
+        if row is None:
+            raise ApiError(404, "这个账号不存在")
+        salt = secrets.token_hex(16)
+        pass_hash = hash_password(new_password, salt)
+        with DB_LOCK:
+            DB.execute(
+                "UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?",
+                (pass_hash, salt, user_id),
+            )
+            DB.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        self._send_json(200, {"ok": True})
+
+    def _api_admin_delete_user(self, user_id):
+        admin = self._require_admin()
+        row = self._admin_fetch_user(user_id)
+        if row is None:
+            raise ApiError(404, "这个账号不存在")
+        if (row["role"] or "user") == "admin":
+            raise ApiError(400, "不能删除管理员账号")
+        if user_id == admin["id"]:
+            raise ApiError(400, "不能删除当前登录的账号")
+        with DB_LOCK:
+            for table in ("community_replies", "community_posts", "verifications",
+                          "feedback_archive", "feedback", "user_messages", "mail_outbox",
+                          "mall_orders", "mall_applications"):
+                try:
+                    DB.execute("DELETE FROM " + table + " WHERE user_id = ?", (user_id,))
+                except sqlite3.Error:
+                    pass
+            DB.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            DB.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        self._send_json(200, {"ok": True})
+
+    # ---------- 公共信息、公告与站内消息 ----------
+    def _user_brief(self, user_id):
+        if not user_id:
+            return None
+        row = self._admin_fetch_user(user_id)
+        if row is None:
+            return None
+        summary = user_summary(row)
+        return {
+            "id": summary["id"],
+            "username": summary["username"],
+            "nickname": summary["nickname"],
+            "badge": summary["badge"],
+            "badgeLabel": summary["badgeLabel"],
+            "role": summary["role"],
+            "vipActive": summary["vipActive"],
+            "vipUntil": summary["vipUntil"],
+        }
+
+    def _api_meta(self):
+        self._send_json(200, {
+            "ok": True,
+            "appRelease": release_info(),
+            "deviceRegistrationLimit": device_registration_limit(),
+            "guestTrialDays": GUEST_TRIAL_DAYS,
+            "feedbackRetentionHours": FEEDBACK_RETENTION_HOURS,
+            "feedbackCategories": list(FEEDBACK_CATEGORIES),
+            "mailConfigured": mail_configured(),
+            "badges": [
+                {
+                    "key": key,
+                    "label": BADGE_LABELS[key],
+                    "minScore": BADGE_THRESHOLDS.get(key, 0),
+                    "rank": BADGE_RANKS[key],
+                }
+                for key in ("user", "booster", "gold", "god", "admin")
+            ],
+            "openUrl": PUBLIC_BASE_URL + "/open",
+            "webUrl": PUBLIC_BASE_URL + "/",
+        })
+
+    def _api_version(self):
+        payload = {"ok": True}
+        payload.update(release_info())
+        self._send_json(200, payload)
+
+    def _api_announcements(self):
+        now = now_ts()
+        with DB_LOCK:
+            rows = DB.execute(
+                """
+                SELECT id, title, content, level, created_at, expires_at
+                FROM announcements
+                WHERE active = 1 AND (expires_at = 0 OR expires_at > ?)
+                ORDER BY id DESC LIMIT 20
+                """,
+                (now,),
+            ).fetchall()
+        items = [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "content": row["content"],
+                "level": row["level"] or "info",
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "expiresAt": iso_utc(safe_int(row["expires_at"])) if safe_int(row["expires_at"]) else "",
+            }
+            for row in rows
+        ]
+        self._send_json(200, {"ok": True, "items": items})
+
+    def _api_messages(self):
+        user = self._require_user()
+        with DB_LOCK:
+            rows = DB.execute(
+                """
+                SELECT id, title, content, kind, vip_days, created_at, read_at,
+                       email_to, email_status
+                FROM user_messages WHERE user_id = ? ORDER BY id DESC LIMIT 100
+                """,
+                (user["id"],),
+            ).fetchall()
+        items = [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "content": row["content"],
+                "kind": row["kind"] or "system",
+                "vipDays": safe_int(row["vip_days"]),
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "read": bool(row["read_at"]),
+                "emailStatus": row["email_status"] or "none",
+            }
+            for row in rows
+        ]
+        self._send_json(200, {
+            "ok": True,
+            "items": items,
+            "unreadCount": sum(1 for item in items if not item["read"]),
+            "mailConfigured": mail_configured(),
+        })
+
+    def _api_messages_read(self):
+        user = self._require_user()
+        with DB_LOCK:
+            DB.execute(
+                "UPDATE user_messages SET read_at = ? WHERE user_id = ? AND read_at = 0",
+                (now_ts(), user["id"]),
+            )
+        self._send_json(200, {"ok": True})
+
+    # ---------- 反馈（普通用户与游客均可提交） ----------
+    def _parse_replies(self, raw):
+        try:
+            replies = json.loads(raw or "[]")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            replies = []
+        return replies if isinstance(replies, list) else []
+
+    def _feedback_user_item(self, row):
+        return {
+            "id": row["id"],
+            "category": row["category"],
+            "content": row["content"],
+            "status": row["status"] or "open",
+            "replies": self._parse_replies(row["replies_json"]),
+            "createdAt": iso_utc(safe_int(row["created_at"])),
+            "updatedAt": iso_utc(safe_int(row["updated_at"])),
+            "archived": False,
+            "resolvedAt": "",
+            "expiresAt": "",
+        }
+
+    def _feedback_admin_item(self, row, archived=False):
+        if archived:
+            payload = unpack_json_text(row["payload"], {})
+            if not isinstance(payload, dict):
+                payload = {}
+            item = dict(payload)
+            item["archived"] = True
+            item["resolvedAt"] = iso_utc(safe_int(row["resolved_at"]))
+            item["expiresAt"] = iso_utc(safe_int(row["expire_at"]))
+            user_id = payload.get("userId") or row["user_id"]
+        else:
+            item = {
+                "id": row["id"],
+                "userId": row["user_id"],
+                "category": row["category"],
+                "content": row["content"],
+                "contact": row["contact"] or "",
+                "appVersion": row["app_version"] or "",
+                "status": row["status"] or "open",
+                "replies": self._parse_replies(row["replies_json"]),
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "updatedAt": iso_utc(safe_int(row["updated_at"])),
+                "archived": False,
+                "resolvedAt": "",
+                "expiresAt": "",
+            }
+            user_id = row["user_id"]
+        item["user"] = self._user_brief(user_id) if user_id else None
+        return item
+
+    def _api_feedback_create(self):
+        if rate_limited("feedback-create:" + self._client_ip(), 12, 3600):
+            raise ApiError(429, "反馈提交太频繁，请稍后再试")
+        body = self._read_json()
+        content = str(body.get("content") or "").strip()
+        category = str(body.get("category") or "其他").strip()
+        contact = str(body.get("contact") or "").strip()[:120]
+        app_version = str(body.get("appVersion") or "").strip()[:30]
+        if category not in FEEDBACK_CATEGORIES:
+            category = "其他"
+        if len(content) < 5:
+            raise ApiError(400, "反馈内容至少 5 个字")
+        if len(content) > 2000:
+            raise ApiError(400, "反馈内容太长了（最多 2000 字）")
+        user = self._current_user()
+        device = normalize_device_id(body.get("deviceId"))
+        device_hash = hash_device_id(device) if device else ""
+        ticket = secrets.token_urlsafe(24)
+        now = now_ts()
+        with DB_LOCK:
+            cursor = DB.execute(
+                """
+                INSERT INTO feedback
+                    (user_id, category, content, contact, app_version, status,
+                     replies_json, ticket_hash, device_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'open', '[]', ?, ?, ?, ?)
+                """,
+                (
+                    user["id"] if user else None,
+                    category,
+                    content,
+                    contact,
+                    app_version,
+                    token_ticket_digest(ticket),
+                    device_hash,
+                    now,
+                    now,
+                ),
+            )
+            feedback_id = cursor.lastrowid
+        self._send_json(200, {
+            "ok": True,
+            "id": feedback_id,
+            "ticket": ticket,
+            "createdAt": iso_utc(now),
+            "retentionHours": FEEDBACK_RETENTION_HOURS,
+        })
+
+    def _api_feedback_list(self):
+        if rate_limited("feedback-list:" + self._client_ip(), 120, 3600):
+            raise ApiError(429, "操作太频繁，请稍后再试")
+        body = self._read_json()
+        raw_tickets = body.get("tickets")
+        if not isinstance(raw_tickets, list):
+            raw_tickets = []
+        ticket_hashes = []
+        for token in raw_tickets[:50]:
+            text = str(token or "").strip()
+            if 20 <= len(text) <= 128:
+                digest = token_ticket_digest(text)
+                if digest not in ticket_hashes:
+                    ticket_hashes.append(digest)
+        user = self._current_user()
+        if user is None and not ticket_hashes:
+            self._send_json(200, {"ok": True, "items": [], "retentionHours": FEEDBACK_RETENTION_HOURS})
+            return
+        clauses = []
+        params = []
+        if user is not None:
+            clauses.append("user_id = ?")
+            params.append(user["id"])
+        if ticket_hashes:
+            clauses.append("ticket_hash IN (" + ",".join("?" for _ in ticket_hashes) + ")")
+            params.extend(ticket_hashes)
+        where = "(" + " OR ".join("(" + clause + ")" for clause in clauses) + ")"
+        with DB_LOCK:
+            active_rows = DB.execute(
+                "SELECT * FROM feedback WHERE " + where + " ORDER BY id DESC LIMIT 100",
+                params,
+            ).fetchall()
+            archive_rows = DB.execute(
+                "SELECT * FROM feedback_archive WHERE " + where + " ORDER BY id DESC LIMIT 100",
+                params,
+            ).fetchall()
+        items = [self._feedback_user_item(row) for row in active_rows]
+        for row in archive_rows:
+            payload = unpack_json_text(row["payload"], {})
+            if not isinstance(payload, dict):
+                continue
+            item = {
+                "id": payload.get("id", row["original_id"]),
+                "category": payload.get("category", "其他"),
+                "content": payload.get("content", ""),
+                "status": "resolved",
+                "replies": payload.get("replies", []) if isinstance(payload.get("replies"), list) else [],
+                "createdAt": payload.get("createdAt", ""),
+                "updatedAt": payload.get("updatedAt", ""),
+                "archived": True,
+                "resolvedAt": iso_utc(safe_int(row["resolved_at"])),
+                "expiresAt": iso_utc(safe_int(row["expire_at"])),
+            }
+            items.append(item)
+        items.sort(key=lambda item: item.get("createdAt") or "", reverse=True)
+        self._send_json(200, {
+            "ok": True,
+            "items": items[:100],
+            "retentionHours": FEEDBACK_RETENTION_HOURS,
+        })
+
+    # ---------- 社区论坛 ----------
+    def _api_community_posts(self, query):
+        try:
+            limit = int((query.get("limit") or ["30"])[0])
+        except (TypeError, ValueError):
+            limit = 30
+        limit = max(1, min(limit, 100))
+        with DB_LOCK:
+            rows = DB.execute(
+                """
+                SELECT p.id, p.user_id, p.title, p.content, p.created_at, p.updated_at,
+                       (SELECT COUNT(*) FROM community_replies r WHERE r.post_id = p.id) AS reply_count
+                FROM community_posts p ORDER BY p.id DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        posts = []
+        for row in rows:
+            posts.append({
+                "id": row["id"],
+                "title": row["title"],
+                "content": row["content"],
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "updatedAt": iso_utc(safe_int(row["updated_at"])),
+                "replyCount": safe_int(row["reply_count"]),
+                "author": self._user_brief(row["user_id"]),
+            })
+        self._send_json(200, {"ok": True, "posts": posts})
+
+    def _api_community_post_detail(self, post_id):
+        with DB_LOCK:
+            post = DB.execute(
+                "SELECT id, user_id, title, content, created_at, updated_at "
+                "FROM community_posts WHERE id = ?",
+                (post_id,),
+            ).fetchone()
+            if post is None:
+                raise ApiError(404, "帖子不存在或已删除")
+            replies = DB.execute(
+                "SELECT id, user_id, content, created_at FROM community_replies "
+                "WHERE post_id = ? ORDER BY id ASC LIMIT 300",
+                (post_id,),
+            ).fetchall()
+        self._send_json(200, {
+            "ok": True,
+            "post": {
+                "id": post["id"],
+                "title": post["title"],
+                "content": post["content"],
+                "createdAt": iso_utc(safe_int(post["created_at"])),
+                "updatedAt": iso_utc(safe_int(post["updated_at"])),
+                "author": self._user_brief(post["user_id"]),
+            },
+            "replies": [
+                {
+                    "id": row["id"],
+                    "content": row["content"],
+                    "createdAt": iso_utc(safe_int(row["created_at"])),
+                    "author": self._user_brief(row["user_id"]),
+                }
+                for row in replies
+            ],
+        })
+
+    def _api_community_create(self):
+        user = self._require_user()
+        if rate_limited("community-post:" + str(user["id"]), 10, 3600):
+            raise ApiError(429, "发帖太频繁，请稍后再试")
+        body = self._read_json()
+        title = str(body.get("title") or "").strip()
+        content = str(body.get("content") or "").strip()
+        if len(title) < 2 or len(title) > 80:
+            raise ApiError(400, "帖子标题需为 2–80 个字")
+        if len(content) < 1 or len(content) > 2000:
+            raise ApiError(400, "帖子内容需为 1–2000 个字")
+        now = now_ts()
+        with DB_LOCK:
+            cursor = DB.execute(
+                "INSERT INTO community_posts (user_id, title, content, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (user["id"], title, content, now, now),
+            )
+            post_id = cursor.lastrowid
+        self._send_json(200, {"ok": True, "id": post_id})
+
+    def _api_community_reply(self, post_id):
+        user = self._require_user()
+        if rate_limited("community-reply:" + str(user["id"]), 40, 3600):
+            raise ApiError(429, "回复太频繁，请稍后再试")
+        body = self._read_json()
+        content = str(body.get("content") or "").strip()
+        if len(content) < 1 or len(content) > 1000:
+            raise ApiError(400, "回复内容需为 1–1000 个字")
+        now = now_ts()
+        with DB_LOCK:
+            post = DB.execute("SELECT id FROM community_posts WHERE id = ?", (post_id,)).fetchone()
+            if post is None:
+                raise ApiError(404, "帖子不存在或已删除")
+            cursor = DB.execute(
+                "INSERT INTO community_replies (post_id, user_id, content, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (post_id, user["id"], content, now),
+            )
+            reply_id = cursor.lastrowid
+        self._send_json(200, {"ok": True, "id": reply_id})
+
+    def _api_community_delete_post(self, post_id):
+        user = self._require_user()
+        with DB_LOCK:
+            post = DB.execute("SELECT id, user_id FROM community_posts WHERE id = ?", (post_id,)).fetchone()
+            if post is None:
+                raise ApiError(404, "帖子不存在或已删除")
+            if int(post["user_id"]) != int(user["id"]) and (user["role"] or "user") != "admin":
+                raise ApiError(403, "只能删除自己发的帖子")
+            DB.execute("DELETE FROM community_replies WHERE post_id = ?", (post_id,))
+            DB.execute("DELETE FROM community_posts WHERE id = ?", (post_id,))
+        self._send_json(200, {"ok": True})
+
+    # ---------- 超凡先锋商城：合作入驻与预约下单 ----------
+    def _mall_application_admin_item(self, row):
+        return {
+            "id": row["id"],
+            "name": row["name"] or "",
+            "contact": row["contact"] or "",
+            "kind": row["kind"] or "",
+            "note": row["note"] or "",
+            "status": row["status"] or "pending",
+            "adminNote": row["admin_note"] or "",
+            "createdAt": iso_utc(safe_int(row["created_at"])),
+            "handledAt": iso_utc(safe_int(row["handled_at"])) if safe_int(row["handled_at"]) else "",
+            "user": self._user_brief(row["user_id"]) if row["user_id"] else None,
+        }
+
+    def _api_mall_application_create(self):
+        if rate_limited("mall-apply:" + self._client_ip(), 10, 3600):
+            raise ApiError(429, "提交太频繁，请稍后再试")
+        body = self._read_json()
+        name = str(body.get("name") or "").strip()
+        contact = str(body.get("contact") or "").strip()
+        kind = str(body.get("kind") or "").strip()[:40]
+        note = str(body.get("note") or "").strip()[:500]
+        if len(name) < 2 or len(name) > 40:
+            raise ApiError(400, "联系人姓名需为 2–40 个字")
+        if len(contact) < 3 or len(contact) > 120:
+            raise ApiError(400, "请填写有效的联系方式（3–120 个字）")
+        user = self._current_user()
+        now = now_ts()
+        with DB_LOCK:
+            cursor = DB.execute(
+                """INSERT INTO mall_applications
+                    (user_id, name, contact, kind, note, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
+                (user["id"] if user else None, name, contact, kind, note, now),
+            )
+            app_id = cursor.lastrowid
+        self._send_json(200, {"ok": True, "id": app_id, "createdAt": iso_utc(now)})
+
+    def _api_mall_application_mine(self):
+        user = self._current_user()
+        if user is None:
+            self._send_json(200, {"ok": True, "items": []})
+            return
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT * FROM mall_applications WHERE user_id = ? ORDER BY id DESC LIMIT 20",
+                (user["id"],),
+            ).fetchall()
+        self._send_json(200, {"ok": True, "items": [self._mall_application_admin_item(r) for r in rows]})
+
+    def _api_admin_mall_applications(self, query):
+        self._require_admin()
+        wanted = str((query.get("status") or ["all"])[0] or "all").strip().lower()
+        if wanted not in ("pending", "handled", "all"):
+            wanted = "all"
+        with DB_LOCK:
+            if wanted == "all":
+                rows = DB.execute("SELECT * FROM mall_applications ORDER BY id DESC LIMIT 200").fetchall()
+            else:
+                rows = DB.execute(
+                    "SELECT * FROM mall_applications WHERE status = ? ORDER BY id DESC LIMIT 200",
+                    (wanted,),
+                ).fetchall()
+            counts = {}
+            for key in ("pending", "handled"):
+                row = DB.execute(
+                    "SELECT COUNT(*) AS count FROM mall_applications WHERE status = ?", (key,)
+                ).fetchone()
+                counts[key] = int(row["count"] or 0) if row else 0
+        self._send_json(200, {
+            "ok": True,
+            "items": [self._mall_application_admin_item(r) for r in rows],
+            "counts": counts,
+        })
+
+    def _api_admin_mall_application_handle(self, app_id):
+        admin = self._require_admin()
+        body = self._read_json()
+        status = str(body.get("status") or "handled").strip()
+        if status not in ("pending", "handled"):
+            raise ApiError(400, "状态不正确")
+        admin_note = str(body.get("adminNote") or "").strip()[:300]
+        now = now_ts()
+        with DB_LOCK:
+            row = DB.execute("SELECT id FROM mall_applications WHERE id = ?", (app_id,)).fetchone()
+            if row is None:
+                raise ApiError(404, "申请不存在")
+            DB.execute(
+                "UPDATE mall_applications SET status = ?, admin_note = ?, handled_at = ?, handled_by = ? WHERE id = ?",
+                (status, admin_note, now if status == "handled" else 0, admin["id"] if status == "handled" else None, app_id),
+            )
+        self._send_json(200, {"ok": True})
+
+    def _api_mall_order_create(self):
+        user = self._require_user()
+        if rate_limited("mall-order:" + str(user["id"]), 20, 3600):
+            raise ApiError(429, "下单太频繁，请稍后再试")
+        body = self._read_json()
+        product = str(body.get("product") or "超凡先锋商城预约").strip()[:80] or "超凡先锋商城预约"
+        contact = str(body.get("contact") or "").strip()[:120]
+        note = str(body.get("note") or "").strip()[:500]
+        try:
+            quantity = int(body.get("quantity") or 1)
+        except (TypeError, ValueError):
+            quantity = 1
+        if quantity < 1 or quantity > 999:
+            raise ApiError(400, "数量需为 1–999")
+        if len(contact) < 3:
+            raise ApiError(400, "请填写有效的联系方式")
+        now = now_ts()
+        with DB_LOCK:
+            cursor = DB.execute(
+                """INSERT INTO mall_orders
+                    (user_id, product, quantity, contact, note, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
+                (user["id"], product, quantity, contact, note, now),
+            )
+            order_id = cursor.lastrowid
+        self._send_json(200, {"ok": True, "id": order_id, "createdAt": iso_utc(now)})
+
+    def _api_mall_order_mine(self):
+        user = self._require_user()
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT id, product, quantity, contact, note, status, created_at, handled_at "
+                "FROM mall_orders WHERE user_id = ? ORDER BY id DESC LIMIT 50",
+                (user["id"],),
+            ).fetchall()
+        self._send_json(200, {"ok": True, "items": [
+            {
+                "id": r["id"],
+                "product": r["product"],
+                "quantity": safe_int(r["quantity"]),
+                "contact": r["contact"] or "",
+                "note": r["note"] or "",
+                "status": r["status"] or "pending",
+                "createdAt": iso_utc(safe_int(r["created_at"])),
+                "handledAt": iso_utc(safe_int(r["handled_at"])) if safe_int(r["handled_at"]) else "",
+            }
+            for r in rows
+        ]})
+
+    def _api_admin_mall_orders(self):
+        self._require_admin()
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT * FROM mall_orders ORDER BY id DESC LIMIT 200"
+            ).fetchall()
+        items = []
+        for row in rows:
+            items.append({
+                "id": row["id"],
+                "userId": row["user_id"],
+                "product": row["product"],
+                "quantity": safe_int(row["quantity"]),
+                "contact": row["contact"] or "",
+                "note": row["note"] or "",
+                "status": row["status"] or "pending",
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "handledAt": iso_utc(safe_int(row["handled_at"])) if safe_int(row["handled_at"]) else "",
+                "user": self._user_brief(row["user_id"]),
+            })
+        self._send_json(200, {"ok": True, "items": items})
+
+    def _api_admin_mall_order_handle(self, order_id):
+        admin = self._require_admin()
+        body = self._read_json()
+        status = str(body.get("status") or "handled").strip()
+        if status not in ("pending", "handled"):
+            raise ApiError(400, "状态不正确")
+        now = now_ts()
+        with DB_LOCK:
+            row = DB.execute("SELECT id FROM mall_orders WHERE id = ?", (order_id,)).fetchone()
+            if row is None:
+                raise ApiError(404, "订单不存在")
+            DB.execute(
+                "UPDATE mall_orders SET status = ?, handled_at = ?, handled_by = ? WHERE id = ?",
+                (status, now if status == "handled" else 0, admin["id"] if status == "handled" else None, order_id),
+            )
+        self._send_json(200, {"ok": True})
+
+    # ---------- 用户认证申请 ----------
+    def _api_verification_apply(self):
+        user = self._require_user()
+        if (user["role"] or "user") == "admin":
+            raise ApiError(400, "管理员账号无需再申请认证")
+        body = self._read_json()
+        badge = str(body.get("badge") or "").strip()
+        if badge not in ("booster", "gold", "god", "admin"):
+            raise ApiError(400, "请选择要申请的认证等级")
+        try:
+            peak_score = int(body.get("peakScore") or 0)
+        except (TypeError, ValueError):
+            peak_score = 0
+        if peak_score < 0 or peak_score > 10000:
+            raise ApiError(400, "巅峰赛分数不正确")
+        note = str(body.get("note") or "").strip()[:500]
+        current_badge = user["badge"] if user["badge"] else "user"
+        if badge != "admin" and peak_score < BADGE_THRESHOLDS[badge]:
+            raise ApiError(
+                400,
+                BADGE_LABELS[badge] + "需要巅峰赛 " + str(BADGE_THRESHOLDS[badge]) + " 分以上",
+            )
+        if badge == "admin" and not note:
+            raise ApiError(400, "申请管理员请填写申请说明")
+        if badge != "admin" and BADGE_RANKS[current_badge] >= BADGE_RANKS[badge]:
+            raise ApiError(400, "当前认证等级已经达到或超过这个等级，无需重复申请")
+        now = now_ts()
+        with DB_LOCK:
+            pending = DB.execute(
+                "SELECT id FROM verifications WHERE user_id = ? AND status = 'pending' LIMIT 1",
+                (user["id"],),
+            ).fetchone()
+            if pending is not None:
+                raise ApiError(409, "已有待审核的认证申请，请等待管理员处理")
+            cursor = DB.execute(
+                """
+                INSERT INTO verifications
+                    (user_id, badge, peak_score, note, status, admin_note, created_at)
+                VALUES (?, ?, ?, ?, 'pending', '', ?)
+                """,
+                (user["id"], badge, peak_score, note, now),
+            )
+            verification_id = cursor.lastrowid
+        self._send_json(200, {
+            "ok": True,
+            "id": verification_id,
+            "badge": badge,
+            "badgeLabel": BADGE_LABELS[badge],
+            "status": "pending",
+            "createdAt": iso_utc(now),
+        })
+
+    def _api_verification_mine(self):
+        user = self._require_user()
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT id, badge, peak_score, note, status, admin_note, created_at, "
+                "reviewed_at FROM verifications WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+                (user["id"],),
+            ).fetchall()
+        items = [
+            {
+                "id": row["id"],
+                "badge": row["badge"],
+                "badgeLabel": badge_label(row["badge"]),
+                "peakScore": safe_int(row["peak_score"]),
+                "note": row["note"] or "",
+                "status": row["status"] or "pending",
+                "adminNote": row["admin_note"] or "",
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "reviewedAt": iso_utc(safe_int(row["reviewed_at"])) if safe_int(row["reviewed_at"]) else "",
+            }
+            for row in rows
+        ]
+        current_badge = user["badge"] if user["badge"] else ("admin" if (user["role"] or "") == "admin" else "user")
+        if (user["role"] or "") == "admin":
+            current_badge = "admin"
+        self._send_json(200, {
+            "ok": True,
+            "badge": current_badge,
+            "badgeLabel": badge_label(current_badge),
+            "thresholds": BADGE_THRESHOLDS,
+            "items": items,
+        })
+
+    # ---------- 管理员：封禁、数据管理、反馈、认证、福利、公告 ----------
+    def _api_admin_ban_user(self, user_id):
+        admin = self._require_admin()
+        row = self._admin_fetch_user(user_id)
+        if row is None:
+            raise ApiError(404, "这个账号不存在")
+        if (row["role"] or "user") == "admin":
+            raise ApiError(400, "不能封禁管理员账号")
+        if int(user_id) == int(admin["id"]):
+            raise ApiError(400, "不能封禁当前登录账号")
+        body = self._read_json()
+        try:
+            duration = int(body.get("durationSeconds") or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "封禁时间格式不正确")
+        if duration < 0:
+            raise ApiError(400, "封禁时间不能为负数")
+        if duration > MAX_BAN_SECONDS:
+            raise ApiError(400, "封禁时间最长为 3650 天")
+        reason = str(body.get("reason") or "").strip()[:120]
+        preset = str(body.get("preset") or "").strip()[:40]
+        preset_label = ""
+        preset_reason = ""
+        for item in BAN_PRESETS:
+            if item["key"] == preset:
+                preset_label = item["label"]
+                preset_reason = item["reason"]
+                break
+        now = now_ts()
+        if duration > 0:
+            if duration < 60:
+                raise ApiError(400, "封禁时间至少 60 秒；要解除封禁请选择解除")
+            if not reason:
+                reason = preset_reason
+            if not reason:
+                raise ApiError(400, "请填写封禁理由")
+            until = now + duration
+        else:
+            until = 0
+            reason = ""
+            preset_label = ""
+        with DB_LOCK:
+            DB.execute(
+                """
+                UPDATE users SET banned_until = ?, ban_reason = ?, ban_preset = ?,
+                                 banned_at = ?, banned_by = ?
+                WHERE id = ?
+                """,
+                (until, reason, preset_label, now if until else 0, admin["id"] if until else None, user_id),
+            )
+        updated = self._admin_fetch_user(user_id)
+        self._send_json(200, {
+            "ok": True,
+            "user": user_summary(updated),
+            "bannedUntil": iso_utc(until) if until else "",
+        })
+
+    def _api_admin_settings(self):
+        self._require_admin()
+        self._send_json(200, {
+            "ok": True,
+            "deviceRegistrationLimit": device_registration_limit(),
+            "maxDeviceRegistrationLimit": MAX_DEVICE_LIMIT,
+            "feedbackRetentionHours": FEEDBACK_RETENTION_HOURS,
+            "guestTrialDays": GUEST_TRIAL_DAYS,
+            "mailConfigured": mail_configured(),
+            "appRelease": release_info(),
+        })
+
+    def _api_admin_save_settings(self):
+        self._require_admin()
+        body = self._read_json()
+        try:
+            limit = int(body.get("deviceRegistrationLimit"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "设备注册上限必须是数字")
+        if limit < 1 or limit > MAX_DEVICE_LIMIT:
+            raise ApiError(400, "设备注册上限需在 1–" + str(MAX_DEVICE_LIMIT) + " 次之间")
+        set_setting("device_registration_limit", str(limit))
+        self._send_json(200, {
+            "ok": True,
+            "deviceRegistrationLimit": limit,
+            "maxDeviceRegistrationLimit": MAX_DEVICE_LIMIT,
+            "feedbackRetentionHours": FEEDBACK_RETENTION_HOURS,
+        })
+
+    def _api_admin_feedback(self, query):
+        self._require_admin()
+        cleanup_feedback_archives()
+        wanted = str((query.get("status") or ["open"])[0] or "open").strip().lower()
+        if wanted not in ("open", "resolved"):
+            wanted = "open"
+        keyword = str((query.get("q") or [""])[0] or "").strip().lower()
+        with DB_LOCK:
+            active_rows = DB.execute("SELECT * FROM feedback ORDER BY id DESC").fetchall()
+            archive_rows = DB.execute(
+                "SELECT * FROM feedback_archive ORDER BY resolved_at DESC, id DESC"
+            ).fetchall()
+        items = []
+        if wanted == "open":
+            items = [self._feedback_admin_item(row, False) for row in active_rows]
+        else:
+            items = [self._feedback_admin_item(row, True) for row in archive_rows]
+        if keyword:
+            filtered = []
+            for item in items:
+                user = item.get("user") or {}
+                haystack = " ".join([
+                    str(item.get("content") or ""),
+                    str(item.get("contact") or ""),
+                    str(item.get("category") or ""),
+                    str(user.get("username") or ""),
+                    str(user.get("nickname") or ""),
+                ]).lower()
+                if keyword in haystack:
+                    filtered.append(item)
+            items = filtered
+        self._send_json(200, {
+            "ok": True,
+            "status": wanted,
+            "items": items[:300],
+            "openCount": len(active_rows),
+            "resolvedCount": len(archive_rows),
+            "retentionHours": FEEDBACK_RETENTION_HOURS,
+            "mailConfigured": mail_configured(),
+        })
+
+    def _api_admin_feedback_reply(self, feedback_id):
+        admin = self._require_admin()
+        body = self._read_json()
+        reply = str(body.get("reply") or "").strip()
+        resolve = bool(body.get("resolve"))
+        if len(reply) > 2000:
+            raise ApiError(400, "回复内容太长了（最多 2000 字）")
+        with DB_LOCK:
+            row = DB.execute("SELECT * FROM feedback WHERE id = ?", (feedback_id,)).fetchone()
+        if row is None:
+            with DB_LOCK:
+                archived = DB.execute(
+                    "SELECT id FROM feedback_archive WHERE original_id = ? LIMIT 1",
+                    (feedback_id,),
+                ).fetchone()
+            if archived is not None:
+                raise ApiError(409, "这条反馈已完成并压缩归档，不能再回复")
+            raise ApiError(404, "反馈不存在")
+        replies = self._parse_replies(row["replies_json"])
+        now = now_ts()
+        if reply:
+            replies.append({
+                "text": reply,
+                "by": admin["username"],
+                "at": iso_utc(now),
+                "role": "admin",
+            })
+        if resolve and not replies:
+            raise ApiError(400, "请先回复用户，再把反馈标记为处理完成")
+        if not resolve and not reply:
+            raise ApiError(400, "请填写回复内容")
+        expires_at = now + FEEDBACK_RETENTION_SECONDS
+        if resolve:
+            payload = {
+                "id": row["id"],
+                "userId": row["user_id"],
+                "category": row["category"],
+                "content": row["content"],
+                "contact": row["contact"] or "",
+                "appVersion": row["app_version"] or "",
+                "status": "resolved",
+                "replies": replies,
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "updatedAt": iso_utc(now),
+                "resolvedAt": iso_utc(now),
+                "expiresAt": iso_utc(expires_at),
+            }
+            with DB_LOCK:
+                try:
+                    DB.execute("BEGIN IMMEDIATE")
+                    DB.execute(
+                        """
+                        INSERT INTO feedback_archive
+                            (original_id, user_id, ticket_hash, payload, resolved_at, expire_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            row["id"],
+                            row["user_id"],
+                            row["ticket_hash"],
+                            pack_json_text(payload),
+                            now,
+                            expires_at,
+                        ),
+                    )
+                    DB.execute("DELETE FROM feedback WHERE id = ?", (row["id"],))
+                    DB.execute("COMMIT")
+                except Exception:
+                    try:
+                        DB.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise
+            self._send_json(200, {
+                "ok": True,
+                "archived": True,
+                "resolvedAt": iso_utc(now),
+                "expiresAt": iso_utc(expires_at),
+                "retentionHours": FEEDBACK_RETENTION_HOURS,
+            })
+            return
+        with DB_LOCK:
+            DB.execute(
+                "UPDATE feedback SET replies_json = ?, status = 'replied', updated_at = ? WHERE id = ?",
+                (json.dumps(replies, ensure_ascii=False), now, row["id"]),
+            )
+        self._send_json(200, {"ok": True, "archived": False, "status": "replied"})
+
+    def _api_admin_verifications(self, query):
+        self._require_admin()
+        wanted = str((query.get("status") or ["pending"])[0] or "pending").strip().lower()
+        if wanted not in ("pending", "approved", "rejected", "all"):
+            wanted = "pending"
+        if wanted == "all":
+            sql = "SELECT * FROM verifications ORDER BY id DESC LIMIT 300"
+            params = ()
+        else:
+            sql = "SELECT * FROM verifications WHERE status = ? ORDER BY id DESC LIMIT 300"
+            params = (wanted,)
+        with DB_LOCK:
+            rows = DB.execute(sql, params).fetchall()
+            counts = {}
+            for key in ("pending", "approved", "rejected"):
+                count_row = DB.execute(
+                    "SELECT COUNT(*) AS count FROM verifications WHERE status = ?", (key,)
+                ).fetchone()
+                counts[key] = int(count_row["count"] or 0) if count_row else 0
+        items = []
+        for row in rows:
+            item = {
+                "id": row["id"],
+                "badge": row["badge"],
+                "badgeLabel": badge_label(row["badge"]),
+                "peakScore": safe_int(row["peak_score"]),
+                "note": row["note"] or "",
+                "status": row["status"] or "pending",
+                "adminNote": row["admin_note"] or "",
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "reviewedAt": iso_utc(safe_int(row["reviewed_at"])) if safe_int(row["reviewed_at"]) else "",
+                "user": self._user_brief(row["user_id"]),
+            }
+            items.append(item)
+        self._send_json(200, {
+            "ok": True,
+            "items": items,
+            "counts": counts,
+            "thresholds": BADGE_THRESHOLDS,
+        })
+
+    def _api_admin_verification_review(self, verification_id):
+        admin = self._require_admin()
+        body = self._read_json()
+        approve = bool(body.get("approve"))
+        note = str(body.get("note") or "").strip()[:300]
+        with DB_LOCK:
+            row = DB.execute("SELECT * FROM verifications WHERE id = ?", (verification_id,)).fetchone()
+        if row is None:
+            raise ApiError(404, "认证申请不存在")
+        if (row["status"] or "pending") != "pending":
+            raise ApiError(409, "这条认证申请已经处理过了")
+        target = self._admin_fetch_user(row["user_id"])
+        if target is None:
+            raise ApiError(404, "申请账号不存在")
+        requested = row["badge"]
+        if requested not in ("booster", "gold", "god", "admin"):
+            raise ApiError(400, "认证等级无效")
+        if row["user_id"] == admin["id"]:
+            raise ApiError(400, "不能审核自己的认证申请")
+        now = now_ts()
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                if approve:
+                    if requested == "admin":
+                        DB.execute(
+                            "UPDATE users SET role = 'admin', badge = 'admin' WHERE id = ?",
+                            (row["user_id"],),
+                        )
+                    else:
+                        DB.execute(
+                            "UPDATE users SET badge = ? WHERE id = ?",
+                            (requested, row["user_id"]),
+                        )
+                    DB.execute(
+                        """
+                        UPDATE verifications SET status = 'approved', admin_note = ?,
+                               reviewed_at = ?, reviewed_by = ? WHERE id = ?
+                        """,
+                        (note, now, admin["id"], verification_id),
+                    )
+                    title = "认证审核通过"
+                    content = "你的「" + BADGE_LABELS[requested] + "」认证申请已通过。"
+                else:
+                    DB.execute(
+                        """
+                        UPDATE verifications SET status = 'rejected', admin_note = ?,
+                               reviewed_at = ?, reviewed_by = ? WHERE id = ?
+                        """,
+                        (note, now, admin["id"], verification_id),
+                    )
+                    title = "认证审核未通过"
+                    content = "你的「" + BADGE_LABELS[requested] + "」认证申请未通过。"
+                if note:
+                    content += "管理员备注：" + note
+                conn = DB
+                conn.execute(
+                    """
+                    INSERT INTO user_messages
+                        (user_id, title, content, kind, vip_days, created_at, email_to, email_status)
+                    VALUES (?, ?, ?, 'system', 0, ?, '', 'none')
+                    """,
+                    (row["user_id"], title, content, now),
+                )
+                DB.execute("COMMIT")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        updated = self._admin_fetch_user(row["user_id"])
+        self._send_json(200, {
+            "ok": True,
+            "status": "approved" if approve else "rejected",
+            "user": user_summary(updated),
+            "verificationId": verification_id,
+        })
+
+    def _api_admin_welfare(self):
+        admin = self._require_admin()
+        body = self._read_json()
+        broadcast = bool(body.get("broadcast"))
+        title = str(body.get("title") or "").strip()
+        content = str(body.get("content") or "").strip()
+        try:
+            vip_days = int(body.get("vipDays") or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "VIP 天数必须是数字")
+        if vip_days < 0 or vip_days > WELFARE_MAX_VIP_DAYS:
+            raise ApiError(400, "VIP 天数需在 0–" + str(WELFARE_MAX_VIP_DAYS) + " 天之间")
+        if not title or len(title) > 80:
+            raise ApiError(400, "福利标题需为 1–80 个字")
+        if not content or len(content) > 2000:
+            raise ApiError(400, "福利内容需为 1–2000 个字")
+        send_email = bool(body.get("sendEmail"))
+        now = now_ts()
+        if broadcast:
+            with DB_LOCK:
+                targets = DB.execute(
+                    "SELECT id, username, emails_json, vip_until, banned_until FROM users ORDER BY id"
+                ).fetchall()
+        else:
+            try:
+                target_id = int(body.get("userId"))
+            except (TypeError, ValueError):
+                raise ApiError(400, "请选择要发送福利的用户")
+            target = self._admin_fetch_user(target_id)
+            if target is None:
+                raise ApiError(404, "这个账号不存在")
+            targets = [target]
+        if not targets:
+            raise ApiError(400, "没有可接收福利的账号")
+        email_counts = {"queued": 0, "unconfigured": 0, "skipped": 0, "none": 0}
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                for target in targets:
+                    target_id = target["id"]
+                    primary_email = ""
+                    emails = parse_stored_emails(target["emails_json"])
+                    if emails:
+                        primary_email = emails[0]
+                    if vip_days > 0:
+                        current_until = safe_int(target["vip_until"])
+                        new_until = max(now, current_until) + vip_days * 86400
+                        DB.execute(
+                            "UPDATE users SET vip_until = ? WHERE id = ?",
+                            (new_until, target_id),
+                        )
+                    email_line = (
+                        "本次福利额外赠送 VIP " + str(vip_days) + " 天。"
+                        if vip_days > 0
+                        else ""
+                    )
+                    email_body = (
+                        content
+                        + ("\n\n" + email_line if email_line else "")
+                        + "\n\n打开鲸记·打单：" + PUBLIC_BASE_URL + "/\n"
+                        + "本邮件由鲸记·打单系统发送，请勿直接回复。"
+                    )
+                    result = deliver_user_message(
+                        DB,
+                        target_id,
+                        title,
+                        content + ("（赠送 VIP " + str(vip_days) + " 天）" if vip_days > 0 else ""),
+                        kind="welfare",
+                        vip_days=vip_days,
+                        email=primary_email,
+                        send_email=send_email,
+                        now=now,
+                        email_subject="[鲸记·打单] 福利：" + title,
+                        email_body=email_body,
+                    )
+                    email_counts[result["status"]] = email_counts.get(result["status"], 0) + 1
+                DB.execute("COMMIT")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        self._send_json(200, {
+            "ok": True,
+            "broadcast": broadcast,
+            "recipientCount": len(targets),
+            "vipDays": vip_days,
+            "sendEmail": send_email,
+            "emailCounts": email_counts,
+            "mailConfigured": mail_configured(),
+        })
+
+    def _api_admin_welfare_log(self, query):
+        self._require_admin()
+        try:
+            limit = int((query.get("limit") or ["20"])[0])
+        except (TypeError, ValueError):
+            limit = 20
+        limit = max(1, min(limit, 100))
+        with DB_LOCK:
+            rows = DB.execute(
+                """
+                SELECT m.id, m.user_id, m.title, m.content, m.vip_days, m.created_at,
+                       m.read_at, m.email_to, m.email_status, u.username
+                FROM user_messages m LEFT JOIN users u ON u.id = m.user_id
+                WHERE m.kind = 'welfare' ORDER BY m.id DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        items = [
+            {
+                "id": row["id"],
+                "userId": row["user_id"],
+                "username": row["username"] or "",
+                "title": row["title"],
+                "content": row["content"],
+                "vipDays": safe_int(row["vip_days"]),
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "read": bool(row["read_at"]),
+                "emailTo": row["email_to"] or "",
+                "emailStatus": row["email_status"] or "none",
+            }
+            for row in rows
+        ]
+        self._send_json(200, {
+            "ok": True,
+            "items": items,
+            "mailConfigured": mail_configured(),
+        })
+
+    def _api_admin_announcements(self):
+        self._require_admin()
+        now = now_ts()
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT id, title, content, level, active, created_at, expires_at "
+                "FROM announcements ORDER BY id DESC LIMIT 100"
+            ).fetchall()
+        items = [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "content": row["content"],
+                "level": row["level"] or "info",
+                "active": bool(row["active"]),
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "expiresAt": iso_utc(safe_int(row["expires_at"])) if safe_int(row["expires_at"]) else "",
+                "expired": bool(safe_int(row["expires_at"]) and safe_int(row["expires_at"]) <= now),
+            }
+            for row in rows
+        ]
+        self._send_json(200, {"ok": True, "items": items})
+
+    def _api_admin_announcement_create(self):
+        admin = self._require_admin()
+        body = self._read_json()
+        title = str(body.get("title") or "").strip()
+        content = str(body.get("content") or "").strip()
+        level = str(body.get("level") or "info").strip().lower()
+        if level not in ("info", "warn", "important"):
+            level = "info"
+        if not title or len(title) > 80:
+            raise ApiError(400, "公告标题需为 1–80 个字")
+        if not content or len(content) > 2000:
+            raise ApiError(400, "公告内容需为 1–2000 个字")
+        try:
+            expires_hours = int(body.get("expiresInHours") or 0)
+        except (TypeError, ValueError):
+            expires_hours = 0
+        if expires_hours < 0 or expires_hours > 8760:
+            raise ApiError(400, "公告有效期需在 0–8760 小时之间")
+        now = now_ts()
+        expires_at = now + expires_hours * 3600 if expires_hours else 0
+        with DB_LOCK:
+            cursor = DB.execute(
+                """
+                INSERT INTO announcements
+                    (title, content, level, active, created_at, expires_at, created_by)
+                VALUES (?, ?, ?, 1, ?, ?, ?)
+                """,
+                (title, content, level, now, expires_at, admin["id"]),
+            )
+            announcement_id = cursor.lastrowid
+        self._send_json(200, {
+            "ok": True,
+            "id": announcement_id,
+            "createdAt": iso_utc(now),
+            "expiresAt": iso_utc(expires_at) if expires_at else "",
+        })
+
+    def _api_admin_announcement_delete(self, announcement_id):
+        self._require_admin()
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT id FROM announcements WHERE id = ?", (announcement_id,)
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "公告不存在")
+            DB.execute("DELETE FROM announcements WHERE id = ?", (announcement_id,))
+        self._send_json(200, {"ok": True})
+
+    # ---------- HTTP 方法 ----------
+    def do_GET(self):
+        def run():
+            path, query = self._url()
+            if path == "/api/health":
+                self._health()
+            elif path == "/api/meta":
+                self._api_meta()
+            elif path == "/api/version":
+                self._api_version()
+            elif path == "/api/announcements":
+                self._api_announcements()
+            elif path == "/api/messages":
+                self._api_messages()
+            elif path == "/api/community/posts":
+                self._api_community_posts(query)
+            elif re.fullmatch(r"/api/community/posts/\d+", path):
+                self._api_community_post_detail(int(path.rsplit("/", 1)[1]))
+            elif path == "/api/verification/mine":
+                self._api_verification_mine()
+            elif path == "/api/mall/applications/mine":
+                self._api_mall_application_mine()
+            elif path == "/api/mall/orders/mine":
+                self._api_mall_order_mine()
+            elif path == "/api/admin/mall-applications":
+                self._api_admin_mall_applications(query)
+            elif path == "/api/admin/mall-orders":
+                self._api_admin_mall_orders()
+            elif path == "/api/me":
+                self._api_me(query)
+            elif path == "/api/admin/overview":
+                self._api_admin_overview()
+            elif path == "/api/admin/settings":
+                self._api_admin_settings()
+            elif path == "/api/admin/feedback":
+                self._api_admin_feedback(query)
+            elif path == "/api/admin/verifications":
+                self._api_admin_verifications(query)
+            elif path == "/api/admin/welfare":
+                self._api_admin_welfare_log(query)
+            elif path == "/api/admin/announcements":
+                self._api_admin_announcements()
+            elif path == "/api/admin/users":
+                self._api_admin_users(query, self._require_admin())
+            elif re.fullmatch(r"/api/admin/users/\d+", path):
+                self._api_admin_user_detail(int(path.rsplit("/", 1)[1]))
+            elif path.startswith("/api/"):
+                raise ApiError(404, "接口不存在")
+            else:
+                self._serve_static(path)
+        self._dispatch(run)
+
+    def do_HEAD(self):
+        def run():
+            path, _query = self._url()
+            if path.startswith("/api/"):
+                raise ApiError(405, "不支持这个请求方法")
+            self._serve_static(path, head=True)
+        self._dispatch(run)
+
+    def do_POST(self):
+        def run():
+            path, _query = self._url()
+            if path == "/api/register":
+                self._api_register()
+            elif path == "/api/login":
+                self._api_login()
+            elif path == "/api/logout":
+                self._api_logout()
+            elif path == "/api/forgot":
+                self._api_forgot()
+            elif path == "/api/account/password":
+                self._api_change_password()
+            elif path == "/api/feedback":
+                self._api_feedback_create()
+            elif path == "/api/feedback/list":
+                self._api_feedback_list()
+            elif path == "/api/messages/read":
+                self._api_messages_read()
+            elif path == "/api/community/posts":
+                self._api_community_create()
+            elif re.fullmatch(r"/api/community/posts/\d+/replies", path):
+                self._api_community_reply(int(path.split("/")[4]))
+            elif path == "/api/verification":
+                self._api_verification_apply()
+            elif path == "/api/mall/applications":
+                self._api_mall_application_create()
+            elif path == "/api/mall/orders":
+                self._api_mall_order_create()
+            elif path == "/api/admin/alerts/read":
+                self._api_admin_alerts_read()
+            elif path == "/api/admin/welfare":
+                self._api_admin_welfare()
+            elif path == "/api/admin/announcements":
+                self._api_admin_announcement_create()
+            elif re.fullmatch(r"/api/admin/users/\d+/ban", path):
+                self._api_admin_ban_user(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/users/\d+/reset-password", path):
+                self._api_admin_reset_password(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/feedback/\d+/reply", path):
+                self._api_admin_feedback_reply(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/verifications/\d+/review", path):
+                self._api_admin_verification_review(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/mall-applications/\d+/handle", path):
+                self._api_admin_mall_application_handle(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/mall-orders/\d+/handle", path):
+                self._api_admin_mall_order_handle(int(path.split("/")[4]))
+            elif path.startswith("/api/"):
+                raise ApiError(404, "接口不存在")
+            else:
+                raise ApiError(405, "不支持这个请求方法")
+        self._dispatch(run)
+
+    def do_PUT(self):
+        def run():
+            path, _query = self._url()
+            if path == "/api/data":
+                self._api_save()
+            elif path == "/api/admin/settings":
+                self._api_admin_save_settings()
+            elif path.startswith("/api/"):
+                raise ApiError(404, "接口不存在")
+            else:
+                raise ApiError(405, "不支持这个请求方法")
+        self._dispatch(run)
+
+    def do_DELETE(self):
+        def run():
+            path, _query = self._url()
+            if re.fullmatch(r"/api/admin/users/\d+", path):
+                self._api_admin_delete_user(int(path.rsplit("/", 1)[1]))
+                return
+            if re.fullmatch(r"/api/admin/announcements/\d+", path):
+                self._api_admin_announcement_delete(int(path.rsplit("/", 1)[1]))
+                return
+            if re.fullmatch(r"/api/community/posts/\d+", path):
+                self._api_community_delete_post(int(path.rsplit("/", 1)[1]))
+                return
+            if path.startswith("/api/"):
+                raise ApiError(404, "接口不存在")
+            raise ApiError(405, "不支持这个请求方法")
+        self._dispatch(run)
+
+    def do_OPTIONS(self):
+        def run():
+            origin = self.headers.get("Origin", "")
+            if origin not in ALLOWED_ORIGINS:
+                raise ApiError(403, "不允许的跨域来源")
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Allow", "GET, POST, PUT, DELETE, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.send_header("Vary", "Origin")
+            self.end_headers()
+        self._dispatch(run)
+
+    def log_message(self, fmt, *args):
+        # 只记录方法、路径和状态码；不要把 Authorization 头或任何密钥写进日志。
+        try:
+            sys.stderr.write("[%s] %s %s\n" % (iso_utc(now_ts()), self.address_string(), fmt % args))
+        except Exception:
+            pass
+
+
+def main():
+    init_db()
+    bootstrap_admin()
+    materialize_binary_uploads()
+    for worker, name in (
+        (mail_worker_loop, "mail-worker"),
+        (feedback_cleanup_loop, "feedback-cleanup"),
+    ):
+        thread = threading.Thread(target=worker, name=name, daemon=True)
+        thread.start()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server.daemon_threads = True
+    print("鲸记·打单 server listening on %s:%s (www=%s, db=%s)" % (HOST, PORT, WWW_DIR, DB_PATH), flush=True)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

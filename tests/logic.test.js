@@ -192,7 +192,7 @@ test('旧版数据升级会补上万战与标类预设', () => {
   old.version = 1;
   old.prices = old.prices.filter((p) => /^p_default_(?:[1-9]|1[0-2])$/.test(p.id));
   const migrated = L.normalizeState(old);
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, 3);
   assert.equal(migrated.prices.length, 17);
   assert.ok(migrated.prices.some((p) => p.service === '万战'));
   assert.ok(migrated.prices.some((p) => p.service === '标类'));
@@ -249,6 +249,67 @@ test('导入数据会归一化并保护历史优惠券抵扣', () => {
   assert.equal(state.records[0].qty, 3);
   assert.equal(state.prices.length, 1);
   assert.equal(L.recordNetCents(state.records[0]), 6000);
+});
+
+test('默认内置 7 张系统优惠券', () => {
+  const state = L.createDefaultState();
+  const names = state.coupons.map((c) => c.name).sort();
+  assert.deepEqual(names, ['10-1', '100-4', '100-5', '20-2', '50-3', '50-5', '会员无门槛-5'].sort());
+  assert.equal(state.coupons.find((c) => c.name === '会员无门槛-5').amountCents, 500);
+  assert.equal(state.coupons.find((c) => c.name === '10-1').amountCents, 100);
+  assert.equal(state.version, 3);
+  assert.ok(state.profile && typeof state.profile === 'object');
+});
+
+test('旧版升级会补齐缺失的系统优惠券，新版本不再自动补回删除的券', () => {
+  const old = L.createDefaultState();
+  old.version = 2;
+  old.coupons = [{ id: 'c1', name: '50-3', amountCents: 300 }];
+  const migrated = L.normalizeState(old);
+  assert.equal(migrated.coupons.length, 7);
+  assert.equal(migrated.coupons.filter((c) => c.name === '50-3').length, 1);
+
+  const current = L.createDefaultState();
+  current.coupons = current.coupons.filter((c) => c.name !== '10-1');
+  const kept = L.normalizeState(current);
+  assert.equal(kept.coupons.length, 6);
+  assert.ok(!kept.coupons.some((c) => c.name === '10-1'));
+});
+
+test('个人资料归一化，头像只接受合法 dataURL', () => {
+  const p = L.normalizeProfile({
+    nickname: '  阿凯  ',
+    dlId: ' 123456 ',
+    bio: '只打算位',
+    avatar: 'data:image/jpeg;base64,AAAA'
+  });
+  assert.equal(p.nickname, '阿凯');
+  assert.equal(p.dlId, '123456');
+  assert.equal(p.bio, '只打算位');
+  assert.equal(p.avatar, 'data:image/jpeg;base64,AAAA');
+
+  const bad = L.normalizeProfile({ avatar: 'javascript:alert(1)', nickname: 'x'.repeat(30) });
+  assert.equal(bad.avatar, '');
+  assert.equal(bad.nickname.length, 16);
+  assert.deepEqual(L.normalizeProfile(null), {
+    nickname: '', dlId: '', bio: '', avatar: '', wechatId: '', emails: []
+  });
+});
+
+test('邮箱与微信号归一化：小写、去重、最多 5 个', () => {
+  assert.equal(L.normalizeEmail('  Foo@Bar.COM '), 'foo@bar.com');
+  assert.equal(L.isValidEmail('not-an-email'), false);
+  assert.equal(L.isValidEmail('a@b'), false);
+  assert.equal(L.normalizeWechatId('  wx_Abc  '), 'wx_Abc');
+  assert.equal(L.isValidWechatId('wx test'), false);
+  assert.equal(L.isValidWechatId('   '), false);
+  assert.equal(L.MAX_EMAILS, 5);
+  const p = L.normalizeProfile({
+    wechatId: '  wx_Abc  ',
+    emails: [' A@B.COM ', 'a@b.com', 'bad', 'c@d.cn', 'e@f.cn', 'g@h.cn', 'i@j.cn']
+  });
+  assert.equal(p.wechatId, 'wx_Abc');
+  assert.deepEqual(p.emails, ['a@b.com', 'c@d.cn', 'e@f.cn', 'g@h.cn', 'i@j.cn']);
 });
 
 test('用户徽标和日期标签', () => {

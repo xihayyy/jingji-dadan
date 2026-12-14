@@ -1,0 +1,26 @@
+{
+  "name": "鲸记·打单",
+  "short_name": "鲸记打单",
+  "description": "王者荣耀代练收入记账，分开记录两位接单人，优惠券抵扣手续费。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f3ec",
+  "theme_color": "#0b2f28",
+  "icons": [
+    {
+      "src": "/icon-192.png?v=1.6.0",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png?v=1.6.0",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
