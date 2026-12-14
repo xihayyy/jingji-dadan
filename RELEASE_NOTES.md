@@ -1,3 +1,30 @@
+## 鲸记·打单 v1.6.2（2026-12-15）
+
+### 修复
+- 修复部分 Android 真机启动时停在「官方完整性校验」页、提示「原生完整性校验不可用」的问题。根因是旧 `libguard.so` 以 `-nostdlib` 构建、不依赖 libc，却直接引用了 `open` / `read` / `close`，在 BIND_NOW 下无法解析。1.6.2 改为 ARM raw syscall（arm64 / armv7 使用各自的系统调用号），原生库不再有未解析动态符号。
+- 原生库同时提供 `arm64-v8a` 与 `armeabi-v7a`，并采用 16KB 段对齐；APK 开启 `extractNativeLibs`，兼容 16KB 页的新设备。红魔、努比亚等骁龙 arm64 设备使用 `arm64-v8a`。
+- 启动证明算法、密钥、包名和签名均未改变，可直接覆盖安装 1.6.2，本机账本与账号数据保留。
+
+### 变化
+- **商城移到主导航第一位，打开 App 默认进入商城**。账单、统计、社区、市场价、我的依次排在后面；安卓返回键从其他页面先回商城首页。
+- iPhone / iPad 网页版检查更新时不再提示下载安卓 APK，改为 Safari「分享 → 添加到主屏幕」引导；`/open` 落地页在 iPhone / iPad 上隐藏安卓下载卡片和安卓修复提示。
+- 访问 `/?tab=ledger` 仍可直达账单页；`/mall` 继续作为商城入口和二维码地址。
+
+### 安装包
+- `jingji-dadan-1.6.2.apk`（versionCode 9，versionName 1.6.2，包名 `com.dafeiyu.jingjidadan`）
+  - SHA256：`c198ae9f2dd62326f1786728354d318e23f18bc04ca77267cb5f51bf56449259`
+- 管理端 `jingji-dadan-admin-1.03.apk` 未变（versionCode 103，versionName 1.03，包名 `com.dafeiyu.jingjidadan.admin`）。
+
+### 验证
+- OPPO PGT110（Android 16，arm64-v8a）真机：覆盖安装 1.6.2 后能正常进入 App，默认显示商城，主导航商城在第一位；「我的」显示 v1.6.2，未再出现原生完整性校验不可用。
+- iPhone 15、iPad（第 7 代）WebKit / Safari 内核模拟：默认商城、导航顺序、iPhone 更新提示、PWA 元数据、添加到主屏幕提示和记一笔流程通过。
+- `arm64-v8a` / `armeabi-v7a` 原生库构建时均通过「无 NEEDED、无未解析符号、导出 nativeProof」检查；armv7 和红魔 / 努比亚未单独真机测试。
+- 完整测试：logic 21、DOM 29、账号 8、管理端 11、服务端 42。
+
+### 说明
+- 线上版本只允许 v1.6.2 启动；旧版本会收到版本错误并引导更新。服务端 challenge 已返回 1.6.2 的下载地址，旧版校验失败页的「下载官方版本」按钮会指向该地址。
+- 本次更新主 App 与网页，管理端 APK 不需要重装；管理端页面仍为 v1.03。
+
 ## 鲸记·打单 v1.6.1（2026-12-15）
 
 ### 新增

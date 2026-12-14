@@ -10,17 +10,17 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="鲸记·打单">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="manifest" href="manifest.webmanifest?v=1.6.1">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1.6.1">
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=1.6.1">
+  <link rel="manifest" href="manifest.webmanifest?v=1.6.2">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1.6.2">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=1.6.2">
   <title>鲸记·打单</title>
-  <link rel="stylesheet" href="style.css?v=1.6.1">
+  <link rel="stylesheet" href="style.css?v=1.6.2">
 </head>
 <body>
   <div id="app">
     <div class="app-frame">
       <main id="screens">
-        <section class="screen active" data-screen="ledger">
+        <section class="screen" data-screen="ledger">
           <div class="scroll" id="ledgerScroll">
             <header class="topbar">
               <div class="brand">
@@ -44,7 +44,7 @@
           </div>
         </section>
 
-        <section class="screen" data-screen="mall">
+        <section class="screen active" data-screen="mall">
           <div class="scroll" id="mallScroll">
             <header class="topbar">
               <div class="brand">
@@ -107,17 +107,17 @@
       </main>
 
       <nav class="tabbar" id="tabbar" aria-label="主导航">
-        <button class="tab-btn active" data-tab="ledger" type="button" aria-label="账单">
+        <button class="tab-btn active" data-tab="mall" type="button" aria-label="商城">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l1 12H4L5 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
+          <span>商城</span>
+        </button>
+        <button class="tab-btn" data-tab="ledger" type="button" aria-label="账单">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1Z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>
           <span>账单</span>
         </button>
         <button class="tab-btn" data-tab="stats" type="button" aria-label="统计">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>
           <span>统计</span>
-        </button>
-        <button class="tab-btn" data-tab="mall" type="button" aria-label="商城">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l1 12H4L5 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
-          <span>商城</span>
         </button>
         <button class="tab-btn" data-tab="community" type="button" aria-label="社区">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 13h5"/></svg>
@@ -627,7 +627,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="importFile" accept=".json,application/json" hidden>
 
-  <script src="logic.js?v=1.6.1"></script>
-  <script src="app.js?v=1.6.1"></script>
+  <script src="logic.js?v=1.6.2"></script>
+  <script src="app.js?v=1.6.2"></script>
 </body>
 </html>

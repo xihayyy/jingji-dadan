@@ -7,7 +7,7 @@ APP="$ROOT/app"
 BUILD="$ROOT/build/apk"
 DIST="$ROOT/dist"
 VENDOR="$ROOT/tools/vendor"
-VERSION="1.6.1"
+VERSION="1.6.2"
 APK_NAME="jingji-dadan-$VERSION.apk"
 
 ANDROID_JAR="/usr/lib/android-sdk/platforms/android-23/android.jar"
@@ -52,7 +52,7 @@ fi
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/assets" "$BUILD/guard" \
-  "$BUILD/lib/arm64-v8a" "$DIST" "$ANDROID/signing"
+  "$BUILD/lib/arm64-v8a" "$BUILD/lib/armeabi-v7a" "$DIST" "$ANDROID/signing"
 cp "$APP/index.html" "$APP/style.css" "$APP/logic.js" "$APP/app.js" "$BUILD/assets/"
 for extra in open.html manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png robots.txt support-contact-qr.png; do
   if [[ -f "$APP/$extra" ]]; then cp "$APP/$extra" "$BUILD/assets/"; fi
@@ -90,19 +90,32 @@ header_path.write_text(
     encoding="utf-8",
 )
 PY
-"$CLANG" --target=aarch64-linux-android23 -shared -fPIC -nostdlib -O2 -s \
-  -fno-builtin -fno-stack-protector -ffreestanding -fvisibility=hidden \
-  -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I"$ANDROID/jni" -I"$BUILD/guard" \
-  -Wl,-soname,libguard.so -Wl,-z,noexecstack -Wl,--build-id=sha1 \
-  -o "$BUILD/lib/arm64-v8a/libguard.so" "$ANDROID/jni/guard.c"
-if readelf -d "$BUILD/lib/arm64-v8a/libguard.so" | grep -q NEEDED; then
-  echo "libguard.so 不应依赖外部动态库" >&2
-  exit 1
-fi
-if ! nm -D "$BUILD/lib/arm64-v8a/libguard.so" | grep -q "Java_com_dafeiyu_jingjidadan_AppGuard_nativeProof"; then
-  echo "libguard.so 缺少 nativeProof 导出" >&2
-  exit 1
-fi
+build_guard() {
+  local abi="$1"
+  local target="$2"
+  local output="$3"
+  "$CLANG" --target="$target" -shared -fPIC -nostdlib -O2 -s \
+    -fno-builtin -fno-stack-protector -ffreestanding -fvisibility=hidden \
+    -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I"$ANDROID/jni" -I"$BUILD/guard" \
+    -Wl,-soname,libguard.so -Wl,-z,noexecstack -Wl,-z,defs \
+    -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
+    -o "$output" "$ANDROID/jni/guard.c"
+  if readelf -d "$output" | grep -q NEEDED; then
+    echo "$abi libguard.so 不应依赖外部动态库" >&2
+    exit 1
+  fi
+  if nm -D --undefined-only "$output" | grep -q " U "; then
+    echo "$abi libguard.so 不应引用未解析的外部符号" >&2
+    nm -D --undefined-only "$output" >&2
+    exit 1
+  fi
+  if ! nm -D "$output" | grep -q "Java_com_dafeiyu_jingjidadan_AppGuard_nativeProof"; then
+    echo "$abi libguard.so 缺少 nativeProof 导出" >&2
+    exit 1
+  fi
+}
+build_guard arm64-v8a aarch64-linux-android23 "$BUILD/lib/arm64-v8a/libguard.so"
+build_guard armeabi-v7a armv7a-linux-androideabi23 "$BUILD/lib/armeabi-v7a/libguard.so"
 
 echo "[2/7] aapt 打包资源与 assets"
 "$AAPT" package -f -m \
@@ -139,11 +152,13 @@ cp "$BUILD/r8out/classes.dex" "$BUILD/classes.dex"
 
 echo "[5/7] 合并 APK（保持条目压缩方式并加入 libguard.so）"
 python3 - "$BUILD/base.apk" "$BUILD/unsigned.apk" "$BUILD/classes.dex" \
-  "$BUILD/lib/arm64-v8a/libguard.so" <<'PY'
+  "$BUILD/lib/arm64-v8a/libguard.so" "$BUILD/lib/armeabi-v7a/libguard.so" <<'PY'
 import sys
 import zipfile
+import os
 
-base, out, dex, guard = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+base, out, dex = sys.argv[1], sys.argv[2], sys.argv[3]
+guards = sys.argv[4:]
 with zipfile.ZipFile(base, "r") as zin, zipfile.ZipFile(out, "w") as zout:
     for info in zin.infolist():
         data = zin.read(info.filename)
@@ -161,13 +176,15 @@ with zipfile.ZipFile(base, "r") as zin, zipfile.ZipFile(out, "w") as zout:
     zi.external_attr = 0o644 << 16
     zi.create_system = 3
     zout.writestr(zi, dex_data)
-    with open(guard, "rb") as handle:
-        guard_data = handle.read()
-    zi = zipfile.ZipInfo("lib/arm64-v8a/libguard.so", date_time=(2024, 1, 1, 0, 0, 0))
-    zi.compress_type = zipfile.ZIP_STORED
-    zi.external_attr = 0o644 << 16
-    zi.create_system = 3
-    zout.writestr(zi, guard_data)
+    for guard in guards:
+        with open(guard, "rb") as handle:
+            guard_data = handle.read()
+        abi = os.path.basename(os.path.dirname(guard))
+        zi = zipfile.ZipInfo("lib/%s/libguard.so" % abi, date_time=(2024, 1, 1, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_STORED
+        zi.external_attr = 0o644 << 16
+        zi.create_system = 3
+        zout.writestr(zi, guard_data)
 PY
 
 echo "[6/7] 对齐"

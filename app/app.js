@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '1.6.1';
+  var APP_VERSION = '1.6.2';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -36,6 +36,16 @@
 
   function hasNativeAppToken() {
     return !!(window.__native && typeof window.__native.appToken === 'function');
+  }
+
+  function isAppleMobileWeb() {
+    var ua = navigator.userAgent || '';
+    var platform = navigator.platform || '';
+    var touchPoints = Number(navigator.maxTouchPoints || 0);
+    var appleMobile = /iPad|iPhone|iPod/i.test(ua) ||
+      (platform === 'MacIntel' && touchPoints > 1);
+    if (!appleMobile) return false;
+    return !(window.__native && typeof window.__native.checkUpdate === 'function');
   }
 
   function appToken() {
@@ -138,7 +148,7 @@
   };
 
   var ui = {
-    tab: 'ledger',
+    tab: 'mall',
     ledgerUser: '',
     statsUser: '',
     lastUser: 'u1',
@@ -2216,6 +2226,18 @@
 
   function checkForUpdates(manual) {
     if (updateState.checking) return;
+    if (isAppleMobileWeb()) {
+      updateState.checking = false;
+      updateState.checked = true;
+      updateState.error = '';
+      updateState.latest = null;
+      updateState.hasUpdate = false;
+      updateState.noAsset = false;
+      updateState.downloaded = false;
+      if (manual) showToast('iPhone / iPad 使用网页版，无需下载安卓安装包');
+      if (ui.tab === 'me') renderMe();
+      return;
+    }
     updateState.checking = true;
     updateState.error = '';
     updateState.downloaded = false;
@@ -2299,6 +2321,7 @@
   }
 
   function updateSubText() {
+    if (isAppleMobileWeb()) return 'iPhone / iPad 使用网页版，无需安装 APK';
     if (updateState.checking) return '正在检查…';
     if (updateState.error) return updateState.error;
     if (!updateState.checked) return '从正式服获取最新版本';
@@ -2308,6 +2331,11 @@
   }
 
   function updateResultHtml() {
+    if (isAppleMobileWeb()) {
+      return '<div class="update-info">iPhone / iPad 使用网页版，不需要下载安卓 APK。' +
+        '用 Safari 打开后点底部「分享」→「添加到主屏幕」，即可像 App 一样从主屏幕打开；' +
+        '账本、账号同步和商城都照常使用。</div>';
+    }
     if (updateState.checking) {
       return '<div class="update-info">正在向正式服查询最新版本…</div>';
     }
@@ -3641,7 +3669,7 @@
   function supportContactHtml() {
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
-    if (qr.indexOf('?') < 0) qr += '?v=1.6.1';
+    if (qr.indexOf('?') < 0) qr += '?v=1.6.2';
     var html = '';
     if (contact.expedite) {
       html += '<section class="support-contact-card">' +
@@ -4009,7 +4037,7 @@
           '<span class="action-sub">复制给微信好友</span></span>' +
           '<span class="action-chevron">' + ICONS.chevron + '</span></button>' +
       '</div>' +
-      '<p class="hint-text">网页版可在微信内直接打开，iPhone 也能使用；安卓在微信里下载 APK 时，请点右上角并选择「在浏览器打开」。</p>' +
+      '<p class="hint-text">网页版可在微信内直接打开，iPhone / iPad 也能使用；安卓在微信里下载 APK 时，请点右上角并选择「在浏览器打开」。</p>' +
       '</section>';
   }
 
@@ -5402,7 +5430,7 @@
     if (isOpen('mallOrder')) { handleClose('mallOrder'); return true; }
     if (isOpen('record')) { requestCloseRecord(); return true; }
     if (isOpen('query')) { closeOverlay('query'); return true; }
-    if (ui.tab !== 'ledger') { switchTab('ledger'); return true; }
+    if (ui.tab !== 'mall') { switchTab('mall'); return true; }
     return false;
   }
 
@@ -5933,7 +5961,7 @@
         entryTab = String(params.get('tab') || '');
       }
     } catch (err) { entryTab = ''; }
-    switchTab(entryTab === 'mall' ? 'mall' : 'ledger');
+    switchTab(entryTab === 'ledger' ? 'ledger' : 'mall');
     refreshPerformanceState();
     loadMeta();
     loadAnnouncements();

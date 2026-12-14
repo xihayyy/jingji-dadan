@@ -18,9 +18,9 @@ async function test(name, fn) {
   console.log('  ok  ' + name);
 }
 
-function createApp(seed, beforeApp) {
+function createApp(seed, beforeApp, url) {
   const dom = new JSDOM(HTML, {
-    url: 'https://dadan.local/index.html',
+    url: url || 'https://dadan.local/index.html?tab=ledger',
     runScripts: 'outside-only',
     pretendToBeVisual: true
   });
@@ -140,6 +140,24 @@ function installFetch(w, handler) {
 }
 
 async function main() {
+  await test('默认首页是商城，商城位于主导航第一位', () => {
+    const { dom, d } = createApp(null, (win) => {
+      installFetch(win, () => ({}));
+    }, 'https://dadan.local/index.html');
+    const tabs = Array.from(d.querySelectorAll('.tab-btn')).map((node) => node.getAttribute('data-tab'));
+    assert.deepEqual(tabs, ['mall', 'ledger', 'stats', 'community', 'market', 'me']);
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
+    assert.match(el(d, '#mallContent').textContent, /订单和账本分开管理/);
+    assert.ok(el(d, '[data-tab="mall"]').classList.contains('active'));
+    assert.equal(el(d, '[data-tab="mall"]').getAttribute('aria-current'), 'page');
+    click(d, '[data-tab="ledger"]');
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'ledger');
+    assert.equal(dom.window.__onBack(), true);
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
+    assert.equal(dom.window.__onBack(), false);
+    dom.window.close();
+  });
+
   await test('初始首页为空，市场价和两位接单人默认可用', () => {
     const { dom, d, w } = createApp();
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'ledger');
@@ -536,8 +554,10 @@ async function main() {
     dom.window.close();
   });
 
-  await test('返回键先关闭弹层，再回到账单页', () => {
-    const { dom, d } = createApp(seedState());
+  await test('返回键先关闭弹层，再回到商城首页', () => {
+    const { dom, d } = createApp(seedState(), (win) => {
+      installFetch(win, () => ({}));
+    });
     click(d, '#fabAdd');
     click(d, '#recAmountBtn');
     assert.equal(dom.window.__onBack(), true);
@@ -547,7 +567,7 @@ async function main() {
     assert.ok(!el(d, '#recordOverlay').classList.contains('open'));
     click(d, '[data-tab="stats"]');
     assert.equal(dom.window.__onBack(), true);
-    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'ledger');
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
     assert.equal(dom.window.__onBack(), false);
     dom.window.close();
   });
@@ -873,7 +893,7 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v1\.6\.1/);
+    assert.match(el(d, '#meContent').textContent, /v1\.6\.2/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
@@ -922,6 +942,30 @@ async function main() {
     dom.window.close();
   });
 
+  await test('iPhone / iPad 网页版不提示下载安卓 APK，改为引导添加到主屏幕', () => {
+    const { dom, d } = createApp(null, (win) => {
+      Object.defineProperty(win.navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+      });
+      Object.defineProperty(win.navigator, 'platform', {
+        configurable: true,
+        value: 'iPhone'
+      });
+      Object.defineProperty(win.navigator, 'maxTouchPoints', {
+        configurable: true,
+        value: 5
+      });
+    });
+    click(d, '[data-tab="me"]');
+    assert.match(el(d, '#meContent').textContent, /iPhone \/ iPad 使用网页版，无需安装 APK/);
+    assert.match(el(d, '#meContent').textContent, /添加到主屏幕/);
+    click(d, '#meContent [data-action="check-update"]');
+    assert.match(el(d, '#meContent').textContent, /不需要下载安卓 APK/);
+    assert.doesNotMatch(el(d, '#meContent').textContent, /下载更新/);
+    dom.window.close();
+  });
+
   await test('性能面板支持 60/120/144/165Hz 与性能模式切换', async () => {
     const calls = { rates: [], modes: [] };
     let currentRate = 120;
@@ -963,7 +1007,7 @@ async function main() {
     dom.window.close();
   });
 
-  await test('六个独立模块：商城在第三位且游客下单会跳转登录', async () => {
+  await test('六个独立模块：商城在第一位且游客下单会跳转登录', async () => {
     const { dom, d } = createApp(null, (win) => {
       installFetch(win, (call) => {
         if (call.method === 'GET' && call.url === '/api/mall/catalog') {
@@ -981,7 +1025,7 @@ async function main() {
       });
     });
     const tabs = Array.from(d.querySelectorAll('.tab-btn')).map((node) => node.getAttribute('data-tab'));
-    assert.deepEqual(tabs, ['ledger', 'stats', 'mall', 'community', 'market', 'me']);
+    assert.deepEqual(tabs, ['mall', 'ledger', 'stats', 'community', 'market', 'me']);
     click(d, '[data-tab="mall"]');
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
     assert.match(el(d, '#mallContent').textContent, /订单和账本分开管理/);
@@ -1156,7 +1200,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '1.6.1');
+    assert.equal(posted.body.appVersion, '1.6.2');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();

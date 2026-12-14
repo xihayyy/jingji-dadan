@@ -14,12 +14,61 @@
 
 typedef unsigned char u8;
 typedef unsigned int u32;
-typedef unsigned long u64;
+typedef unsigned long long u64;
 typedef unsigned long usize;
 
-extern int open(const char *path, int flags, ...);
-extern long read(int fd, void *buffer, unsigned long count);
-extern int close(int fd);
+#if defined(__aarch64__) || defined(__arm__)
+#else
+#error "libguard.so 只能为 arm64 或 armv7 构建"
+#endif
+
+/*
+ * 直接走 Linux 系统调用，不引用 libc 符号。
+ *
+ * 本库刻意不声明 DT_NEEDED：如果直接调用 open/read/close 而没有 libc
+ * 依赖，Android 链接器在 BIND_NOW 下可能找不到这些符号，表现为
+ * System.loadLibrary 失败（页面提示“原生完整性校验不可用”）。
+ * syscall 号在 arm64 / armv7 Linux/Android 上按 ABI 分别定义。
+ */
+#if defined(__aarch64__)
+#define GUARD_SYS_OPENAT 56
+#define GUARD_SYS_CLOSE 57
+#define GUARD_SYS_READ 63
+#elif defined(__arm__)
+#define GUARD_SYS_OPENAT 322
+#define GUARD_SYS_CLOSE 6
+#define GUARD_SYS_READ 3
+#endif
+#define GUARD_AT_FDCWD (-100)
+#define GUARD_O_RDONLY 0
+
+static long guard_syscall(long number, long arg0, long arg1, long arg2, long arg3) {
+#if defined(__aarch64__)
+    register long x8 __asm__("x8") = number;
+    register long x0 __asm__("x0") = arg0;
+    register long x1 __asm__("x1") = arg1;
+    register long x2 __asm__("x2") = arg2;
+    register long x3 __asm__("x3") = arg3;
+    __asm__ volatile(
+            "svc #0"
+            : "+r"(x0)
+            : "r"(x8), "r"(x1), "r"(x2), "r"(x3)
+            : "memory");
+    return x0;
+#elif defined(__arm__)
+    register long r7 __asm__("r7") = number;
+    register long r0 __asm__("r0") = arg0;
+    register long r1 __asm__("r1") = arg1;
+    register long r2 __asm__("r2") = arg2;
+    register long r3 __asm__("r3") = arg3;
+    __asm__ volatile(
+            "svc #0"
+            : "+r"(r0)
+            : "r"(r7), "r"(r1), "r"(r2), "r"(r3)
+            : "memory");
+    return r0;
+#endif
+}
 
 #define GUARD_KEY_LEN 32
 #define FIELD_MAX 512
@@ -165,18 +214,20 @@ static void guard_hex(const u8 *raw, usize len, char *out) {
 }
 
 static int sha256_file(const char *path, u8 out[32]) {
-    int fd;
+    long fd;
     long count;
     u8 buffer[8192];
     sha256_ctx ctx;
     if (!path || !path[0]) return 0;
-    fd = open(path, 0);
+    fd = guard_syscall(GUARD_SYS_OPENAT, GUARD_AT_FDCWD,
+                       (long) (usize) path, GUARD_O_RDONLY, 0);
     if (fd < 0) return 0;
     sha256_init(&ctx);
-    while ((count = read(fd, buffer, sizeof(buffer))) > 0) {
+    while ((count = guard_syscall(GUARD_SYS_READ, fd,
+                                  (long) (usize) buffer, sizeof(buffer), 0)) > 0) {
         sha256_update(&ctx, buffer, (usize) count);
     }
-    close(fd);
+    guard_syscall(GUARD_SYS_CLOSE, fd, 0, 0, 0);
     if (count < 0) return 0;
     sha256_final(&ctx, out);
     return 1;

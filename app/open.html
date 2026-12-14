@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b2f28">
   <title>鲸记·打单｜打开网页版或下载安卓安装包</title>
   <meta name="description" content="鲸记·打单是王者荣耀代练收入记账工具。可直接使用网页版，也可下载安卓安装包。">
-  <link rel="icon" type="image/png" href="/icon-192.png?v=1.6.1">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=1.6.1">
+  <link rel="icon" type="image/png" href="/icon-192.png?v=1.6.2">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=1.6.2">
   <style>
     :root {
       --bg: #f5f3ec;
@@ -107,7 +107,7 @@
   <main class="wrap">
     <header class="topbar">
       <a class="brand" href="/" style="text-decoration:none">
-        <img src="/icon-192.png?v=1.6.1" alt="鲸记·打单图标">
+        <img src="/icon-192.png?v=1.6.2" alt="鲸记·打单图标">
         <span>
           <span class="brand-name">鲸记·打单</span>
           <span class="brand-sub" style="display:block">王者代练收入记账</span>
@@ -121,23 +121,24 @@
       <h1>记录每一单<br>算清每一笔</h1>
       <p>只记王者荣耀代练收入，分开记录两位接单人，优惠券抵扣手续费，金额支持加减算式。网页版和安卓 App 都能用。</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" id="apkBtn" href="/downloads/jingji-dadan-1.6.1.apk?v=1.6.1" download="jingji-dadan-1.6.1.apk">下载安卓安装包</a>
+        <a class="btn btn-primary" id="apkBtn" href="/downloads/jingji-dadan-1.6.2.apk?v=1.6.2" download="jingji-dadan-1.6.2.apk">下载安卓安装包</a>
         <a class="btn btn-ghost" href="/">先用网页版</a>
       </div>
       <div class="notice" id="wechatNotice">微信内不能直接安装安卓包。请点右上角「···」→「在浏览器打开」，再下载安装包；网页版也可以直接使用。</div>
+      <div class="notice show" id="androidFixNotice">v1.6.2 修复旧版启动时「原生完整性校验不可用」的问题。如果旧版停在官方完整性校验页，请直接下载并安装新版本。</div>
     </section>
 
     <section class="grid">
-      <article class="card">
+      <article class="card" id="androidCard">
         <div class="card-icon">安卓</div>
         <h2>下载安卓 App</h2>
         <p>适合日常记账，支持离线使用、计算键盘、商城预约、社区和云端同步。</p>
-        <a class="btn btn-green" id="apkBtn2" href="/downloads/jingji-dadan-1.6.1.apk?v=1.6.1" download="jingji-dadan-1.6.1.apk">下载 APK · 1.6.1</a>
+        <a class="btn btn-green" id="apkBtn2" href="/downloads/jingji-dadan-1.6.2.apk?v=1.6.2" download="jingji-dadan-1.6.2.apk">下载 APK · 1.6.2</a>
       </article>
       <article class="card">
         <div class="card-icon">网页</div>
-        <h2>网页版 / iPhone</h2>
-        <p>不用安装，浏览器打开就能记账。iPhone 可在 Safari 中点「分享」→「添加到主屏幕」，像 App 一样使用。</p>
+        <h2>网页版 / iPhone / iPad</h2>
+        <p>不用安装，浏览器打开就能记账。iPhone / iPad 可在 Safari 中点「分享」→「添加到主屏幕」，像 App 一样使用。</p>
         <a class="btn btn-line" href="/">打开网页版</a>
       </article>
     </section>
@@ -146,7 +147,7 @@
       <h2>使用说明</h2>
       <ol>
         <li>安卓手机下载安装包后，按系统提示允许安装；更新版本会保留本机账本。</li>
-        <li>网页版适合 iPhone 和电脑，登录后可与安卓 App 同步账本。</li>
+        <li>网页版适合 iPhone、iPad 和电脑，登录后可与安卓 App 同步账本。</li>
         <li>记账不需要登录也能使用；商城预约下单需要先注册账号。</li>
         <li>遇到安装或更新问题，可在「我的 → 反馈与建议」里告诉我们。</li>
       </ol>
@@ -171,6 +172,13 @@
         document.getElementById('apkBtn').classList.add('hidden');
         var apk2 = document.getElementById('apkBtn2');
         apk2.classList.add('hidden');
+        var androidFixNotice = document.getElementById('androidFixNotice');
+        if (androidFixNotice) androidFixNotice.style.display = 'none';
+        var androidCard = document.getElementById('androidCard');
+        if (androidCard) {
+          androidCard.classList.add('hidden');
+          if (androidCard.parentElement) androidCard.parentElement.style.gridTemplateColumns = '1fr';
+        }
         if (hint) hint.textContent = '已识别为 iPhone / iPad，建议直接使用网页版或添加到主屏幕。';
       } else if (isAndroid) {
         if (hint) hint.textContent = '已识别为安卓设备，可直接下载安装包。';
