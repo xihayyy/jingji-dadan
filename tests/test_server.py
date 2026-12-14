@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -82,6 +83,8 @@ class ServerTest(unittest.TestCase):
             handle.write(base64.b64encode(cls.binary_payload).decode("ascii"))
         with open(os.path.join(binary_dir, "downloads", "test-release.apk.b64"), "w", encoding="ascii") as handle:
             handle.write(base64.b64encode(cls.binary_payload).decode("ascii"))
+        for name in ("mall.html", "mall-qr.png"):
+            shutil.copyfile(os.path.join(ROOT, "app", name), os.path.join(cls.www, name))
         cls.db_path = os.path.join(cls.tmp.name, "ledger.db")
         cls.admin_username = "admin_test"
         cls.admin_password = "admin-secret-123"
@@ -269,6 +272,18 @@ class ServerTest(unittest.TestCase):
         status, _headers, body = self.request("GET", "/downloads/test-release.apk")
         self.assertEqual(status, 200)
         self.assertEqual(body, self.binary_payload)
+
+    def test_mall_entry_page_and_qr(self):
+        status, headers, body = self.request("GET", "/mall")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "text/html; charset=utf-8")
+        html = body.decode("utf-8")
+        self.assertIn("/?tab=mall", html)
+        self.assertIn("正在进入商城", html)
+        status, headers, body = self.request("GET", "/mall-qr.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/png")
+        self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
 
     def test_static_index_and_headers(self):
         status, headers, body = self.request("GET", "/")

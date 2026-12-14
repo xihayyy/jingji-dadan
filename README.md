@@ -12,7 +12,7 @@
 - **自动手续费**：代练区按金额和渠道自动分档，标类按比例；快捷 0 / 5% / 10% / 20%。
 - **统计**：净收入、订单数、平均每单、实付手续费、收入拆分、接单人占比、项目排行和每周收入图。
 - **市场价**：内置 14 条王者代练参考区间，可维护自定义区间；记账时可按中位价填入收入。
-- **商城（独立模块）**：商品预览、预约下单；**下单必须登录/注册**；支持合作入驻申请，游客也可以留下联系方式，管理员在管理端查看。
+- **商城（独立模块）**：商品预览、预约下单；**下单必须登录/注册**；支持合作入驻申请，游客也可以留下联系方式，管理员在管理端查看。管理端「商城」提供微信扫码入口二维码，扫码直接进入商城。
 - **商品与库存管理**：管理端商城支持商品分类、库存账号、单账号初始库存、按账号入库 / 盘点 / 出库、批量入库和销售统计；启用库存管理的商品下单时按账号库存扣减，取消订单自动回补。
 - **社区（独立模块）**：游客可浏览，登录用户可发帖、回复、删除自己的帖子；显示认证标签。
 - **在线客服**：内置 AI 客服和人工升级；用户端客服页展示内置「加快处理问题」企业微信二维码；升级二级处理后展示二级人工客服联系方式。只有指定负责人账号可以设置联系方式、切换二级客服上线 / 下班和回复 / 关闭二级会话，其他管理员只读。
@@ -29,6 +29,7 @@
 
 - 网页版：<https://jingji-dadan.go.altare.global>
 - 打开 / 安卓下载页：<https://jingji-dadan.go.altare.global/open>
+- 微信扫码进入商城：<https://jingji-dadan.go.altare.global/mall>（二维码图片：<https://jingji-dadan.go.altare.global/mall-qr.png>）
 - 管理员页面：<https://jingji-dadan.go.altare.global/admin>
 
 **当前版本：v1.6.1**
@@ -47,6 +48,7 @@
 
 - 合作入驻申请：联系人、联系方式、合作类型、说明、提交账号、提交时间；可标记已处理或恢复待处理。
 - 商城预约订单：下单账号、商品、数量、联系方式、备注、状态。
+- 微信扫码入口：展示商城入口二维码，可打开商城或下载二维码；扫码后进入用户端商城，游客可浏览，预约下单需要登录。
 
 线上管理员账号和密码由 `admin_setup.txt` 首次启动时生成；该文件不要上传到网页目录。
 
@@ -56,7 +58,8 @@
 mkdir -p /tmp/dadan-data/www
 cp app/index.html app/style.css app/logic.js app/app.js \
    app/open.html app/manifest.webmanifest app/icon-192.png app/icon-512.png \
-   app/apple-touch-icon.png app/robots.txt app/support-contact-qr.png /tmp/dadan-data/www/
+   app/apple-touch-icon.png app/robots.txt app/support-contact-qr.png \
+   app/mall.html app/mall-qr.png /tmp/dadan-data/www/
 DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/server.py
 ```
 
@@ -100,7 +103,7 @@ DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/se
    }
    ```
 
-5. 重启服务器并检查 `/api/health`、`/api/meta`、`/api/version`、`/open` 和 `/admin`。
+5. 重启服务器并检查 `/api/health`、`/api/meta`、`/api/version`、`/open`、`/mall` 和 `/admin`。
 6. **不要上传 `admin_setup.txt`，也不要将管理端 APK 放到公开下载目录。** 管理端 APK 单独交付给管理员。
 
 > `allowedReleases` 只保留当前允许启动的版本；旧版本必须从这里移除后才会被服务器拒绝。Altare 的 `files put` 会替换非 UTF-8 字节，不能直接上传 APK / PNG。先本地转为 base64（保持无换行），上传到 `/data/binary/<相对 /data/www 的路径>.b64`；服务启动时会自动还原到 `/data/www`。图标和 APK 的 URL 带 `?v=版本号`，避免旧 CDN 缓存。`server.py` 本身和文本文件可直接上传。

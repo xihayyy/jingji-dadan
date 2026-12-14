@@ -1708,6 +1708,24 @@
     return '<section class="page-head"><div><h1>商城管理</h1>' +
       '<p>查看用户提交的合作入驻申请和注册用户预约订单；联系方式只在这里展示，处理后可恢复待处理。</p></div>' +
       '<button class="primary-btn" type="button" data-action="refresh-mall">刷新</button></section>' +
+      '<section class="panel mall-entry-panel">' +
+        '<div class="panel-head"><div><h2>微信扫码进入商城</h2>' +
+        '<p class="panel-sub">游客可以直接浏览商品；预约下单需要先登录账号。</p></div>' +
+        '<span class="chip brand">长期入口</span></div>' +
+        '<div class="mall-entry-body">' +
+          '<img class="mall-entry-qr" src="/mall-qr.png?v=1.6.1" alt="微信扫码进入超凡先锋商城" width="180" height="180">' +
+          '<div class="mall-entry-info">' +
+            '<p>把二维码发给客户、打印张贴或发到微信群，用微信扫一扫即可进入「超凡先锋商城」。</p>' +
+            '<label class="mall-entry-link"><span>商城入口链接</span>' +
+            '<input class="field-input" type="text" readonly value="https://jingji-dadan.go.altare.global/mall" aria-label="商城入口链接"></label>' +
+            '<div class="mall-entry-actions">' +
+              '<a class="primary-btn" href="/mall" target="_blank" rel="noopener">打开商城</a>' +
+              '<a class="ghost-btn" href="/mall-qr.png?v=1.6.1" download="jingji-dadan-mall-qr.png">下载二维码</a>' +
+            '</div>' +
+            '<p class="panel-sub">手机上也可以长按二维码保存图片。</p>' +
+          '</div>' +
+        '</div>' +
+      '</section>' +
       '<section class="panel"><div class="role-tabs" id="mallTabs">' + mallTabsHtml() + '</div><div id="mallArea"><div class="loading-card">正在加载商城数据…</div></div></section>';
   }
 

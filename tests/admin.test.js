@@ -686,6 +686,17 @@ async function main() {
     await waitFor(() => /阿凯工作室/.test(el(d, '#main').textContent));
     assert.equal(d.querySelectorAll('#mallTabs').length, 1);
     assert.match(el(d, '#main').textContent, /合作入驻申请/);
+    assert.match(el(d, '#main').textContent, /微信扫码进入商城/);
+    const mallQr = d.querySelector('.mall-entry-panel .mall-entry-qr');
+    assert.ok(mallQr);
+    assert.equal(mallQr.getAttribute('src'), '/mall-qr.png?v=1.6.1');
+    assert.equal(mallQr.getAttribute('alt'), '微信扫码进入超凡先锋商城');
+    assert.ok(d.querySelector('.mall-entry-panel a[href="/mall"]'));
+    assert.ok(d.querySelector('.mall-entry-panel a[download]'));
+    assert.equal(
+      d.querySelector('.mall-entry-link input').value,
+      'https://jingji-dadan.go.altare.global/mall'
+    );
     assert.match(el(d, '#main').textContent, /联系方式：wx-kai-2026/);
     assert.match(el(d, '#main').textContent, /合作说明：可以长期供货/);
     assert.match(el(d, '#main').textContent, /@阿凯/);
