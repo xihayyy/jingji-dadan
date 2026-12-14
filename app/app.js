@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '1.2.0';
+  var APP_VERSION = '1.2.1';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -76,7 +76,7 @@
   var userEditingId = null;
   var userFromRecord = false;
   var calcCtx = null;
-  var queryDraft = { q: '', start: '', end: '', userId: '', channel: '' };
+  var queryDraft = { q: '', start: '', end: '', userId: '', channel: '', channelType: '' };
   var updateState = { checking: false, checked: false, latest: null, error: '', downloaded: false };
 
   /* ---------- 基础 ---------- */
@@ -246,7 +246,10 @@
     var net = L.recordNetCents(record);
     var tags = '';
     if (record.title) tags += '<span class="record-tag">' + esc(record.title) + '</span>';
-    tags += '<span class="record-tag channel-tag">' + esc(record.channel || '未标注') + '</span>';
+    if (record.channelType) {
+      tags += '<span class="record-tag channel-tag">' + esc(record.channelType) + '</span>';
+    }
+    tags += '<span class="record-tag">' + esc(record.channel || '未标注') + '</span>';
     if (record.couponDeductionCents > 0) {
       tags += '<span class="record-tag coupon-tag">券 -' + L.money(record.couponDeductionCents) + '</span>';
     }
@@ -349,11 +352,12 @@
   function queryRecordMatches(record) {
     if (queryDraft.userId && record.userId !== queryDraft.userId) return false;
     if (queryDraft.channel && (record.channel || '未标注') !== queryDraft.channel) return false;
+    if (queryDraft.channelType && (record.channelType || '未标注') !== queryDraft.channelType) return false;
     if (queryDraft.start && record.date < queryDraft.start) return false;
     if (queryDraft.end && record.date > queryDraft.end) return false;
     var q = String(queryDraft.q || '').trim().toLowerCase();
     if (q) {
-      var hay = [record.title, record.note, record.service, record.rank, record.couponName, record.channel]
+      var hay = [record.title, record.note, record.service, record.rank, record.couponName, record.channel, record.channelType]
         .join(' ').toLowerCase();
       var terms = q.split(/\s+/).filter(function (term) { return !!term; });
       for (var i = 0; i < terms.length; i++) {
@@ -395,6 +399,22 @@
     $('#queryChannels').innerHTML = html;
   }
 
+  function renderQueryChannelTypes() {
+    var selected = queryDraft.channelType;
+    var html = '<button class="query-chip' + (selected ? '' : ' active') + '" type="button" ' +
+      'data-query-channel-type="" aria-pressed="' + (selected ? 'false' : 'true') + '">全部</button>';
+    var list = L.CHANNEL_TYPES.slice();
+    if (selected && selected !== '未标注' && list.indexOf(selected) < 0) list.push(selected);
+    list.push('未标注');
+    list.forEach(function (channelType) {
+      var active = selected === channelType;
+      html += '<button class="query-chip' + (active ? ' active' : '') + '" type="button" ' +
+        'data-query-channel-type="' + esc(channelType) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+        esc(channelType) + '</button>';
+    });
+    $('#queryChannelTypes').innerHTML = html;
+  }
+
   function queryScopeHtml() {
     var bits = [];
     var q = String(queryDraft.q || '').trim();
@@ -406,7 +426,8 @@
       var user = findUser(queryDraft.userId);
       if (user) bits.push(esc(user.name));
     }
-    if (queryDraft.channel) bits.push('渠道「' + esc(queryDraft.channel) + '」');
+    if (queryDraft.channel) bits.push('接单来源「' + esc(queryDraft.channel) + '」');
+    if (queryDraft.channelType) bits.push('渠道「' + esc(queryDraft.channelType) + '」');
     if (!bits.length) return '';
     return '<div class="query-scope">' + bits.join('<span>·</span>') + '</div>';
   }
@@ -453,15 +474,17 @@
     syncQueryInputs();
     renderQueryUsers();
     renderQueryChannels();
+    renderQueryChannelTypes();
     renderQueryResults();
     openOverlay('query');
   }
 
   function resetQuery() {
-    queryDraft = { q: '', start: '', end: '', userId: '', channel: '' };
+    queryDraft = { q: '', start: '', end: '', userId: '', channel: '', channelType: '' };
     syncQueryInputs();
     renderQueryUsers();
     renderQueryChannels();
+    renderQueryChannelTypes();
     renderQueryResults();
   }
 
@@ -1062,13 +1085,14 @@
       date: record.date,
       title: record.title || '',
       channel: record.channel || '',
+      channelType: record.channelType || L.CHANNEL_TYPES[0],
       rank: record.rank || '',
       service: record.service || '',
       unit: record.unit || '星',
       priceRefId: record.priceRefId || '',
       qty: String(record.qty || 1),
       amountExpr: record.amountExpr || L.centsToInput(record.amountCents),
-      feeExpr: record.feeExpr || (record.feeCents ? L.centsToInput(record.feeCents) : ''),
+      feeExpr: '',
       couponEnabled: (Number(record.couponDeductionCents) || 0) > 0,
       couponId: record.couponId || '',
       couponName: record.couponName || '',
@@ -1084,6 +1108,7 @@
       date: L.todayYmd(),
       title: '',
       channel: ui.lastChannel || L.CHANNELS[0],
+      channelType: L.CHANNEL_TYPES[0],
       rank: '',
       service: '',
       unit: '星',
@@ -1175,25 +1200,24 @@
 
   function computeRecordDraft() {
     var amountRes = L.evalMoneyExpression(recordDraft.amountExpr);
-    var feeRes = L.evalMoneyExpression(recordDraft.feeExpr);
     var coupons = selectableCoupons();
     var selectedCoupon = null;
     for (var i = 0; i < coupons.length; i++) {
       if (coupons[i].id === recordDraft.couponId) { selectedCoupon = coupons[i]; break; }
     }
     var amountOk = amountRes.ok && !amountRes.empty && amountRes.cents > 0;
-    var feeOk = feeRes.ok && (feeRes.empty || feeRes.cents >= 0);
-    var feeCents = feeRes.ok ? feeRes.cents : null;
+    var channelType = String(recordDraft.channelType || '');
+    if (L.CHANNEL_TYPES.indexOf(channelType) < 0) channelType = L.CHANNEL_TYPES[0];
+    var feeCents = amountOk ? L.calcServiceFeeCents(amountRes.cents, channelType, recordDraft.service) : 0;
     var deduction = 0;
-    if (recordDraft.couponEnabled && selectedCoupon && feeOk && feeCents > 0) {
+    if (recordDraft.couponEnabled && selectedCoupon && feeCents > 0) {
       deduction = Math.min(selectedCoupon.amountCents, feeCents);
     }
-    var netCents = amountOk && feeOk ? amountRes.cents - feeCents + deduction : null;
+    var netCents = amountOk ? amountRes.cents - feeCents + deduction : null;
     return {
       amountRes: amountRes,
-      feeRes: feeRes,
       amountOk: amountOk,
-      feeOk: feeOk,
+      channelType: channelType,
       feeCents: feeCents,
       deduction: deduction,
       selectedCoupon: selectedCoupon,
@@ -1202,25 +1226,26 @@
     };
   }
 
+  function feeRuleText(service, channelType) {
+    if (service === '标类') return '王者标类 · 5%，最低 5 元';
+    return (channelType || L.CHANNEL_TYPES[0]) + ' · 代练区';
+  }
+
   function renderRecordSummary(stats) {
     var amountText = stats.amountRes.ok && !stats.amountRes.empty ? L.money(stats.amountRes.cents) : '—';
-    var feeText = stats.feeRes.ok ? L.money(stats.feeCents) : '—';
-    var couponText = stats.feeRes.ok ? L.money(stats.deduction) : '—';
+    var feeText = stats.amountOk ? L.money(stats.feeCents) : '—';
+    var couponText = stats.amountOk ? L.money(stats.deduction) : '—';
     var netText = stats.netCents === null ? '—' : L.money(stats.netCents);
     var tip = '优惠券只抵扣手续费，不找零。';
 
     if (!stats.amountRes.ok) {
-      tip = stats.amountRes.error || '本单收入算式有误。';
+      tip = stats.amountRes.error || '订单总金额算式有误。';
     } else if (stats.amountRes.empty) {
-      tip = '请输入本单收入。';
+      tip = '请输入订单总金额。';
     } else if (stats.amountRes.cents <= 0) {
-      tip = '本单收入需要大于 0。';
-    } else if (!stats.feeRes.ok) {
-      tip = stats.feeRes.error || '手续费算式有误。';
-    } else if (stats.feeRes.cents < 0) {
-      tip = '手续费不能为负数。';
-    } else if (stats.feeRes.cents > stats.amountRes.cents) {
-      tip = '手续费高于本单收入，请检查。';
+      tip = '订单总金额需要大于 0。';
+    } else if (stats.feeCents > stats.amountRes.cents) {
+      tip = '手续费高于订单总金额，请检查金额或项目。';
     } else if (recordDraft.couponEnabled) {
       if (!stats.selectedCoupon) {
         tip = '还没有选择优惠券，请选择一张或关闭开关。';
@@ -1232,11 +1257,11 @@
         tip = '使用「' + stats.selectedCoupon.name + '」抵扣 ' + L.money(stats.deduction) + '。';
       }
     } else if (stats.feeCents > 0) {
-      tip = '本次没有使用优惠券。';
+      tip = '手续费按「' + feeRuleText(recordDraft.service, stats.channelType) + '」自动计算。';
     }
 
     $('#recSummary').innerHTML =
-      '<div class="summary-row"><span>本单收入</span><b>' + amountText + '</b></div>' +
+      '<div class="summary-row"><span>订单总金额</span><b>' + amountText + '</b></div>' +
       '<div class="summary-row"><span>手续费</span><b>' + feeText + '</b></div>' +
       '<div class="summary-row coupon"><span>优惠券抵扣</span><b>+' + couponText + '</b></div>' +
       '<div class="summary-divider"></div>' +
@@ -1260,65 +1285,6 @@
     $('#recUsers').innerHTML = html;
   }
 
-  function titleHistoryItems() {
-    var seen = {};
-    var items = [];
-    state.records.slice().sort(function (a, b) {
-      var at = Math.max(Number(a.updatedAt) || 0, Number(a.createdAt) || 0);
-      var bt = Math.max(Number(b.updatedAt) || 0, Number(b.createdAt) || 0);
-      return bt - at;
-    }).forEach(function (record) {
-      var title = String(record.title || '').trim();
-      if (!title || seen[title]) return;
-      seen[title] = true;
-      items.push(title);
-    });
-    return items;
-  }
-
-  function hideTitleHistory() {
-    var panel = $('#recTitleHistory');
-    if (!panel) return;
-    panel.hidden = true;
-    panel.innerHTML = '';
-  }
-
-  function renderTitleHistory(query) {
-    var panel = $('#recTitleHistory');
-    if (!panel) return;
-    var q = String(query == null ? '' : query).trim().toLowerCase();
-    var matches = titleHistoryItems().filter(function (title) {
-      return !q || title.toLowerCase().indexOf(q) !== -1;
-    });
-    if (q) {
-      matches.sort(function (a, b) {
-        var aStarts = a.toLowerCase().indexOf(q) === 0 ? 0 : 1;
-        var bStarts = b.toLowerCase().indexOf(q) === 0 ? 0 : 1;
-        return aStarts - bStarts;
-      });
-    }
-    matches = matches.slice(0, 8);
-    if (!matches.length) {
-      hideTitleHistory();
-      return;
-    }
-    panel.hidden = false;
-    panel.innerHTML = '<span class="title-history-label">' + (q ? '历史匹配' : '最近订单 / 客户') + '</span>' +
-      '<div class="title-history-list">' + matches.map(function (title) {
-        return '<button class="title-history-chip" type="button" data-title-history="' + esc(title) + '">' +
-          esc(title) + '</button>';
-      }).join('') + '</div>';
-  }
-
-  function pickTitleHistory(title) {
-    if (!recordDraft) return;
-    recordDraft.title = title;
-    var input = $('#recTitle');
-    if (input) input.value = title;
-    markRecordDirty();
-    hideTitleHistory();
-  }
-
   function renderRecordCoupons() {
     if (!recordDraft) return;
     var list = selectableCoupons();
@@ -1337,7 +1303,9 @@
   }
 
   function renderCouponPicker() {
-    var list = selectableCoupons();
+    var list = selectableCoupons().sort(function (a, b) {
+      return (Number(b.amountCents) || 0) - (Number(a.amountCents) || 0);
+    });
     var usage = L.couponUsage(state.records);
     var html = '<p class="picker-hint">优惠券只抵扣手续费，最高抵到手续费为 0；同一单只能用一张。</p>';
     if (!list.length) {
@@ -1395,22 +1363,23 @@
     $('#recProjectLabel').textContent = draftProjectLabel() || '未指定项目';
     renderRefCard();
     setMoneyButton($('#recAmountExpr'), $('#recAmountResult'), recordDraft.amountExpr, '点击输入金额');
-    setMoneyButton($('#recFeeExpr'), $('#recFeeResult'), recordDraft.feeExpr, '未填写（按 0 计）');
+    var liveStats = computeRecordDraft();
+    $('#recFeeRule').textContent = feeRuleText(recordDraft.service, liveStats.channelType);
+    $('#recFeeAuto').textContent = liveStats.amountOk ? L.money(liveStats.feeCents) : '—';
     $('#recCouponToggle').checked = !!recordDraft.couponEnabled;
     $('#recCouponBox').hidden = !recordDraft.couponEnabled;
     $('#recVoided').checked = !!recordDraft.voided;
-    renderRecordSummary(computeRecordDraft());
+    renderRecordSummary(liveStats);
     setError($('#recError'), '');
   }
 
   function renderRecordForm() {
     renderRecordUsers();
     $('#recDate').value = recordDraft.date;
-    $('#recTitle').value = recordDraft.title;
+    $('#recChannelType').value = recordDraft.channelType;
     $('#recChannel').value = recordDraft.channel || '';
     $('#recQty').value = recordDraft.qty;
     $('#recNote').value = recordDraft.note;
-    hideTitleHistory();
     renderRecordCoupons();
     $('#recVoidCard').hidden = !recordEditingId;
     updateRecordLive();
@@ -1518,6 +1487,7 @@
       updatedAt: now,
       title: String(recordDraft.title || '').trim(),
       channel: String(recordDraft.channel || '').trim(),
+      channelType: stats.channelType,
       rank: String(recordDraft.rank || '').trim(),
       service: String(recordDraft.service || '').trim(),
       unit: String(recordDraft.unit || '星').trim() || '星',
@@ -1526,7 +1496,7 @@
       amountCents: stats.amountRes.cents,
       amountExpr: L.normalizeExpression(recordDraft.amountExpr),
       feeCents: stats.feeCents,
-      feeExpr: L.normalizeExpression(recordDraft.feeExpr),
+      feeExpr: '自动',
       couponId: useCoupon ? coupon.id : '',
       couponName: useCoupon ? coupon.name : '',
       couponAmountCents: useCoupon ? coupon.amountCents : 0,
@@ -1541,16 +1511,14 @@
     if (!findUser(recordDraft.userId)) return '请选择接单人';
     if (!L.isValidYmd(recordDraft.date)) return '请选择正确的日期';
     var stats = computeRecordDraft();
-    if (!stats.amountRes.ok) return '本单收入算式有误：' + (stats.amountRes.error || '请检查输入');
-    if (stats.amountRes.empty) return '请输入本单收入';
-    if (stats.amountRes.cents <= 0) return '本单收入需要大于 0';
-    if (!stats.feeRes.ok) return '手续费算式有误：' + (stats.feeRes.error || '请检查输入');
-    if (!stats.feeRes.empty && stats.feeRes.cents < 0) return '手续费不能为负数';
-    if (stats.feeCents > stats.amountRes.cents) return '手续费不能高于本单收入';
+    if (!stats.amountRes.ok) return '订单总金额算式有误：' + (stats.amountRes.error || '请检查输入');
+    if (stats.amountRes.empty) return '请输入订单总金额';
+    if (stats.amountRes.cents <= 0) return '订单总金额需要大于 0';
+    if (stats.feeCents > stats.amountRes.cents) return '手续费不能高于订单总金额';
     if (!(parseDraftQty() > 0)) return '数量需要是 1–99999 的整数';
     if (recordDraft.couponEnabled) {
       if (!stats.selectedCoupon) return '请选择一张优惠券，或者关闭「使用优惠券」';
-      if (stats.feeCents === 0) return '没有手续费可抵扣，请关闭「使用优惠券」或填写手续费';
+      if (stats.feeCents === 0) return '没有手续费可抵扣，请关闭「使用优惠券」';
     }
     return '';
   }
@@ -1737,25 +1705,11 @@
   function openAmountCalculator() {
     if (!recordDraft) return;
     openCalculator({
-      title: '计算本单收入',
+      title: '计算订单总金额',
       expr: recordDraft.amountExpr,
       allowEmpty: false,
       onApply: function (expr) {
         recordDraft.amountExpr = expr;
-        recordDirty = true;
-        updateRecordLive();
-      }
-    });
-  }
-
-  function openFeeCalculator() {
-    if (!recordDraft) return;
-    openCalculator({
-      title: '计算手续费',
-      expr: recordDraft.feeExpr,
-      allowEmpty: true,
-      onApply: function (expr) {
-        recordDraft.feeExpr = expr;
         recordDirty = true;
         updateRecordLive();
       }
@@ -2340,6 +2294,13 @@
       renderQueryResults();
       return;
     }
+    var queryChannelType = target.closest('[data-query-channel-type]');
+    if (queryChannelType) {
+      queryDraft.channelType = queryChannelType.getAttribute('data-query-channel-type') || '';
+      renderQueryChannelTypes();
+      renderQueryResults();
+      return;
+    }
     var userOption = target.closest('#recUsers [data-user-id]');
     if (userOption) {
       chooseRecordUser(userOption.getAttribute('data-user-id'));
@@ -2348,11 +2309,6 @@
     var chooseCoupon = target.closest('[data-choose-coupon]');
     if (chooseCoupon) {
       chooseRecordCoupon(chooseCoupon.getAttribute('data-choose-coupon'));
-      return;
-    }
-    var historyPick = target.closest('[data-title-history]');
-    if (historyPick) {
-      pickTitleHistory(historyPick.getAttribute('data-title-history'));
       return;
     }
     var pick = target.closest('[data-pick-price]');
@@ -2384,19 +2340,6 @@
     if (action) handleAction(action.getAttribute('data-action'));
   }
 
-  function applyFeeRate(rate) {
-    if (!recordDraft) return;
-    var stats = computeRecordDraft();
-    if (!stats.amountRes.ok || stats.amountRes.empty || stats.amountRes.cents <= 0) {
-      showToast('请先填写本单收入');
-      return;
-    }
-    var fee = Math.round(stats.amountRes.cents * rate / 100);
-    recordDraft.feeExpr = L.centsToInput(fee);
-    markRecordDirty();
-    updateRecordLive();
-  }
-
   function bindEvents() {
     overlays.record = $('#recordOverlay');
     overlays.marketPicker = $('#marketPickerOverlay');
@@ -2424,18 +2367,11 @@
       recordDraft.channel = e.target.value;
       markRecordDirty();
     });
-    $('#recTitle').addEventListener('input', function (e) {
+    $('#recChannelType').addEventListener('change', function (e) {
       if (!recordDraft) return;
-      recordDraft.title = e.target.value;
+      recordDraft.channelType = e.target.value;
       markRecordDirty();
-      renderTitleHistory(e.target.value);
-    });
-    $('#recTitle').addEventListener('focus', function (e) {
-      if (!recordDraft) return;
-      renderTitleHistory(e.target.value);
-    });
-    $('#recTitle').addEventListener('blur', function () {
-      window.setTimeout(hideTitleHistory, 180);
+      updateRecordLive();
     });
     $('#recNote').addEventListener('input', function (e) {
       if (!recordDraft) return;
@@ -2478,11 +2414,6 @@
       updateRecordLive();
     });
     $('#recAmountBtn').addEventListener('click', openAmountCalculator);
-    $('#recFeeBtn').addEventListener('click', openFeeCalculator);
-    $('#recFeePresets').addEventListener('click', function (e) {
-      var button = e.target.closest('[data-fee-rate]');
-      if (button) applyFeeRate(Number(button.getAttribute('data-fee-rate')));
-    });
     $('#recProjectBtn').addEventListener('click', function () {
       if (!recordDraft) return;
       renderMarketPicker();

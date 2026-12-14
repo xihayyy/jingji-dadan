@@ -133,7 +133,7 @@ async function main() {
     dom.window.close();
   });
 
-  await test('记一笔：选人、市场价、+-计算、手续费比例、优惠券和保存', () => {
+  await test('记一笔：选人、市场价、+-计算、渠道自动手续费、优惠券和保存', () => {
     const { dom, d, w } = createApp();
     click(d, '#fabAdd');
     assert.ok(el(d, '#recordOverlay').classList.contains('open'));
@@ -153,9 +153,12 @@ async function main() {
     assert.equal(el(d, '#recAmountExpr').textContent, '30+6');
     assert.equal(el(d, '#recAmountResult').textContent, '¥36.00');
 
-    click(d, '#recFeePresets [data-fee-rate="10"]');
-    assert.equal(el(d, '#recFeeExpr').textContent, '3.6');
-    assert.equal(el(d, '#recFeeResult').textContent, '¥3.60');
+    assert.equal(el(d, '#recChannelType').value, '公共频道');
+    assert.equal(el(d, '#recFeeAuto').textContent, '¥4.00');
+    setChange(w, '#recChannelType', '内部频道');
+    assert.equal(el(d, '#recFeeAuto').textContent, '¥1.00');
+    setChange(w, '#recChannelType', '公共频道');
+    assert.equal(el(d, '#recFeeAuto').textContent, '¥4.00');
 
     click(d, '#recCouponToggle');
     assert.equal(el(d, '#recCouponBox').hidden, false);
@@ -174,10 +177,9 @@ async function main() {
     assert.ok(!el(d, '#couponPickerOverlay').classList.contains('open'));
     assert.ok(el(d, '#recordOverlay').classList.contains('open'));
     assert.match(el(d, '#recCouponList').textContent, /平台券/);
-    assert.match(el(d, '#recSummary').textContent, /优惠券抵扣\+¥3\.60/);
+    assert.match(el(d, '#recSummary').textContent, /优惠券抵扣\+¥4\.00/);
     assert.match(el(d, '#recSummary').textContent, /到账收入¥36\.00/);
 
-    setInput(w, '#recTitle', '微信老板');
     setInput(w, '#recNote', '五颗星');
     click(d, '#recordSave');
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'ledger');
@@ -190,14 +192,15 @@ async function main() {
     assert.equal(r.qty, 5);
     assert.equal(r.amountCents, 3600);
     assert.equal(r.amountExpr, '30+6');
-    assert.equal(r.feeCents, 360);
+    assert.equal(r.channelType, '公共频道');
+    assert.equal(r.feeCents, 400);
     assert.equal(r.couponName, '平台券');
     assert.equal(r.couponAmountCents, 500);
-    assert.equal(r.couponDeductionCents, 360);
-    assert.equal(r.title, '微信老板');
+    assert.equal(r.couponDeductionCents, 400);
+    assert.equal(r.title, '');
     assert.equal(L.recordNetCents(r), 3600);
     assert.match(el(d, '#ledgerContent').textContent, /排位上星 · 星耀/);
-    assert.match(el(d, '#ledgerContent').textContent, /平台券|券 -¥3\.60/);
+    assert.match(el(d, '#ledgerContent').textContent, /平台券|券 -¥4\.00/);
     dom.window.close();
   });
 
@@ -208,15 +211,14 @@ async function main() {
     click(d, '#recAmountBtn');
     pressCalc(d, ['1', '0', '0']);
     pressCalc(d, ['ok']);
-    click(d, '#recFeePresets [data-fee-rate="5"]');
     click(d, '#recCouponToggle');
     click(d, '#recCouponList [data-action="open-coupon-picker"]');
     click(d, '#couponPickerBody [data-choose-coupon="c1"]');
-    assert.match(el(d, '#recSummary').textContent, /优惠券抵扣\+¥5\.00/);
+    assert.match(el(d, '#recSummary').textContent, /优惠券抵扣\+¥6\.00/);
     assert.match(el(d, '#recSummary').textContent, /到账收入¥100\.00/);
     click(d, '#recordSave');
     const r = stored(w).records[0];
-    assert.equal(r.couponDeductionCents, 500);
+    assert.equal(r.couponDeductionCents, 600);
     assert.equal(r.amountCents, 10000);
     assert.equal(L.recordNetCents(r), 10000);
     dom.window.close();
@@ -245,15 +247,17 @@ async function main() {
 
     click(d, '#ledgerContent [data-record-id="r1"]');
     assert.ok(el(d, '#recordOverlay').classList.contains('open'));
-    assert.equal(el(d, '#recTitle').value, '第一单');
-    setInput(w, '#recTitle', '改过的第一单');
+    assert.equal(el(d, '#recChannelType').value, '公共频道');
+    setInput(w, '#recNote', '改过的备注');
     click(d, '#recAmountBtn');
     pressCalc(d, ['clear', '2', '0', '+', '5']);
     pressCalc(d, ['ok']);
     click(d, '#recordSave');
     let after = stored(w);
     const edited = after.records.find((r) => r.id === 'r1');
-    assert.equal(edited.title, '改过的第一单');
+    assert.equal(edited.title, '第一单');
+    assert.equal(edited.channelType, '公共频道');
+    assert.equal(edited.note, '改过的备注');
     assert.equal(edited.amountCents, 2500);
     assert.equal(edited.createdAt, 100);
     assert.ok(edited.updatedAt >= 100);
@@ -384,6 +388,25 @@ async function main() {
     dom.window.close();
   });
 
+  await test('选择优惠券时按抵扣金额从高到低排列', () => {
+    const { dom, d } = createApp(seedState({
+      coupons: [
+        { id: 'c1', name: '5元券', amountCents: 500, createdAt: 1 },
+        { id: 'c2', name: '20元券', amountCents: 2000, createdAt: 2 },
+        { id: 'c3', name: '3元券', amountCents: 300, createdAt: 3 },
+        { id: 'c4', name: '10元券', amountCents: 1000, createdAt: 4 },
+        { id: 'c5', name: '5元券B', amountCents: 500, createdAt: 5 }
+      ]
+    }));
+    click(d, '#fabAdd');
+    click(d, '#recCouponToggle');
+    click(d, '#recCouponList [data-action="open-coupon-picker"]');
+    const names = Array.from(d.querySelectorAll('#couponPickerBody .coupon-pick-item .picker-item-name'))
+      .map((item) => item.textContent);
+    assert.deepEqual(names, ['20元券', '10元券', '5元券', '5元券B', '3元券']);
+    dom.window.close();
+  });
+
   await test('接单人改名并阻止重名', () => {
     const { dom, d, w } = createApp(seedState());
     click(d, '[data-tab="me"]');
@@ -456,15 +479,15 @@ async function main() {
   await test('表单校验与放弃修改确认', () => {
     const { dom, d, w } = createApp(seedState());
     click(d, '#fabAdd');
+    click(d, '#recProjectBtn');
+    click(d, '#marketPickerBody [data-pick-price="p_default_14"]');
     click(d, '#recAmountBtn');
-    pressCalc(d, ['1', '0']);
+    pressCalc(d, ['1']);
     pressCalc(d, ['ok']);
-    click(d, '#recFeeBtn');
-    pressCalc(d, ['2', '0']);
-    pressCalc(d, ['ok']);
+    assert.equal(el(d, '#recFeeAuto').textContent, '¥5.00');
     click(d, '#recordSave');
     assert.ok(el(d, '#recordOverlay').classList.contains('open'));
-    assert.match(el(d, '#recError').textContent, /手续费不能高于本单收入/);
+    assert.match(el(d, '#recError').textContent, /手续费不能高于订单总金额/);
 
     click(d, '#recAmountBtn');
     pressCalc(d, ['clear', '5', '0']);
@@ -501,7 +524,7 @@ async function main() {
     dom.window.close();
   });
 
-  await test('记账页可添加自定义项目、自由新增接单人并记住历史客户', () => {
+  await test('记账页可添加自定义项目、自由新增接单人并默认公共频道', () => {
     const today = L.todayYmd();
     const state = seedState({
       records: [
@@ -543,12 +566,7 @@ async function main() {
     assert.equal(newUser.name, '新人');
     assert.match(el(d, '#recUsers .user-option.active').textContent, /新人/);
 
-    const title = el(d, '#recTitle');
-    title.focus();
-    assert.equal(el(d, '#recTitleHistory').hidden, false);
-    assert.match(el(d, '#recTitleHistory').textContent, /老客户/);
-    click(d, '#recTitleHistory [data-title-history="老客户"]');
-    assert.equal(el(d, '#recTitle').value, '老客户');
+    assert.equal(el(d, '#recChannelType').value, '公共频道');
 
     click(d, '#recAmountBtn');
     pressCalc(d, ['8', '8']);
@@ -560,7 +578,8 @@ async function main() {
     assert.equal(saved.prices.length, 18);
     const rec = saved.records.find((r) => r.id !== 'old1');
     assert.equal(rec.userId, newUser.id);
-    assert.equal(rec.title, '老客户');
+    assert.equal(rec.channelType, '公共频道');
+    assert.equal(rec.title, '');
     assert.equal(rec.service, '其他');
     assert.equal(rec.rank, '自选项目');
     assert.equal(rec.unit, '局');
@@ -720,20 +739,22 @@ async function main() {
     dom.window.close();
   });
 
-  await test('接单渠道可选、会记住，并用于账单显示和查询筛选', () => {
+  await test('渠道默认公共频道，接单来源会记住，并用于账单显示和查询筛选', () => {
     const today = L.todayYmd();
     const state = seedState({
       records: [
         seedRecord({ id: 'r1', date: today, title: '旧单', channel: '', amountCents: 1000, amountExpr: '10' }),
-        seedRecord({ id: 'r2', date: today, title: '妈妈单', channel: '代练妈妈', amountCents: 2000, amountExpr: '20' })
+        seedRecord({ id: 'r2', date: today, title: '妈妈单', channel: '代练妈妈', channelType: '内部频道', amountCents: 2000, amountExpr: '20' })
       ]
     });
     const { dom, d, w } = createApp(state);
     assert.match(el(d, '#ledgerContent').textContent, /未标注/);
     assert.match(el(d, '#ledgerContent').textContent, /代练妈妈/);
+    assert.match(el(d, '#ledgerContent').textContent, /内部频道/);
 
     click(d, '#fabAdd');
     assert.equal(el(d, '#recChannel').value, '代练通');
+    assert.equal(el(d, '#recChannelType').value, '公共频道');
     setChange(w, '#recChannel', '私人单');
     click(d, '#recAmountBtn');
     pressCalc(d, ['1', '0']);
@@ -741,10 +762,12 @@ async function main() {
     click(d, '#recordSave');
     let saved = stored(w).records.find((r) => r.title === '' && r.channel === '私人单');
     assert.ok(saved, '应保存选择的渠道');
+    assert.equal(saved.channelType, '公共频道');
     assert.equal(w.localStorage.getItem('jingji.lastChannel'), '私人单');
 
     click(d, '#fabAdd');
     assert.equal(el(d, '#recChannel').value, '私人单');
+    assert.equal(el(d, '#recChannelType').value, '公共频道');
     click(d, '#recordOverlay [data-close="record"]');
 
     click(d, '[data-action="open-query"]');
@@ -757,6 +780,14 @@ async function main() {
     assert.match(el(d, '#queryResults').textContent, /旧单/);
     click(d, '#queryChannels [data-query-channel=""]');
     assert.equal(d.querySelectorAll('#queryResults .record-card').length, 3);
+    click(d, '#queryChannelTypes [data-query-channel-type="内部频道"]');
+    assert.equal(d.querySelectorAll('#queryResults .record-card').length, 1);
+    assert.match(el(d, '#queryResults').textContent, /妈妈单/);
+    click(d, '#queryChannelTypes [data-query-channel-type="公共频道"]');
+    assert.equal(d.querySelectorAll('#queryResults .record-card').length, 1);
+    click(d, '#queryChannelTypes [data-query-channel-type="未标注"]');
+    assert.equal(d.querySelectorAll('#queryResults .record-card').length, 1);
+    assert.match(el(d, '#queryResults').textContent, /旧单/);
     dom.window.close();
   });
 
@@ -771,7 +802,7 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v1\.2\.0/);
+    assert.match(el(d, '#meContent').textContent, /v1\.2\.1/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');

@@ -44,7 +44,7 @@
               <div class="brand">
                 <div class="brand-text">
                   <h1>代练市场价</h1>
-                  <small>区间参考，按自己的接单渠道修改</small>
+                  <small>区间参考，按自己的接单来源修改</small>
                 </div>
               </div>
               <button class="small-primary" id="btnAddPrice" type="button">
@@ -130,14 +130,18 @@
           </div>
         </div>
 
-        <div class="field-block">
-          <label class="field-label" for="recTitle">订单 / 客户 <em>选填</em></label>
-          <input class="field-input" id="recTitle" type="text" maxlength="60" autocomplete="off" placeholder="如：微信老板，星耀 5 颗">
-          <div class="title-history" id="recTitleHistory" hidden></div>
-        </div>
+        <label class="field-block">
+          <span class="field-label">渠道</span>
+          <select class="field-input field-select" id="recChannelType">
+            <option value="公共频道">公共频道</option>
+            <option value="优选频道">优选频道</option>
+            <option value="内部频道">内部频道</option>
+          </select>
+          <p class="field-hint">手续费按渠道和订单总额自动计算</p>
+        </label>
 
         <label class="field-block">
-          <span class="field-label">接单渠道</span>
+          <span class="field-label">接单来源</span>
           <select class="field-input field-select" id="recChannel">
             <option value="">未标注（旧记录）</option>
             <option value="代练通">代练通</option>
@@ -145,7 +149,7 @@
             <option value="代练妈妈">代练妈妈</option>
             <option value="其他渠道">其他渠道</option>
           </select>
-          <p class="field-hint">选过的渠道会记住，下次记账自动带出</p>
+          <p class="field-hint">选过的来源会记住，下次记账自动带出</p>
         </label>
 
         <div class="field-block">
@@ -158,29 +162,21 @@
         </div>
 
         <div class="field-block">
-          <span class="field-label">本单收入</span>
+          <span class="field-label">订单总金额</span>
           <button class="money-trigger amount" id="recAmountBtn" type="button">
             <span class="money-expr" id="recAmountExpr">点击输入金额</span>
             <span class="money-result" id="recAmountResult">¥0.00</span>
           </button>
-          <p class="field-hint">点开后用计算键盘，可以直接输入 30+8-2 这样的算式</p>
+          <p class="field-hint">输入订单总额，手续费会按区间自动算；支持 30+8-2 这样的算式</p>
         </div>
 
         <div class="field-block">
-          <div class="label-row">
-            <span class="field-label">手续费</span>
-            <div class="fee-presets" id="recFeePresets" aria-label="手续费快捷比例">
-              <button type="button" data-fee-rate="0">0</button>
-              <button type="button" data-fee-rate="5">5%</button>
-              <button type="button" data-fee-rate="10">10%</button>
-              <button type="button" data-fee-rate="20">20%</button>
-            </div>
+          <span class="field-label">手续费 <em>自动计算</em></span>
+          <div class="auto-fee-card">
+            <span id="recFeeRule">公共频道 · 代练区</span>
+            <strong id="recFeeAuto">¥0.00</strong>
           </div>
-          <button class="money-trigger" id="recFeeBtn" type="button">
-            <span class="money-expr" id="recFeeExpr">未填写（按 0 计）</span>
-            <span class="money-result" id="recFeeResult">¥0.00</span>
-          </button>
-          <p class="field-hint">手续费也可以使用 + - 计算；优惠券只抵扣手续费</p>
+          <p class="field-hint">代练区单笔最高 20 元；王者标类按订单总额 5%，最低 5 元、不封顶。优惠券只抵扣手续费</p>
         </div>
 
         <div class="switch-card">
@@ -310,7 +306,7 @@
       <div class="sheet-body" id="queryBody">
         <label class="field-block">
           <span class="field-label">关键词</span>
-          <input class="field-input" id="queryKeyword" type="text" inputmode="search" enterkeyhint="search" maxlength="60" autocomplete="off" placeholder="客户、项目、备注、优惠券">
+          <input class="field-input" id="queryKeyword" type="text" inputmode="search" enterkeyhint="search" maxlength="60" autocomplete="off" placeholder="渠道、项目、备注、优惠券">
         </label>
         <div class="form-grid two">
           <label class="field-block">
@@ -327,7 +323,11 @@
           <div class="query-users" id="queryUsers"></div>
         </div>
         <div class="field-block">
-          <span class="field-label">接单渠道</span>
+          <span class="field-label">渠道</span>
+          <div class="query-users" id="queryChannelTypes"></div>
+        </div>
+        <div class="field-block">
+          <span class="field-label">接单来源</span>
           <div class="query-users" id="queryChannels"></div>
         </div>
         <p class="field-hint query-hint">日期不填就是查全部；作废订单也会显示红叉，但不计入合计。</p>

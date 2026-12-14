@@ -90,14 +90,14 @@ java -Xmx512m -cp "$VENDOR/apksigner.jar:$VENDOR/apksig.jar" \
   --key "$KEY_PK8" \
   --cert "$CERT" \
   --min-sdk-version 23 \
-  --out "$BUILD/jingji-dadan-1.2.0.apk" \
+  --out "$BUILD/jingji-dadan-1.2.1.apk" \
   "$BUILD/aligned.apk"
 
 java -Xmx512m -cp "$VENDOR/apksigner.jar:$VENDOR/apksig.jar" \
   com.android.apksigner.ApkSignerTool verify \
   --verbose --print-certs \
-  "$BUILD/jingji-dadan-1.2.0.apk" > "$BUILD/verify.txt"
+  "$BUILD/jingji-dadan-1.2.1.apk" > "$BUILD/verify.txt"
 
-cp "$BUILD/jingji-dadan-1.2.0.apk" "$DIST/jingji-dadan-1.2.0.apk"
-echo "输出：$DIST/jingji-dadan-1.2.0.apk"
+cp "$BUILD/jingji-dadan-1.2.1.apk" "$DIST/jingji-dadan-1.2.1.apk"
+echo "输出：$DIST/jingji-dadan-1.2.1.apk"
 grep -E "Verified using|Verifies|Signer #1 certificate DN|Signer #1 certificate SHA-256 digest" "$BUILD/verify.txt" || true

@@ -6,6 +6,8 @@
   var STORAGE_KEY = 'jingji.dadan.v1';
   var WEEK_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   var CHANNELS = ['代练通', '私人单', '代练妈妈', '其他渠道'];
+  var CHANNEL_TYPES = ['公共频道', '优选频道', '内部频道'];
+  var SERVICE_FEE_CAP_CENTS = 2000;
 
   function uid(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -452,6 +454,8 @@
     if (couponDeductionCents > feeCents) couponDeductionCents = feeCents;
     var couponAmountCents = Math.max(0, toCents(raw.couponAmountCents));
     var channel = asString(raw.channel, 20);
+    var channelType = asString(raw.channelType, 20);
+    if (CHANNEL_TYPES.indexOf(channelType) < 0) channelType = '';
     var couponId = asString(raw.couponId, 80);
     var couponName = asString(raw.couponName, 24);
     if (!couponId || !couponName || couponDeductionCents === 0) {
@@ -468,6 +472,7 @@
       updatedAt: Number(raw.updatedAt) || Number(raw.createdAt) || fallbackNow,
       title: asString(raw.title, 60),
       channel: channel,
+      channelType: channelType,
       rank: asString(raw.rank, 24),
       service: asString(raw.service, 20),
       unit: asString(raw.unit, 8) || '星',
@@ -484,6 +489,30 @@
       note: asString(raw.note, 200),
       voided: !!raw.voided
     };
+  }
+
+  /*
+   * 代练通「英雄联盟、王者、云顶代练区」服务费：
+   * 金额 < 20 元：1 元；20–50 元：公共/优选 4 元、内部 1 元；
+   * 50 元起按 50 元区间递增，单笔封顶 20 元。
+   * 公共频道与优选频道在该表内费率一致。
+   */
+  function calcServiceFeeCents(amountCents, channelType, service) {
+    var amount = Math.max(0, Math.round(Number(amountCents) || 0));
+    if (amount === 0) return 0;
+    if (service === '标类') {
+      return Math.max(500, Math.round(amount * 0.05));
+    }
+    var type = CHANNEL_TYPES.indexOf(channelType) >= 0 ? channelType : '公共频道';
+    if (amount < 2000) return 100;
+    if (amount < 5000) return type === '内部频道' ? 100 : 400;
+    var feeCents;
+    if (type === '内部频道') {
+      feeCents = (Math.floor(amount / 5000) + 1) * 100;
+    } else {
+      feeCents = (Math.floor((amount - 5000) / 5000) + 5) * 100;
+    }
+    return Math.min(SERVICE_FEE_CAP_CENTS, feeCents);
   }
 
   function normalizeState(raw) {
@@ -746,6 +775,9 @@
     normalizeState: normalizeState,
     normalizeRecord: normalizeRecord,
     CHANNELS: CHANNELS,
+    CHANNEL_TYPES: CHANNEL_TYPES,
+    SERVICE_FEE_CAP_CENTS: SERVICE_FEE_CAP_CENTS,
+    calcServiceFeeCents: calcServiceFeeCents,
     parseVersion: parseVersion,
     compareVersions: compareVersions,
     recordNetCents: recordNetCents,

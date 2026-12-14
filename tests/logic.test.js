@@ -53,18 +53,64 @@ test('优惠券只抵扣手续费且不找零', () => {
 test('接单渠道保留，旧数据默认未标注，版本比较正确', () => {
   const record = L.normalizeRecord({
     id: 'r1', userId: 'u1', date: '2026-01-01', amountCents: 100,
-    channel: '代练妈妈'
+    channel: '代练妈妈', channelType: '内部频道'
   }, 1, L.makeDefaultUsers());
   assert.equal(record.channel, '代练妈妈');
+  assert.equal(record.channelType, '内部频道');
   const old = L.normalizeRecord({
     id: 'r2', userId: 'u1', date: '2026-01-01', amountCents: 100
   }, 1, L.makeDefaultUsers());
   assert.equal(old.channel, '');
+  assert.equal(old.channelType, '');
+  const bad = L.normalizeRecord({
+    id: 'r3', userId: 'u1', date: '2026-01-01', amountCents: 100,
+    channelType: '不存在的频道'
+  }, 1, L.makeDefaultUsers());
+  assert.equal(bad.channelType, '');
   assert.ok(L.CHANNELS.includes('代练通'));
   assert.equal(L.compareVersions('v1.2.0', '1.2.0'), 0);
   assert.equal(L.compareVersions('v1.10.0', '1.9.9'), 1);
   assert.equal(L.compareVersions('1.1.9', '1.2.0'), -1);
   assert.equal(L.parseVersion('最新'), null);
+});
+
+test('代练区服务费按渠道和金额区间自动计算', () => {
+  assert.deepEqual(L.CHANNEL_TYPES, ['公共频道', '优选频道', '内部频道']);
+  assert.equal(L.calcServiceFeeCents(0, '公共频道'), 0);
+  assert.equal(L.calcServiceFeeCents(100, '公共频道'), 100);
+  assert.equal(L.calcServiceFeeCents(1999, '公共频道'), 100);
+  assert.equal(L.calcServiceFeeCents(2000, '公共频道'), 400);
+  assert.equal(L.calcServiceFeeCents(2000, '内部频道'), 100);
+  assert.equal(L.calcServiceFeeCents(4999, '公共频道'), 400);
+  assert.equal(L.calcServiceFeeCents(4999, '内部频道'), 100);
+  assert.equal(L.calcServiceFeeCents(5000, '公共频道'), 500);
+  assert.equal(L.calcServiceFeeCents(5000, '优选频道'), 500);
+  assert.equal(L.calcServiceFeeCents(5000, '内部频道'), 200);
+  assert.equal(L.calcServiceFeeCents(9999, '公共频道'), 500);
+  assert.equal(L.calcServiceFeeCents(9999, '内部频道'), 200);
+  assert.equal(L.calcServiceFeeCents(10000, '公共频道'), 600);
+  assert.equal(L.calcServiceFeeCents(10000, '内部频道'), 300);
+  assert.equal(L.calcServiceFeeCents(15000, '公共频道'), 700);
+  assert.equal(L.calcServiceFeeCents(15000, '内部频道'), 400);
+  assert.equal(L.calcServiceFeeCents(30000, '公共频道'), 1000);
+  assert.equal(L.calcServiceFeeCents(30000, '内部频道'), 700);
+  assert.equal(L.calcServiceFeeCents(80000, '公共频道'), 2000);
+  assert.equal(L.calcServiceFeeCents(80000, '内部频道'), 1700);
+  assert.equal(L.calcServiceFeeCents(95000, '公共频道'), 2000);
+  assert.equal(L.calcServiceFeeCents(95000, '内部频道'), 2000);
+  assert.equal(L.calcServiceFeeCents(100000, '内部频道'), 2000);
+  assert.equal(L.calcServiceFeeCents(10000000, '内部频道'), 2000);
+  assert.equal(L.calcServiceFeeCents(5000, '未知频道'), 500);
+  assert.equal(L.calcServiceFeeCents(5000, ''), 500);
+});
+
+test('王者标类服务费按 5% 最低 5 元不封顶', () => {
+  assert.equal(L.calcServiceFeeCents(100, '公共频道', '标类'), 500);
+  assert.equal(L.calcServiceFeeCents(10000, '内部频道', '标类'), 500);
+  assert.equal(L.calcServiceFeeCents(20000, '公共频道', '标类'), 1000);
+  assert.equal(L.calcServiceFeeCents(1000000, '公共频道', '标类'), 50000);
+  assert.equal(L.calcServiceFeeCents(20000, '内部频道', '排位上星'), 500);
+  assert.equal(L.calcServiceFeeCents(0, '公共频道', '标类'), 0);
 });
 
 test('默认市场价合法且覆盖多个区间', () => {
