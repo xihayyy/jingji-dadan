@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#F6F4EE">
+  <meta name="color-scheme" content="light">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="icon" href="data:,">
+  <title>鲸记·打单</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <div class="app-frame">
+      <main id="screens">
+        <section class="screen active" data-screen="ledger">
+          <div class="scroll" id="ledgerScroll">
+            <header class="topbar">
+              <div class="brand">
+                <span class="brand-mark" aria-hidden="true">王</span>
+                <div class="brand-text">
+                  <strong>鲸记·打单</strong>
+                  <small>王者代练收入账本</small>
+                </div>
+              </div>
+              <button class="icon-btn" id="btnGoSettings" type="button" aria-label="我的与设置">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 0 1-4 0v-.09A1.7 1.7 0 0 0 8.98 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.62 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 0 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.98a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.62h.01A1.7 1.7 0 0 0 10 3.06V3a2 2 0 0 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01A1.7 1.7 0 0 0 20.94 10H21a2 2 0 0 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15Z"/></svg>
+              </button>
+            </header>
+            <div id="ledgerContent"></div>
+          </div>
+        </section>
+
+        <section class="screen" data-screen="stats">
+          <div class="scroll" id="statsScroll">
+            <div id="statsContent"></div>
+          </div>
+        </section>
+
+        <section class="screen" data-screen="market">
+          <div class="scroll" id="marketScroll">
+            <header class="topbar">
+              <div class="brand">
+                <div class="brand-text">
+                  <h1>代练市场价</h1>
+                  <small>区间参考，按自己的接单渠道修改</small>
+                </div>
+              </div>
+              <button class="small-primary" id="btnAddPrice" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                添加
+              </button>
+            </header>
+            <div id="marketContent"></div>
+          </div>
+        </section>
+
+        <section class="screen" data-screen="me">
+          <div class="scroll" id="meScroll">
+            <header class="topbar plain">
+              <div class="brand">
+                <div class="brand-text">
+                  <h1>我的</h1>
+                  <small>接单人、优惠券与数据</small>
+                </div>
+              </div>
+            </header>
+            <div id="meContent"></div>
+          </div>
+        </section>
+      </main>
+
+      <nav class="tabbar" id="tabbar" aria-label="主导航">
+        <button class="tab-btn active" data-tab="ledger" type="button" aria-label="账单">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1Z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>
+          <span>账单</span>
+        </button>
+        <button class="tab-btn" data-tab="stats" type="button" aria-label="统计">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>
+          <span>统计</span>
+        </button>
+        <button class="tab-btn" data-tab="market" type="button" aria-label="市场价">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-4 3 3 5-7"/></svg>
+          <span>市场价</span>
+        </button>
+        <button class="tab-btn" data-tab="me" type="button" aria-label="我的">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+          <span>我的</span>
+        </button>
+      </nav>
+
+      <button class="fab" id="fabAdd" type="button" aria-label="记一笔收入">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>记一笔</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 记一笔 / 编辑记录 -->
+  <div class="overlay" id="recordOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="record"></div>
+    <section class="sheet sheet-full" role="dialog" aria-modal="true" aria-labelledby="recordTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="record">取消</button>
+        <h2 id="recordTitle">记一笔</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="recordBody">
+        <div class="field-block">
+          <div class="label-row">
+            <span class="field-label">接单人</span>
+            <button class="text-btn brand" type="button" data-action="add-user">＋ 新增</button>
+          </div>
+          <div class="user-segment" id="recUsers"></div>
+        </div>
+
+        <div class="form-grid two">
+          <label class="field-block">
+            <span class="field-label">日期</span>
+            <input class="field-input" id="recDate" type="date" autocomplete="off">
+          </label>
+          <div class="field-block">
+            <span class="field-label">数量 <em id="recQtyUnit">星</em></span>
+            <div class="qty-control">
+              <button type="button" id="recQtyMinus" aria-label="数量减一">−</button>
+              <input id="recQty" type="number" inputmode="numeric" min="1" max="99999" step="1" value="1" aria-label="数量">
+              <button type="button" id="recQtyPlus" aria-label="数量加一">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="field-block">
+          <label class="field-label" for="recTitle">订单 / 客户 <em>选填</em></label>
+          <input class="field-input" id="recTitle" type="text" maxlength="60" autocomplete="off" placeholder="如：微信老板，星耀 5 颗">
+          <div class="title-history" id="recTitleHistory" hidden></div>
+        </div>
+
+        <label class="field-block">
+          <span class="field-label">接单渠道</span>
+          <select class="field-input field-select" id="recChannel">
+            <option value="">未标注（旧记录）</option>
+            <option value="代练通">代练通</option>
+            <option value="私人单">私人单</option>
+            <option value="代练妈妈">代练妈妈</option>
+            <option value="其他渠道">其他渠道</option>
+          </select>
+          <p class="field-hint">选过的渠道会记住，下次记账自动带出</p>
+        </label>
+
+        <div class="field-block">
+          <span class="field-label">代练项目 <em>选填 · 可自定义添加</em></span>
+          <button class="select-trigger" id="recProjectBtn" type="button">
+            <span id="recProjectLabel">未指定项目</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+          <div class="ref-card" id="recRefCard" hidden></div>
+        </div>
+
+        <div class="field-block">
+          <span class="field-label">本单收入</span>
+          <button class="money-trigger amount" id="recAmountBtn" type="button">
+            <span class="money-expr" id="recAmountExpr">点击输入金额</span>
+            <span class="money-result" id="recAmountResult">¥0.00</span>
+          </button>
+          <p class="field-hint">点开后用计算键盘，可以直接输入 30+8-2 这样的算式</p>
+        </div>
+
+        <div class="field-block">
+          <div class="label-row">
+            <span class="field-label">手续费</span>
+            <div class="fee-presets" id="recFeePresets" aria-label="手续费快捷比例">
+              <button type="button" data-fee-rate="0">0</button>
+              <button type="button" data-fee-rate="5">5%</button>
+              <button type="button" data-fee-rate="10">10%</button>
+              <button type="button" data-fee-rate="20">20%</button>
+            </div>
+          </div>
+          <button class="money-trigger" id="recFeeBtn" type="button">
+            <span class="money-expr" id="recFeeExpr">未填写（按 0 计）</span>
+            <span class="money-result" id="recFeeResult">¥0.00</span>
+          </button>
+          <p class="field-hint">手续费也可以使用 + - 计算；优惠券只抵扣手续费</p>
+        </div>
+
+        <div class="switch-card">
+          <div>
+            <strong>使用优惠券</strong>
+            <small>只抵扣手续费，最高抵到手续费为 0</small>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="recCouponToggle" aria-label="使用优惠券">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </label>
+        </div>
+        <div class="coupon-box" id="recCouponBox" hidden>
+          <div id="recCouponList"></div>
+        </div>
+
+        <div class="summary-card" id="recSummary"></div>
+
+        <div class="switch-card" id="recVoidCard" hidden>
+          <div>
+            <strong>作废这笔订单</strong>
+            <small>列表里红叉划掉，不计入任何合计；可以随时恢复</small>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="recVoided" aria-label="作废这笔订单">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </label>
+        </div>
+
+        <label class="field-block">
+          <span class="field-label">备注 <em>选填</em></span>
+          <textarea class="field-input textarea" id="recNote" maxlength="200" placeholder="结算方式、客户要求等"></textarea>
+        </label>
+        <div class="form-error" id="recError" role="alert" hidden></div>
+      </div>
+      <footer class="sheet-foot">
+        <button class="danger-link" id="recordDelete" type="button" hidden>删除订单</button>
+        <button class="primary-btn" id="recordSave" type="button">保存这笔收入</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- 市场价项目选择 -->
+  <div class="overlay" id="marketPickerOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="marketPicker"></div>
+    <section class="sheet picker-sheet" role="dialog" aria-modal="true" aria-labelledby="marketPickerTitle">
+      <header class="sheet-head">
+        <span class="head-spacer"></span>
+        <h2 id="marketPickerTitle">选择代练项目</h2>
+        <button class="icon-btn small" type="button" data-close="marketPicker" aria-label="关闭">×</button>
+      </header>
+      <div class="sheet-body" id="marketPickerBody"></div>
+    </section>
+  </div>
+
+  <!-- 添加 / 编辑市场价 -->
+  <div class="overlay" id="marketOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="marketForm"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="marketFormTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="marketForm">取消</button>
+        <h2 id="marketFormTitle">添加市场价</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body">
+        <label class="field-block">
+          <span class="field-label">项目 / 服务</span>
+          <input class="field-input" id="pmService" type="text" maxlength="20" placeholder="如：排位上星、巅峰赛" autocomplete="off">
+        </label>
+        <label class="field-block">
+          <span class="field-label">段位 / 范围</span>
+          <input class="field-input" id="pmRank" type="text" maxlength="24" placeholder="如：星耀、1200-1500" autocomplete="off">
+        </label>
+        <div class="form-grid two">
+          <label class="field-block">
+            <span class="field-label">计价单位</span>
+            <input class="field-input" id="pmUnit" type="text" maxlength="8" list="unitList" placeholder="星" autocomplete="off">
+            <datalist id="unitList">
+              <option value="星"></option>
+              <option value="分"></option>
+              <option value="局"></option>
+              <option value="小时"></option>
+              <option value="天"></option>
+              <option value="单"></option>
+            </datalist>
+          </label>
+          <div class="field-block">
+            <span class="field-label">备注 <em>选填</em></span>
+            <input class="field-input" id="pmNote" type="text" maxlength="80" placeholder="渠道不同可改" autocomplete="off">
+          </div>
+        </div>
+        <div class="form-grid two">
+          <div class="field-block">
+            <span class="field-label">最低价</span>
+            <button class="money-trigger compact" id="pmMinBtn" type="button">
+              <span class="money-expr" id="pmMinExpr">点击输入</span>
+              <span class="money-result" id="pmMinResult">¥0.00</span>
+            </button>
+          </div>
+          <div class="field-block">
+            <span class="field-label">最高价</span>
+            <button class="money-trigger compact" id="pmMaxBtn" type="button">
+              <span class="money-expr" id="pmMaxExpr">点击输入</span>
+              <span class="money-result" id="pmMaxResult">¥0.00</span>
+            </button>
+          </div>
+        </div>
+        <p class="field-hint">价格是给自己看的参考区间，不是实时行情；之后可以随时修改。</p>
+        <div class="form-error" id="pmError" role="alert" hidden></div>
+      </div>
+      <footer class="sheet-foot">
+        <button class="danger-link" id="pmDelete" type="button" hidden>删除</button>
+        <button class="primary-btn" id="pmSave" type="button">保存市场价</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- 自定义查询 -->
+  <div class="overlay" id="queryOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="query"></div>
+    <section class="sheet sheet-full" role="dialog" aria-modal="true" aria-labelledby="queryTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="query">关闭</button>
+        <h2 id="queryTitle">查询记录</h2>
+        <button class="text-btn" id="queryReset" type="button">重置</button>
+      </header>
+      <div class="sheet-body" id="queryBody">
+        <label class="field-block">
+          <span class="field-label">关键词</span>
+          <input class="field-input" id="queryKeyword" type="text" inputmode="search" enterkeyhint="search" maxlength="60" autocomplete="off" placeholder="客户、项目、备注、优惠券">
+        </label>
+        <div class="form-grid two">
+          <label class="field-block">
+            <span class="field-label">开始日期</span>
+            <input class="field-input" id="queryStart" type="date">
+          </label>
+          <label class="field-block">
+            <span class="field-label">结束日期</span>
+            <input class="field-input" id="queryEnd" type="date">
+          </label>
+        </div>
+        <div class="field-block">
+          <span class="field-label">接单人</span>
+          <div class="query-users" id="queryUsers"></div>
+        </div>
+        <div class="field-block">
+          <span class="field-label">接单渠道</span>
+          <div class="query-users" id="queryChannels"></div>
+        </div>
+        <p class="field-hint query-hint">日期不填就是查全部；作废订单也会显示红叉，但不计入合计。</p>
+        <div id="querySummary"></div>
+        <div id="queryResults"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 添加 / 编辑优惠券 -->
+  <div class="overlay" id="couponOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="couponForm"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="couponFormTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="couponForm">取消</button>
+        <h2 id="couponFormTitle">添加优惠券</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body">
+        <label class="field-block">
+          <span class="field-label">优惠券名称</span>
+          <input class="field-input" id="cpName" type="text" maxlength="24" placeholder="如：平台手续费券" autocomplete="off">
+        </label>
+        <div class="field-block">
+          <span class="field-label">可抵扣金额</span>
+          <button class="money-trigger amount" id="cpAmountBtn" type="button">
+            <span class="money-expr" id="cpAmountExpr">点击输入金额</span>
+            <span class="money-result" id="cpAmountResult">¥0.00</span>
+          </button>
+          <p class="field-hint">一张券每单最多抵到手续费为 0；自定义金额可随时修改</p>
+        </div>
+        <div class="form-error" id="cpError" role="alert" hidden></div>
+      </div>
+      <footer class="sheet-foot">
+        <button class="danger-link" id="cpDelete" type="button" hidden>删除</button>
+        <button class="primary-btn" id="cpSave" type="button">保存优惠券</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- 选择优惠券（记账页第二页） -->
+  <div class="overlay" id="couponPickerOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="couponPicker"></div>
+    <section class="sheet picker-sheet" role="dialog" aria-modal="true" aria-labelledby="couponPickerTitle">
+      <header class="sheet-head">
+        <span class="head-spacer"></span>
+        <h2 id="couponPickerTitle">选择优惠券</h2>
+        <button class="icon-btn small" type="button" data-close="couponPicker" aria-label="关闭">×</button>
+      </header>
+      <div class="sheet-body" id="couponPickerBody"></div>
+    </section>
+  </div>
+
+  <!-- 修改接单人名称 -->
+  <div class="overlay" id="userOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="userForm"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="userFormTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="userForm">取消</button>
+        <h2 id="userFormTitle">修改接单人名称</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body">
+        <label class="field-block">
+          <span class="field-label">名称</span>
+          <input class="field-input" id="userNameInput" type="text" maxlength="16" placeholder="输入名称" autocomplete="off">
+        </label>
+        <p class="field-hint">名称可自定义，也可以继续添加新的接单人；改名后已有记录会同步显示新名字。</p>
+        <div class="form-error" id="userError" role="alert" hidden></div>
+      </div>
+      <footer class="sheet-foot">
+        <button class="primary-btn" id="userSave" type="button">保存名称</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- 计算键盘 -->
+  <div class="overlay" id="calcOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="calc"></div>
+    <section class="sheet calc-sheet" role="dialog" aria-modal="true" aria-labelledby="calcTitle">
+      <header class="sheet-head">
+        <span class="head-spacer"></span>
+        <h2 id="calcTitle">金额计算</h2>
+        <button class="icon-btn small" type="button" data-close="calc" aria-label="关闭">×</button>
+      </header>
+      <div class="calc-display">
+        <div class="calc-expr" id="calcExpr">0</div>
+        <div class="calc-result" id="calcResult">= ¥0.00</div>
+      </div>
+      <div class="calc-keys" id="calcKeys">
+        <button type="button" data-key="7">7</button>
+        <button type="button" data-key="8">8</button>
+        <button type="button" data-key="9">9</button>
+        <button type="button" class="key-util" data-key="back" aria-label="退格">⌫</button>
+        <button type="button" data-key="4">4</button>
+        <button type="button" data-key="5">5</button>
+        <button type="button" data-key="6">6</button>
+        <button type="button" class="key-op" data-key="+">+</button>
+        <button type="button" data-key="1">1</button>
+        <button type="button" data-key="2">2</button>
+        <button type="button" data-key="3">3</button>
+        <button type="button" class="key-op" data-key="-">−</button>
+        <button type="button" data-key="0">0</button>
+        <button type="button" data-key=".">.</button>
+        <button type="button" class="key-util" data-key="clear">C</button>
+        <button type="button" class="key-ok" data-key="ok">完成</button>
+      </div>
+      <div class="calc-error" id="calcError" role="alert" hidden></div>
+    </section>
+  </div>
+
+  <!-- 确认对话框 -->
+  <div class="overlay center" id="confirmOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="confirm"></div>
+    <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <h2 id="confirmTitle">确认</h2>
+      <p id="confirmText"></p>
+      <div class="dialog-actions">
+        <button class="ghost-btn" id="confirmCancel" type="button">取消</button>
+        <button class="primary-btn" id="confirmOk" type="button">确定</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <input type="file" id="importFile" accept=".json,application/json" hidden>
+
+  <script src="logic.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

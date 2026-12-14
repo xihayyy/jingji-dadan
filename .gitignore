@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+*.log
+.github-token
+.DS_Store
+
+# 签名私钥绝不能提交
+android/signing/*.pk8
+android/signing/*key.pem
+android/signing/*.jks
+android/signing/*.keystore
+
+# 本地临时文件
+*.iml
+.idea/
+.vscode/
