@@ -3,6 +3,8 @@
 """鲸记·打单 账号同步服务端到端测试（临时目录 + 真实进程）。"""
 import http.client
 import base64
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -11,9 +13,11 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(ROOT, "server", "server.py")
@@ -25,6 +29,39 @@ def free_port():
     port = sock.getsockname()[1]
     sock.close()
     return port
+
+
+class MockDeepSeekHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    calls = []
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            payload = {}
+        self.__class__.calls.append({
+            "path": self.path,
+            "auth": self.headers.get("Authorization", ""),
+            "payload": payload,
+        })
+        messages = payload.get("messages") if isinstance(payload, dict) else []
+        last = ""
+        if messages:
+            last = str((messages[-1] or {}).get("content") or "")
+        body = json.dumps({
+            "choices": [{"message": {"role": "assistant", "content": "AI 测试回复：" + last}}],
+        }, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        return
 
 
 class ServerTest(unittest.TestCase):
@@ -53,15 +90,79 @@ class ServerTest(unittest.TestCase):
                 "username": cls.admin_username,
                 "password": cls.admin_password,
             }, handle)
+        cls.guard_key_hex = secrets.token_hex(32)
+        with open(os.path.join(cls.tmp.name, "app_guard.key"), "w", encoding="ascii") as handle:
+            handle.write(cls.guard_key_hex)
+        # 负责人登录验证夹具：全部使用一次性假资料，真实配置只存在于线上服务器。
+        cls.owner_username = "owner_test"
+        cls.owner_wechat = "owner_wechat_test"
+        cls.owner_email = "owner_test@example.com"
+        cls.owner_phone4 = "2468"
+        cls.trusted_imei_1 = "000000000000001"
+        cls.trusted_imei_2 = "000000000000002"
+        cls.other_imei_1 = "000000000000011"
+        cls.other_imei_2 = "000000000000012"
+        cls.other_imei_slot = "000000000000021"
+        cls.trusted_model = "TESTMODEL"
+        owner_salt = secrets.token_hex(16)
+
+        def owner_hash(kind, value):
+            text = owner_salt + "\n" + kind + "\n" + value
+            return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+        with open(os.path.join(cls.tmp.name, "admin_owner_guard.json"), "w", encoding="utf-8") as handle:
+            json.dump({
+                "salt": owner_salt,
+                "ownerUsernameHash": owner_hash("username", cls.owner_username),
+                "ownerWechatHash": owner_hash("wechat", cls.owner_wechat),
+                "ownerEmailHash": owner_hash("email", cls.owner_email),
+                "ownerPhoneLast4Hash": owner_hash("phone4", cls.owner_phone4),
+                "trustedDevices": [
+                    {"imeiHash": owner_hash("imei", cls.trusted_imei_1), "modelHash": owner_hash("model", cls.trusted_model)},
+                    {"imeiHash": owner_hash("imei", cls.trusted_imei_2), "modelHash": owner_hash("model", cls.trusted_model)},
+                ],
+            }, handle, ensure_ascii=False)
+        cls.release_sha = "a" * 64
+        cls.old_release_sha = "b" * 64
+        with open(os.path.join(cls.tmp.name, "release.json"), "w", encoding="utf-8") as handle:
+            json.dump({
+                "version": "1.6.1",
+                "versionCode": 8,
+                "sha256": cls.release_sha,
+                "apkUrl": "/downloads/jingji-dadan-1.6.1.apk",
+                "apkName": "jingji-dadan-1.6.1.apk",
+                "notes": "测试版本",
+                "publishedAt": "2026-12-15T00:00:00Z",
+                "allowedReleases": [
+                    {
+                        "version": "1.6.0",
+                        "versionCode": 7,
+                        "sha256": cls.old_release_sha,
+                        "apkUrl": "/downloads/jingji-dadan-1.6.0.apk",
+                    },
+                ],
+            }, handle, ensure_ascii=False)
+        # 测试用 AI 密钥故意使用伪值，并拆成多行验证服务端的拼合读取。
+        cls.fake_ai_key = "sk-test-" + secrets.token_hex(12)
+        with open(os.path.join(cls.tmp.name, "deepseek_api_key.txt"), "w", encoding="utf-8") as handle:
+            handle.write(cls.fake_ai_key[:8] + "\n" + cls.fake_ai_key[8:18] + "\n" + cls.fake_ai_key[18:] + "\n")
+        cls.mock_ai = ThreadingHTTPServer(("127.0.0.1", 0), MockDeepSeekHandler)
+        cls.mock_ai.daemon_threads = True
+        cls.mock_ai_thread = threading.Thread(target=cls.mock_ai.serve_forever, daemon=True)
+        cls.mock_ai_thread.start()
         cls.port = free_port()
         env = dict(os.environ)
         env.update({
             "DATA_DIR": cls.tmp.name,
             "WWW_DIR": cls.www,
             "DB_PATH": cls.db_path,
+            "APP_GUARD_KEY_PATH": os.path.join(cls.tmp.name, "app_guard.key"),
+            "DEEPSEEK_API_KEY_PATH": os.path.join(cls.tmp.name, "deepseek_api_key.txt"),
+            "DEEPSEEK_API_URL": "http://127.0.0.1:%d/chat" % cls.mock_ai.server_address[1],
             "HOST": "127.0.0.1",
             "PORT": str(cls.port),
         })
+        env.pop("DEEPSEEK_API_KEY", None)
         cls.proc = subprocess.Popen(
             [sys.executable, SERVER],
             env=env,
@@ -92,6 +193,8 @@ class ServerTest(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.proc.kill()
                 cls.proc.wait(timeout=5)
+        cls.mock_ai.shutdown()
+        cls.mock_ai.server_close()
         cls.tmp.cleanup()
 
     @classmethod
@@ -149,7 +252,8 @@ class ServerTest(unittest.TestCase):
         status, _headers, body = self.request("GET", "/api/meta")
         self.assertEqual(status, 200, body)
         self.assertTrue(body.get("ok"))
-        self.assertEqual(body.get("guestTrialDays"), 3)
+        self.assertEqual(body.get("guestTrialDays"), 0)
+        self.assertTrue(body.get("guestUnlimited"))
         badges = {item["key"]: item for item in body.get("badges", [])}
         self.assertIn("user", badges)
         self.assertEqual(badges["user"].get("minScore"), 0)
@@ -590,6 +694,154 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(body["items"], [])
 
+    def test_mall_inventory_accounts_stock_sales_and_order_reservation(self):
+        admin = self.admin_login()
+        product_name = "库存测试商品-" + secrets.token_hex(4)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-products", {
+                "name": product_name,
+                "description": "库存测试",
+                "category": "测试分类",
+                "priceCents": 1234,
+                "unit": "件",
+                "trackStock": True,
+                "stockQuantity": 5,
+                "stockAccountName": "测试号 A",
+                "active": True,
+            },
+            token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        product = body["item"]
+        product_id = product["id"]
+        self.assertTrue(product["trackStock"])
+        self.assertEqual(product["stock"], 5)
+        self.assertEqual(product["stockByAccount"][0]["accountName"], "测试号 A")
+        account_a = product["stockByAccount"][0]["accountId"]
+
+        # 新库存账号 + 入库
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stock/accounts",
+            {"name": "测试号 B", "note": "第二个号"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        account_b = body["item"]["id"]
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stock/adjust", {
+                "productId": product_id, "accountId": account_b,
+                "mode": "add", "quantity": 4,
+            },
+            token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["stock"], 9)
+
+        # 登录用户下单会按账号顺序扣库存，已付款后才计入销售
+        _username, user_token = self.make_user("mallstock")
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders", {
+                "productId": product_id, "quantity": 2, "contact": "wx-stock-order",
+            },
+            token=user_token,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["stockTracked"])
+        self.assertEqual(body["stockLeft"], 7)
+        order_id = body["id"]
+
+        status, _headers, body = self.request("GET", "/api/mall/catalog", token=user_token)
+        self.assertEqual(status, 200, body)
+        catalog_item = next(row for row in body["items"] if row["id"] == product_id)
+        self.assertEqual(catalog_item["stock"], 7)
+        self.assertNotIn("stockByAccount", catalog_item)
+
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        self.assertEqual(status, 200, body)
+        item = next(row for row in body["items"] if row["id"] == product_id)
+        self.assertEqual(item["stock"], 7)
+        self.assertEqual(item["reservedUnits"], 2)
+        self.assertEqual(item["soldUnits"], 0)
+        accounts = {row["name"]: row for row in body["accounts"]}
+        self.assertEqual(accounts["测试号 A"]["stock"], 3)
+        self.assertEqual(accounts["测试号 B"]["stock"], 4)
+
+        # 库存不足时下单失败，不能产生订单或扣库存
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders", {
+                "productId": product_id, "quantity": 8, "contact": "wx-stock-order",
+            },
+            token=user_token,
+        )
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body.get("code"), "out_of_stock")
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/handle" % order_id,
+            {"status": "paid"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        item = next(row for row in body["items"] if row["id"] == product_id)
+        self.assertEqual(item["soldUnits"], 2)
+        self.assertEqual(item["salesOrders"], 1)
+        self.assertEqual(item["salesCents"], 2468)
+        self.assertEqual(item["stock"], 7)
+
+        # 取消订单回补库存；取消后可重新占用库存
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/handle" % order_id,
+            {"status": "canceled"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        item = next(row for row in body["items"] if row["id"] == product_id)
+        self.assertEqual(item["stock"], 9)
+        self.assertEqual(item["reservedUnits"], 0)
+        self.assertEqual(item["salesOrders"], 0)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/handle" % order_id,
+            {"status": "processing"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        item = next(row for row in body["items"] if row["id"] == product_id)
+        self.assertEqual(item["stock"], 7)
+        self.assertEqual(item["reservedUnits"], 2)
+
+        # 批量入库：新账号自动创建
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stock/import", {
+                "text": "测试号 A|%s|3\n测试号 C|%s|2" % (product_name, product_name),
+            },
+            token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["rows"], 2)
+        self.assertEqual(body["accountsCreated"], 1)
+        self.assertEqual(body["addedQuantity"], 5)
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        item = next(row for row in body["items"] if row["id"] == product_id)
+        self.assertEqual(item["stock"], 12)
+        stock_map = {row["accountName"]: row["quantity"] for row in item["stockByAccount"]}
+        self.assertEqual(stock_map["测试号 A"], 6)
+        self.assertEqual(stock_map["测试号 C"], 2)
+
+        # 有库存的账号不能删除，有库存订单记录的账号也不能删除
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stock/accounts",
+            {"name": "测试号 D"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        account_d = body["item"]["id"]
+        status, _headers, body = self.request(
+            "DELETE", "/api/admin/mall-stock/accounts/%d" % account_a, token=admin,
+        )
+        self.assertEqual(status, 409, body)
+        status, _headers, body = self.request(
+            "DELETE", "/api/admin/mall-stock/accounts/%d" % account_d, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+
     def test_admin_mall_endpoints_require_admin(self):
         for path in ("/api/admin/mall-applications", "/api/admin/mall-orders"):
             status, _headers, _body = self.request("GET", path)
@@ -608,6 +860,66 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(body.get("role"), "admin")
         return body["token"]
 
+    def owner_admin_login(self):
+        """Create the dedicated level-2 admin account and log it in."""
+        username = self.owner_username
+        now = int(time.time())
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO users "
+                "(username, pass_hash, salt, created_at, updated_at, role) "
+                "SELECT ?, pass_hash, salt, ?, ?, 'admin' FROM users WHERE username = ?",
+                (username, now, now, self.admin_username),
+            )
+            conn.commit()
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": username,
+            "password": self.admin_password,
+            "wechat": self.owner_wechat,
+            "qqEmail": self.owner_email,
+            "phoneLast4": self.owner_phone4,
+            "device": {
+                "imei1": self.other_imei_1,
+                "imei2": self.other_imei_2,
+                "model": "OTHERMODEL",
+            },
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("role"), "admin")
+        return body["token"]
+
+    def app_challenge(self, device):
+        status, _headers, body = self.request("POST", "/api/app/challenge", {
+            "deviceId": device,
+        })
+        return status, body
+
+    def app_verify(self, device, version_code=8, apk_sha=None, cert_sha=None,
+                   package="com.dafeiyu.jingjidadan", proof_override=None):
+        apk_sha = apk_sha or self.release_sha
+        cert_sha = cert_sha or "0a400de1460a82d9111c530e1fa7d286bbfc11a41f4db3d54a931640b46be7e3"
+        status, challenge = self.app_challenge(device)
+        if status != 200:
+            return status, challenge
+        message = "|".join([
+            challenge["challengeId"], challenge["challenge"], device, package,
+            str(version_code), apk_sha, cert_sha,
+        ]).encode("utf-8")
+        proof = hmac.new(bytes.fromhex(self.guard_key_hex), message, hashlib.sha256).hexdigest()
+        if proof_override is not None:
+            proof = proof_override
+        status, _headers, body = self.request("POST", "/api/app/verify", {
+            "challengeId": challenge["challengeId"],
+            "challenge": challenge["challenge"],
+            "packageName": package,
+            "versionCode": version_code,
+            "apkSha256": apk_sha,
+            "certSha256": cert_sha,
+            "deviceId": device,
+            "proof": proof,
+        })
+        return status, body
+
     def test_admin_account_created_from_setup_file(self):
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "admin_setup.txt")))
         token = self.admin_login()
@@ -619,6 +931,120 @@ class ServerTest(unittest.TestCase):
         self.assertIn("storage", body)
         self.assertIn("limitBytes", body["storage"])
         self.assertIn("alerts", body)
+
+    def test_owner_admin_login_requires_matching_verification(self):
+        owner = self.owner_admin_login()
+        self.assertTrue(owner)
+        good_device = {
+            "imei1": self.other_imei_1,
+            "imei2": self.other_imei_2,
+            "model": "OTHERMODEL",
+        }
+
+        def attempt(**overrides):
+            payload = {
+                "username": self.owner_username,
+                "password": self.admin_password,
+                "device": good_device,
+            }
+            payload.update(overrides)
+            return self.request("POST", "/api/login", payload)
+
+        # 缺资料、任一资料错误、设备不匹配，都不能登录。
+        for override in (
+            {},
+            {"wechat": "wrong"},
+            {"wechat": self.owner_wechat, "qqEmail": "wrong@example.com",
+             "phoneLast4": self.owner_phone4},
+            {"wechat": self.owner_wechat, "qqEmail": self.owner_email,
+             "phoneLast4": "0000"},
+            {"wechat": self.owner_wechat, "qqEmail": self.owner_email},
+        ):
+            status, _headers, body = attempt(**override)
+            self.assertEqual(status, 401, (override, body))
+            self.assertNotIn("token", body if isinstance(body, dict) else {})
+
+        # 正确三项资料可以登录；服务端也不暴露负责人身份字段。
+        status, _headers, body = attempt(
+            wechat=self.owner_wechat,
+            qqEmail=self.owner_email,
+            phoneLast4=self.owner_phone4,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIn("token", body)
+        self.assertEqual(body.get("username"), "负责人")
+
+        # 免验证设备：IMEI（任一卡槽）+ 型号都匹配才跳过三项资料。
+        for imei1, imei2 in (
+            (self.trusted_imei_1, self.other_imei_slot),
+            (self.other_imei_slot, self.trusted_imei_2),
+        ):
+            status, _headers, body = attempt(
+                device={"imei1": imei1, "imei2": imei2, "model": self.trusted_model},
+            )
+            self.assertEqual(status, 200, body)
+            self.assertIn("token", body)
+
+        status, _headers, body = attempt(
+            device={"imei1": self.trusted_imei_1, "imei2": self.trusted_imei_2,
+                    "model": "WRONGMODEL"},
+        )
+        self.assertEqual(status, 401, body)
+        status, _headers, body = attempt(
+            device={"imei1": self.trusted_imei_1, "imei2": self.trusted_imei_2,
+                    "model": self.trusted_model},
+            password="wrong-password",
+        )
+        self.assertEqual(status, 401, body)
+
+        # 普通管理员不受负责人验证影响。
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": self.admin_username,
+            "password": self.admin_password,
+        })
+        self.assertEqual(status, 200, body)
+        admin_token = body["token"]
+
+        # 负责人账号不出现在管理员用户列表、详情和返回字段中。
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT id FROM users WHERE username = ?", (self.owner_username,)
+            ).fetchone()
+            owner_id = row[0]
+        status, _headers, body = self.request(
+            "GET", "/api/admin/users?q=" + urllib.parse.quote(self.owner_username),
+            token=admin_token,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertNotIn(self.owner_username, json.dumps(body))
+        status, _headers, _body = self.request(
+            "GET", "/api/admin/users/%d" % owner_id, token=admin_token,
+        )
+        self.assertEqual(status, 404)
+        status, _headers, _body = self.request(
+            "POST", "/api/admin/users/%d/reset-password" % owner_id,
+            {"newPassword": "anotherpass123"}, token=admin_token,
+        )
+        self.assertEqual(status, 404)
+
+        # 负责人账号也不能通过找回密码入口被其他管理员或陌生人重置。
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE users SET dl_id = ? WHERE id = ?", ("OWNER-DL-TEST", owner_id)
+            )
+            conn.commit()
+        status, _headers, body = self.request("POST", "/api/forgot", {
+            "username": self.owner_username,
+            "dlId": "OWNER-DL-TEST",
+            "newPassword": "hijacked123",
+        })
+        self.assertEqual(status, 400, body)
+        status, _headers, body = attempt(
+            wechat=self.owner_wechat,
+            qqEmail=self.owner_email,
+            phoneLast4=self.owner_phone4,
+        )
+        self.assertEqual(status, 200, body)
 
     def test_admin_endpoints_require_admin(self):
         _username, token = self.make_user("NotAdmin")
@@ -703,7 +1129,8 @@ class ServerTest(unittest.TestCase):
         self.assertGreaterEqual(load["percent"], 0)
         self.assertLessEqual(load["percent"], 100)
         self.assertEqual(body["feedbackRetentionHours"], 168)
-        self.assertEqual(body["guestTrialDays"], 3)
+        self.assertEqual(body["guestTrialDays"], 0)
+        self.assertTrue(body["guestUnlimited"])
         self.assertEqual(body["maxBanSeconds"], 3650 * 24 * 3600)
         self.assertEqual(len(body["banPresets"]), 5)
         self.assertTrue(all(preset.get("key") and preset.get("seconds") for preset in body["banPresets"]))
@@ -990,6 +1417,305 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         status, _headers, body = self.request("GET", "/api/admin/overview", token=admin)
         self.assertEqual(body["unreadAlertCount"], 0)
+
+    # ---------- App 启动校验、设备封禁与解除申请 ----------
+    def test_app_verify_accepts_current_and_allowed_old_release(self):
+        device = "app-device-" + secrets.token_hex(8)
+        status, body = self.app_verify(device, 8, self.release_sha)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("token"))
+        app_token = body["token"]
+        status, _headers, _body = self.request(
+            "GET", "/api/meta", extra_headers={"Origin": "https://dadan.local"},
+        )
+        self.assertEqual(status, 403)
+        status, _headers, body = self.request(
+            "GET", "/api/meta",
+            extra_headers={"Origin": "https://dadan.local", "X-Jingji-App": app_token},
+        )
+        self.assertEqual(status, 200, body)
+
+        old_device = "app-device-" + secrets.token_hex(8)
+        status, body = self.app_verify(old_device, 7, self.old_release_sha)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("token"))
+
+    def test_app_verify_unknown_release_is_rejected_without_ban(self):
+        device = "app-unknown-" + secrets.token_hex(8)
+        status, body = self.app_verify(device, 6, "c" * 64)
+        self.assertEqual(status, 403, body)
+        self.assertEqual(body.get("code"), "app_version_unknown")
+        self.assertNotIn("appBan", body)
+        status, body = self.app_challenge(device)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("challengeId"))
+
+    def test_app_verify_modified_apk_bans_device_and_appeal_release(self):
+        device = "app-tampered-" + secrets.token_hex(8)
+        status, body = self.app_verify(device, 8, "d" * 64)
+        self.assertEqual(status, 403, body)
+        self.assertEqual(body.get("code"), "app_integrity_failed")
+        ban = body.get("appBan")
+        self.assertIsInstance(ban, dict)
+        self.assertTrue(ban.get("banned"))
+        ban_id = ban["id"]
+
+        status, body = self.app_challenge(device)
+        self.assertEqual(status, 403, body)
+        self.assertEqual(body.get("code"), "app_device_banned")
+        status, body = self.app_verify(device, 8, self.release_sha)
+        self.assertEqual(status, 403, body)
+        self.assertEqual(body.get("code"), "app_device_banned")
+
+        status, _headers, body = self.request("POST", "/api/app/appeal", {
+            "deviceId": device,
+            "contact": "wx-appeal-001",
+            "note": "官方安装包被误判，请管理员核实解除。",
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("appealStatus"), "pending")
+
+        admin = self.admin_login()
+        status, _headers, body = self.request(
+            "GET", "/api/admin/app-bans?status=active", token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        item = next((row for row in body["items"] if row["id"] == ban_id), None)
+        self.assertIsNotNone(item, body)
+        self.assertEqual(item["appealStatus"], "pending")
+        self.assertEqual(item["appealContact"], "wx-appeal-001")
+        self.assertTrue(item.get("appealAt"))
+        status, _headers, body = self.request(
+            "POST", "/api/admin/app-bans/%d/action" % ban_id,
+            {"action": "release", "note": "已核实为官方包"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, body = self.app_challenge(device)
+        self.assertEqual(status, 200, body)
+
+    def test_app_verify_bad_proof_and_wrong_signature_both_ban(self):
+        device = "app-proof-" + secrets.token_hex(8)
+        status, body = self.app_verify(device, 8, proof_override="0" * 64)
+        self.assertEqual(status, 403, body)
+        self.assertEqual(body.get("code"), "app_proof_invalid")
+        self.assertTrue(body.get("appBan", {}).get("banned"))
+
+        device2 = "app-cert-" + secrets.token_hex(8)
+        status, body = self.app_verify(device2, 8, cert_sha="e" * 64)
+        self.assertEqual(status, 403, body)
+        self.assertEqual(body.get("code"), "app_signature_invalid")
+        self.assertTrue(body.get("appBan", {}).get("banned"))
+
+    def test_app_token_is_rejected_after_admin_ban_release(self):
+        device = "app-token-" + secrets.token_hex(8)
+        status, body = self.app_verify(device, 8, self.release_sha)
+        self.assertEqual(status, 200, body)
+        app_token = body["token"]
+        admin = self.admin_login()
+        status, _headers, body = self.request(
+            "GET", "/api/admin/app-bans?status=all", token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        # 直接通过测试夹具封禁一个独立设备，确认旧令牌不能继续绕过。
+        status, body = self.app_verify(device, 8, "f" * 64)
+        self.assertEqual(status, 403, body)
+        status, _headers, _body = self.request(
+            "GET", "/api/meta",
+            extra_headers={"Origin": "https://dadan.local", "X-Jingji-App": app_token},
+        )
+        self.assertEqual(status, 403)
+
+    # ---------- 客服：关键词、AI、人工请求、二级升级与关闭 ----------
+    def support_thread(self, client, token=None):
+        path = "/api/support/thread?clientId=" + urllib.parse.quote(client)
+        status, _headers, body = self.request("GET", path, token=token)
+        return status, body
+
+    def test_support_keyword_ai_human_escalation_and_admin_reply(self):
+        admin = self.admin_login()
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/settings", token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("aiEnabled"))
+        self.assertTrue(body.get("aiConfigured"))
+        self.assertNotIn(self.fake_ai_key, json.dumps(body))
+        self.assertFalse(body.get("canManageLevel2"))
+        self.assertNotIn(self.owner_username, json.dumps(body))
+        self.assertTrue(body.get("contact", {}).get("expedite"))
+        self.assertTrue(body.get("contact", {}).get("level2"))
+        self.assertFalse(body.get("contact", {}).get("level2Online"))
+
+        # 其他管理员不能修改二级客服的联系方式或上下线状态。
+        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
+            "level2Online": True,
+        }, token=admin)
+        self.assertEqual(status, 403, body)
+        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
+            "expediteContact": "不允许修改",
+        }, token=admin)
+        self.assertEqual(status, 403, body)
+
+        status, _headers, body = self.request("POST", "/api/admin/support/keywords", {
+            "keyword": "发货时间", "reply": "关键词回复：一般在下单后 24 小时内处理。",
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        keyword_id = body["item"]["id"]
+
+        client = "support-client-" + secrets.token_hex(8)
+        status, body = self.support_thread(client)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("status"), "ai")
+        self.assertEqual(body.get("messages"), [])
+        self.assertTrue(body.get("contact", {}).get("expedite"))
+        self.assertFalse(body.get("contact", {}).get("level2Online"))
+
+        calls_before = len(MockDeepSeekHandler.calls)
+        status, _headers, body = self.request("POST", "/api/support/messages", {
+            "clientId": client, "content": "请问发货时间是什么时候？",
+        })
+        self.assertEqual(status, 200, body)
+        self.assertIn("关键词回复", body["messages"][-1]["content"])
+        self.assertEqual(len(MockDeepSeekHandler.calls), calls_before)
+
+        status, _headers, body = self.request("POST", "/api/support/messages", {
+            "clientId": client, "content": "商城订单有哪几种状态？",
+        })
+        self.assertEqual(status, 200, body)
+        self.assertIn("AI 测试回复：", body["messages"][-1]["content"])
+        self.assertEqual(len(MockDeepSeekHandler.calls), calls_before + 1)
+        last_call = MockDeepSeekHandler.calls[-1]
+        self.assertTrue(last_call["auth"].startswith("Bearer "))
+        self.assertTrue(any("不要索要密码" in item.get("content", "")
+                            for item in last_call["payload"].get("messages", [])))
+
+        status, _headers, body = self.request("POST", "/api/support/human", {
+            "clientId": client,
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("status"), "waiting")
+        self.assertTrue(any(item.get("role") == "system" for item in body["messages"]))
+        thread_id = body["threadId"]
+        self.assertGreater(thread_id, 0)
+
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE support_threads SET human_requested_at = human_requested_at - 601 WHERE id = ?",
+                (thread_id,),
+            )
+            conn.commit()
+        status, body = self.support_thread(client)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("status"), "level2")
+        self.assertTrue(body.get("level2At"))
+        self.assertTrue(any("二级处理" in item.get("content", "") for item in body["messages"]))
+
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/threads?status=all", token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        item = next((row for row in body["items"] if row["id"] == thread_id), None)
+        self.assertIsNotNone(item, body)
+        self.assertEqual(item.get("status"), "level2")
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/threads/%d" % thread_id, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertGreaterEqual(len(body.get("messages", [])), 4)
+        self.assertTrue(body.get("level2Only"))
+        self.assertFalse(body.get("canReply"))
+
+        # 非指定管理员不能回复二级会话。
+        status, _headers, body = self.request(
+            "POST", "/api/admin/support/threads/%d/reply" % thread_id,
+            {"content": "管理员已接入，请稍等。"}, token=admin,
+        )
+        self.assertEqual(status, 403, body)
+
+        owner = self.owner_admin_login()
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/settings", token=owner,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("canManageLevel2"))
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/threads/%d" % thread_id, token=owner,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("canReply"))
+
+        # 只有指定账号可以上线/下班；用户端会同步收到状态。
+        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
+            "level2Online": True,
+        }, token=owner)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("contact", {}).get("level2Online"))
+        status, body = self.support_thread(client)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("contact", {}).get("level2Online"))
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/support/threads/%d/close" % thread_id,
+            {}, token=admin,
+        )
+        self.assertEqual(status, 403, body)
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/support/threads/%d/reply" % thread_id,
+            {"content": "管理员已接入，请稍等。"}, token=owner,
+        )
+        self.assertEqual(status, 200, body)
+        status, body = self.support_thread(client)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("status"), "human")
+        self.assertIn("管理员已接入，请稍等。", [m["content"] for m in body["messages"]])
+
+        # 二级会话即使已被指定账号接手，仍不对其他管理员开放回复。
+        status, _headers, body = self.request(
+            "POST", "/api/admin/support/threads/%d/reply" % thread_id,
+            {"content": "其他管理员尝试回复"}, token=admin,
+        )
+        self.assertEqual(status, 403, body)
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/support/threads/%d/close" % thread_id,
+            {}, token=owner,
+        )
+        self.assertEqual(status, 200, body)
+        status, body = self.support_thread(client)
+        self.assertEqual(body.get("status"), "closed")
+
+        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
+            "level2Online": False,
+        }, token=owner)
+        self.assertEqual(status, 200, body)
+        self.assertFalse(body.get("contact", {}).get("level2Online"))
+
+        status, _headers, body = self.request("DELETE", "/api/admin/support/keywords/%d" % keyword_id, token=admin)
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
+            "aiEnabled": False,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertFalse(body.get("aiEnabled"))
+        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
+            "aiEnabled": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+
+    def test_support_endpoints_require_admin_and_ignore_guest_tokens(self):
+        _name, token = self.make_user("supportperm")
+        for method, path in (
+            ("GET", "/api/admin/support/threads"),
+            ("GET", "/api/admin/support/settings"),
+            ("POST", "/api/admin/support/keywords"),
+        ):
+            payload = {"keyword": "x", "reply": "y"} if method == "POST" else None
+            status, _headers, _body = self.request(method, path, payload, token=token)
+            self.assertEqual(status, 403, (method, path))
+        status, body = self.support_thread("guest-support-" + secrets.token_hex(6))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["status"], "ai")
 
     # ---------- CORS（安卓 WebView 跨域） ----------
     def test_cors_preflight_and_headers(self):

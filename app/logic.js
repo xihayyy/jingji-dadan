@@ -305,30 +305,29 @@
   }
 
   /* ---------- 默认市场价 ---------- */
+  var MARKET_STANDARD_VERSION = 2;
+
   function makeDefaultPrices() {
     var now = Date.now();
     var rows = [
-      ['排位上星', '青铜-黄金', '星', 200, 600, '低段位上星，按星计费'],
-      ['排位上星', '铂金', '星', 400, 1000, ''],
-      ['排位上星', '钻石', '星', 600, 1500, ''],
-      ['排位上星', '星耀', '星', 1000, 2500, ''],
-      ['排位上星', '王者 1-20星', '星', 1500, 3000, ''],
-      ['排位上星', '王者 20-50星', '星', 2500, 4500, ''],
+      ['排位上星', '青铜-黄金', '星', 50, 100, '低段位上星，按星计费'],
+      ['排位上星', '铂金', '星', 80, 120, ''],
+      ['排位上星', '钻石', '星', 120, 150, ''],
+      ['排位上星', '星耀', '星', 150, 200, ''],
+      ['排位上星', '王者 1-20星', '星', 100, 500, ''],
+      ['排位上星', '王者 20-50星', '星', 100, 500, ''],
       ['巅峰赛', '1200-1500', '分', 50, 150, '按巅峰积分计费'],
-      ['巅峰赛', '1500-1800', '分', 100, 300, ''],
-      ['巅峰赛', '1800-2100', '分', 200, 500, ''],
-      ['陪练', '娱乐/排位', '小时', 1500, 5000, '按小时计费'],
-      ['定位赛', '新号', '单', 3000, 8000, '按单计费'],
-      ['日常托管', '战令/活跃', '天', 1000, 3000, '按天计费'],
-      ['万战', '单英雄', '单', 20000, 100000, '荣耀战力冲到 1 万，按英雄和当前战力调整'],
+      ['巅峰赛', '1500-1800', '分', 50, 300, ''],
+      ['巅峰赛', '1800-2100', '分', 80, 400, ''],
+      ['万战', '单英雄', '单', 15800, 38800, '荣耀战力冲到 1 万，按英雄和当前战力调整'],
       ['标类', '铜标 / 区标', '单', 3000, 15000, '初级荣耀，按英雄和战区调整'],
-      ['标类', '银标 / 市标', '单', 5000, 30000, '中级荣耀，按英雄和战区调整'],
-      ['标类', '金标 / 省标', '单', 10000, 60000, '高级荣耀，按英雄和战区调整'],
-      ['标类', '国标', '单', 30000, 200000, '国服最强，价格波动较大']
+      ['标类', '银标 / 市标', '单', 5000, 20000, '中级荣耀，按英雄和战区调整'],
+      ['标类', '金标 / 省标', '单', 18800, 38800, '高级荣耀，按英雄和战区调整'],
+      ['标类', '国标', '单', 100000, 500000, '顶级荣耀，按英雄和战区调整']
     ];
     return rows.map(function (r, i) {
       return {
-        id: 'p_default_' + (i + 1),
+        id: 'p_std2_' + (i + 1),
         service: r[0],
         rank: r[1],
         unit: r[2],
@@ -375,21 +374,15 @@
     return users.length ? users : makeDefaultUsers();
   }
 
-  function hasLegacyDefaultPrice(prices) {
-    for (var i = 0; i < prices.length; i++) {
-      if (/^p_default_(?:[1-9]|1[0-2])$/.test(prices[i].id)) return true;
-    }
-    return false;
+  function isStandardPriceId(id) {
+    return /^(?:p_default_\d+|p_std2_\d+)$/.test(String(id || ''));
   }
 
-  function appendNewPresetGroups(prices) {
-    var existingServices = {};
-    prices.forEach(function (price) { existingServices[price.service] = true; });
-    makeDefaultPrices().forEach(function (price) {
-      var index = Number(String(price.id).replace('p_default_', ''));
-      if (!(index > 12) || existingServices[price.service]) return;
-      prices.push(price);
+  function withStandardPrices(prices) {
+    var custom = prices.filter(function (price) {
+      return !isStandardPriceId(price.id);
     });
+    return makeDefaultPrices().concat(custom);
   }
 
   function makeSystemCoupons() {
@@ -406,6 +399,7 @@
   function createDefaultState() {
     return {
       version: APP_VERSION,
+      priceStandard: MARKET_STANDARD_VERSION,
       users: makeDefaultUsers(),
       coupons: makeSystemCoupons(),
       prices: makeDefaultPrices(),
@@ -620,8 +614,8 @@
       });
     }
     if (!prices.length) prices = makeDefaultPrices();
-    else if (Number(state.version) === 1 && hasLegacyDefaultPrice(prices)) {
-      appendNewPresetGroups(prices);
+    else if (Number(state.priceStandard) !== MARKET_STANDARD_VERSION) {
+      prices = withStandardPrices(prices);
     }
 
     var records = [];
@@ -634,6 +628,7 @@
 
     return {
       version: APP_VERSION,
+      priceStandard: MARKET_STANDARD_VERSION,
       users: users,
       coupons: coupons,
       prices: prices,

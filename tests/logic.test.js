@@ -126,7 +126,7 @@ test('默认市场价合法且覆盖多个区间', () => {
 
 test('默认市场价包含万战与标类预设', () => {
   const prices = L.makeDefaultPrices();
-  assert.equal(prices.length, 17);
+  assert.equal(prices.length, 14);
   assert.ok(prices.some((p) => p.service === '万战' && p.rank === '单英雄'));
   const biao = prices.filter((p) => p.service === '标类').map((p) => p.rank);
   assert.deepEqual(biao, ['铜标 / 区标', '银标 / 市标', '金标 / 省标', '国标']);
@@ -193,7 +193,7 @@ test('旧版数据升级会补上万战与标类预设', () => {
   old.prices = old.prices.filter((p) => /^p_default_(?:[1-9]|1[0-2])$/.test(p.id));
   const migrated = L.normalizeState(old);
   assert.equal(migrated.version, 3);
-  assert.equal(migrated.prices.length, 17);
+  assert.equal(migrated.prices.length, 14);
   assert.ok(migrated.prices.some((p) => p.service === '万战'));
   assert.ok(migrated.prices.some((p) => p.service === '标类'));
 });
@@ -247,7 +247,7 @@ test('导入数据会归一化并保护历史优惠券抵扣', () => {
   assert.ok(L.isValidYmd(state.records[0].date));
   assert.equal(state.records[0].couponDeductionCents, 500);
   assert.equal(state.records[0].qty, 3);
-  assert.equal(state.prices.length, 1);
+  assert.ok(state.prices.some((p) => p.service === '排位上星' && p.rank === '星耀' && p.minCents === 1000));
   assert.equal(L.recordNetCents(state.records[0]), 6000);
 });
 

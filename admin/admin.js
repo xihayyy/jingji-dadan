@@ -1,4 +1,4 @@
-/* 鲸记·打单 管理端 v1.02 */
+/* 鲸记·打单 管理端 v1.03 */
 (function () {
   'use strict';
 
@@ -15,6 +15,17 @@
   var welfareState = { selected: null, results: [], items: [], mailConfigured: false, seq: 0 };
   var announcementState = { items: [], seq: 0 };
   var mallState = { tab: 'applications', apps: [], orders: [], counts: {}, seq: 0 };
+  var productState = {
+    items: [], accounts: [], totals: {}, tab: 'products',
+    service: { status: 'open', label: '正常营业', note: '', acceptOrders: true }, seq: 0
+  };
+  var productEditor = { id: null, imageData: '', qrData: '', removeImage: false, removeQr: false, busy: false };
+  var banState = { status: 'active', items: [], counts: {}, seq: 0 };
+  var supportAdminState = {
+    tab: 'threads', status: 'active', items: [], counts: {}, currentId: null,
+    current: null, settings: {}, keywords: [], keywordEditingId: null,
+    keywordDraft: null, replyDraft: '', replyBusy: false, threadSeq: 0
+  };
   var view = 'dashboard';
   var currentUserId = null;
   var currentUser = null;
@@ -23,6 +34,7 @@
   var listSeq = 0;
   var detailSeq = 0;
   var searchTimer = null;
+  var proofObjectUrl = '';
   var pollTimer = null;
   var toastTimer = null;
   var loginBusy = false;
@@ -155,6 +167,9 @@
     if (next === 'welfare') { showWelfare(); return; }
     if (next === 'announcements') { showAnnouncements(); return; }
     if (next === 'mall') { showMall(); return; }
+    if (next === 'products') { showProducts(); return; }
+    if (next === 'bans') { showBans(); return; }
+    if (next === 'support') { showSupport(); return; }
     showDashboard();
   }
 
@@ -224,6 +239,28 @@
     });
   }
 
+  function apiBlob(path) {
+    var headers = { 'Accept': 'image/*' };
+    if (auth.token) headers['Authorization'] = 'Bearer ' + auth.token;
+    return fetch(path, { headers: headers, cache: 'no-store' }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (text) {
+          var data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (err) { data = null; }
+          var error = new Error((data && data.error) || ('图片加载失败（' + res.status + '）'));
+          error.status = res.status;
+          if (res.status === 401 && auth.token) expireSession();
+          throw error;
+        });
+      }
+      return res.blob();
+    }, function () {
+      var offline = new Error('无法连接服务器，请检查网络');
+      offline.offline = true;
+      throw offline;
+    });
+  }
+
   function errorText(err) {
     if (err && err.offline) return '无法连接服务器，请检查网络';
     if (err && err.message) return err.message;
@@ -278,6 +315,17 @@
     welfareState = { selected: null, results: [], items: [], mailConfigured: false, seq: 0 };
     announcementState = { items: [], seq: 0 };
     mallState = { tab: 'applications', apps: [], orders: [], counts: {}, seq: 0 };
+    productState = {
+      items: [], accounts: [], totals: {}, tab: 'products',
+      service: { status: 'open', label: '正常营业', note: '', acceptOrders: true }, seq: 0
+    };
+    productEditor = { id: null, imageData: '', qrData: '', removeImage: false, removeQr: false, busy: false };
+    banState = { status: 'active', items: [], counts: {}, seq: 0 };
+    supportAdminState = {
+      tab: 'threads', status: 'active', items: [], counts: {}, currentId: null,
+      current: null, settings: {}, keywords: [], keywordEditingId: null,
+      keywordDraft: null, replyDraft: '', replyBusy: false, threadSeq: 0
+    };
     view = 'dashboard';
     currentUserId = null;
     currentUser = null;
@@ -308,10 +356,24 @@
     if (loginBusy) return;
     var username = String(($('#loginUser') || {}).value || '').trim();
     var password = String(($('#loginPass') || {}).value || '');
+    var wechat = String(($('#loginWechat') || {}).value || '').trim();
+    var qqEmail = String(($('#loginEmail') || {}).value || '').trim();
+    var phoneLast4 = String(($('#loginPhone4') || {}).value || '').trim();
+    var device = window.__adminDevice && typeof window.__adminDevice === 'object'
+      ? { imei1: String(window.__adminDevice.imei1 || ''), imei2: String(window.__adminDevice.imei2 || ''), model: String(window.__adminDevice.model || '') }
+      : null;
     var errorEl = $('#loginError');
     setError(errorEl, '');
     if (!username || !password) {
       setError(errorEl, '请输入管理员账号和密码');
+      return;
+    }
+    if (qqEmail && qqEmail.indexOf('@') < 0) {
+      setError(errorEl, 'QQ 邮箱需要包含 @');
+      return;
+    }
+    if (phoneLast4 && !/^\d{4}$/.test(phoneLast4)) {
+      setError(errorEl, '手机号后四位需要是 4 位数字');
       return;
     }
     loginBusy = true;
@@ -320,7 +382,12 @@
       button.disabled = true;
       button.textContent = '正在登录…';
     }
-    api('POST', '/api/login', { username: username, password: password }).then(function (res) {
+    var payload = { username: username, password: password };
+    if (wechat) payload.wechat = wechat;
+    if (qqEmail) payload.qqEmail = qqEmail;
+    if (phoneLast4) payload.phoneLast4 = phoneLast4;
+    if (device) payload.device = device;
+    api('POST', '/api/login', payload).then(function (res) {
       if (!res || !res.token) throw new Error('服务器返回异常');
       if (res.role !== 'admin') {
         throw new Error('这个账号不是管理员，不能登录管理端');
@@ -329,12 +396,22 @@
       writeAuth();
       var pass = $('#loginPass');
       if (pass) pass.value = '';
+      var guardFields = ['#loginWechat', '#loginEmail', '#loginPhone4'];
+      guardFields.forEach(function (selector) {
+        var field = $(selector);
+        if (field) field.value = '';
+      });
       resetState();
       showApp();
       showDashboard();
     }).catch(function (err) {
       setError(errorEl, errorText(err));
     }).then(function () {
+      var guardFields = ['#loginWechat', '#loginEmail', '#loginPhone4'];
+      guardFields.forEach(function (selector) {
+        var field = $(selector);
+        if (field) field.value = '';
+      });
       loginBusy = false;
       if (button) {
         button.disabled = false;
@@ -371,6 +448,10 @@
     modalState = null;
     var root = $('#modalRoot');
     if (root) root.hidden = true;
+    if (proofObjectUrl) {
+      try { URL.revokeObjectURL(proofObjectUrl); } catch (err) { /* ignore */ }
+      proofObjectUrl = '';
+    }
     var body = $('#modalBody');
     if (body) body.innerHTML = '';
     setError($('#modalError'), '');
@@ -679,6 +760,26 @@
     });
   }
 
+  function openVerificationProof(item) {
+    if (!item) return;
+    var user = item.user || {};
+    apiBlob('/api/admin/verifications/' + encodeURIComponent(String(item.id)) + '/proof').then(function (blob) {
+      if (proofObjectUrl) URL.revokeObjectURL(proofObjectUrl);
+      proofObjectUrl = URL.createObjectURL(blob);
+      openModal({
+        title: '认证证明图片 · ' + (user.nickname || user.username || '用户'),
+        bodyHtml: '<p class="panel-sub">申请等级：' + esc(item.badgeLabel || item.badge) +
+          ' · 巅峰赛 ' + esc(item.peakScore) + ' 分 · 联系方式：' + esc(item.contact || '未填写') + '</p>' +
+          '<div class="proof-view"><img src="' + esc(proofObjectUrl) + '" alt="认证证明图片"></div>',
+        confirmLabel: '关闭',
+        onConfirm: function () { closeModal(true); }
+      });
+    }).catch(function (err) {
+      if (!auth.token) return;
+      toast(errorText(err));
+    });
+  }
+
   function openAnnouncementDeleteModal(item) {
     if (!item) return;
     openModal({
@@ -854,7 +955,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.02</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.03</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、正式用户与游客账号、反馈、认证、福利和公告。页面每 20 秒自动刷新预警和概览；账号列表和详情请点「刷新」获取最新数据。</p>' +
       '</section>' +
@@ -1058,7 +1159,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.02</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.03</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1177,7 +1278,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.02</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.03</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1208,6 +1309,10 @@
           '<button class="ghost-btn sm" type="button" data-action="review-verification" data-id="' + esc(item.id) + '" data-approve="0">拒绝</button>' +
         '</div>';
       }
+      var proofAction = item.proofAvailable
+        ? '<div class="feedback-actions"><button class="ghost-btn sm" type="button" data-action="view-verification-proof" data-id="' +
+          esc(item.id) + '">查看证明图片</button></div>'
+        : '';
       html += '<article class="feedback-card">' +
         '<div class="feedback-head"><div class="feedback-who">' +
           '<strong>' + esc(user.nickname || user.username || '未知用户') + '</strong> ' + badgeHtml(user) +
@@ -1220,7 +1325,9 @@
           (user.isBanned ? '<span class="chip danger-chip">账号封禁中</span>' : '') +
         '</div>' +
         (item.note ? '<p class="feedback-content">' + esc(item.note) + '</p>' : '') +
+        (item.contact ? '<p class="panel-sub">联系方式：' + esc(item.contact) + '</p>' : '') +
         (item.adminNote ? '<p class="panel-sub">管理员备注：' + esc(item.adminNote) + '</p>' : '') +
+        proofAction +
         actions +
       '</article>';
     });
@@ -1367,7 +1474,7 @@
     var selected = welfareState.selected;
     var mailChecked = overview && overview.mailConfigured === true ? ' checked' : '';
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.02</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.03</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利会进入用户的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -1454,7 +1561,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.02</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.03</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告发布后会在用户端顶部横幅和消息中心显示；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -1538,9 +1645,11 @@
   function mallTabsHtml() {
     var counts = mallState.counts || {};
     var appCount = Number(counts.pending) || 0;
-    var orderCount = (mallState.orders || []).filter(function (o) { return o.status !== 'handled'; }).length;
+    var orderCount = (mallState.orders || []).filter(function (o) {
+      return o.status !== 'handled' && o.status !== 'completed' && o.status !== 'canceled';
+    }).length;
     return '<button type="button" class="view-tab' + (mallState.tab === 'applications' ? ' active' : '') + '" data-action="mall-tab" data-tab="applications">合作入驻申请 <span>' + appCount + '</span></button>' +
-      '<button type="button" class="view-tab' + (mallState.tab === 'orders' ? ' active' : '') + '" data-action="mall-tab" data-tab="orders">商城预约订单 <span>' + (mallState.orders || []).length + (orderCount ? ' · 待处理 ' + orderCount : '') + '</span></button>' +
+      '<button type="button" class="view-tab' + (mallState.tab === 'orders' ? ' active' : '') + '" data-action="mall-tab" data-tab="orders">商城订单 <span>' + (mallState.orders || []).length + (orderCount ? ' · 进行中 ' + orderCount : '') + '</span></button>' +
     '';
   }
 
@@ -1566,20 +1675,27 @@
 
   function mallOrdersHtml() {
     var items = mallState.orders || [];
-    if (!items.length) return '<div class="empty-card">还没有商城预约订单。商城下单必须注册账号，订单不会写入代练账本。</div>';
+    if (!items.length) return '<div class="empty-card">还没有商城订单。商城下单必须注册账号，订单不会写入代练账本。</div>';
+    var statuses = [['pending', '待处理'], ['paid', '已付款'], ['processing', '处理中'], ['completed', '已完成'], ['canceled', '已取消']];
     return '<div class="feedback-list">' + items.map(function (item) {
-      var user = item.user ? ('@' + esc(item.user.username) + ' ' + badgeHtml(item.user)) : ('用户 #' + esc(item.userId));
+      var user = item.user ? ('@' + esc(item.user.username)) : ('用户 #' + esc(item.userId));
+      var options = statuses.map(function (pair) {
+        return '<option value="' + pair[0] + '"' + (item.status === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
+      }).join('');
       return '<article class="feedback-card">' +
-        '<div class="feedback-head"><div class="feedback-who"><strong>' + esc(item.product || '商城预约') + '</strong> ' +
+        '<div class="feedback-head"><div class="feedback-who"><strong>' + esc(item.product || '商城商品') + '</strong> ' +
+          (item.orderNo ? '<span class="chip gold">' + esc(item.orderNo) + '</span>' : '') +
           '<span class="chip">数量 ' + esc(item.quantity || 0) + '</span> ' +
-          (item.status === 'handled' ? '<span class="chip brand">已处理</span>' : '<span class="chip danger-chip">待处理</span>') +
+          '<span class="chip brand">' + esc(item.statusLabel || item.status) + '</span>' +
         '</div><div class="feedback-actions">' +
-          '<button class="' + (item.status === 'handled' ? 'ghost-btn sm' : 'primary-btn sm') + '" type="button" data-action="mall-order-handle" data-id="' + esc(item.id) + '" data-status="' + (item.status === 'handled' ? 'pending' : 'handled') + '">' +
-          (item.status === 'handled' ? '恢复待处理' : '标记已处理') + '</button></div></div>' +
-        '<p class="feedback-content"><b>下单账号：</b>' + user + ' · <b>联系方式：</b>' + esc(item.contact || '未填写') + '</p>' +
+          '<select class="field-input order-status-select" data-order-status="' + esc(item.id) + '" aria-label="订单状态">' + options + '</select>' +
+        '</div></div>' +
+        '<p class="feedback-content"><b>金额：</b>' + esc(money(item.totalCents || 0)) + ' · <b>下单账号：</b>' + user +
+          ' · <b>联系方式：</b>' + esc(item.contact || '未填写') + '</p>' +
         (item.note ? '<p class="feedback-content"><b>备注：</b>' + esc(item.note) + '</p>' : '') +
-        '<p class="panel-sub">提交时间：' + esc(fmtTime(item.createdAt)) +
-          (item.handledAt ? ' · 处理时间：' + esc(fmtTime(item.handledAt)) : '') + '</p>' +
+        (item.adminNote ? '<p class="feedback-content"><b>管理员备注：</b>' + esc(item.adminNote) + '</p>' : '') +
+        '<p class="panel-sub">订单号：' + esc(item.orderNo || '—') + ' · 下单时间：' + esc(fmtTime(item.createdAt)) +
+          (item.handledAt ? ' · 完成时间：' + esc(fmtTime(item.handledAt)) : '') + '</p>' +
       '</article>';
     }).join('') + '</div>';
   }
@@ -1631,6 +1747,1337 @@
       toast(status === 'handled' ? '已标记为已处理' : '已恢复为待处理');
       loadMall();
     }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  /* ---------- 商品与商城服务状态 ---------- */
+  function serviceLabel(status) {
+    return ({ open: '正常营业', busy: '订单较多', paused: '暂停接单' })[status] || '正常营业';
+  }
+
+  function productImageHtml(item) {
+    if (item && item.imagePath) {
+      return '<img class="product-thumb" src="' + esc(item.imagePath) + '" alt="' + esc(item.name || '商品图片') + '" loading="lazy">';
+    }
+    return '<span class="product-thumb product-thumb-empty">无图</span>';
+  }
+
+  function stockBadgeHtml(item) {
+    if (!item || !item.trackStock) return '<span class="chip muted">不限库存</span>';
+    if (Number(item.stock) <= 0) return '<span class="chip danger-chip">已售罄</span>';
+    return '<span class="chip brand">库存 ' + esc(item.stock) + '</span>';
+  }
+
+  function categoryOf(item) {
+    return String(item && item.category || '').trim() || '未分类';
+  }
+
+  function productTabsHtml() {
+    var items = productState.items || [];
+    var accounts = productState.accounts || [];
+    var tabs = [
+      ['products', '商品', items.length],
+      ['inventory', '库存总览', items.filter(function (item) { return item.trackStock; }).length],
+      ['sales', '销售', ''],
+      ['accounts', '库存账号', accounts.length]
+    ];
+    return tabs.map(function (tab) {
+      return '<button type="button" class="view-tab' + (productState.tab === tab[0] ? ' active' : '') +
+        '" data-action="product-tab" data-tab="' + tab[0] + '">' + esc(tab[1]) +
+        (tab[2] !== '' ? ' <span>' + esc(tab[2]) + '</span>' : '') + '</button>';
+    }).join('');
+  }
+
+  function stockStatCard(label, value, caption, tone) {
+    return '<div class="stat-card' + (tone ? ' ' + tone : '') + '">' +
+      '<span class="stat-label">' + esc(label) + '</span>' +
+      '<span class="stat-value">' + esc(value) + '</span>' +
+      '<span class="stat-caption">' + esc(caption) + '</span></div>';
+  }
+
+  function servicePanelHtml() {
+    var service = productState.service || {};
+    var statusOptions = ['open', 'busy', 'paused'].map(function (key) {
+      return '<option value="' + key + '"' + (service.status === key ? ' selected' : '') + '>' + serviceLabel(key) + '</option>';
+    }).join('');
+    return '<section class="panel service-panel"><div class="panel-head"><h2>商城服务状态</h2>' +
+      '<span class="live-dot' + (service.status === 'paused' ? ' paused' : '') + '">' + esc(service.label || serviceLabel(service.status)) + '</span></div>' +
+      '<div class="service-form"><label class="field-block compact"><span class="field-label">当前状态</span>' +
+      '<select class="field-input" id="mallServiceStatus">' + statusOptions + '</select></label>' +
+      '<label class="field-block compact grow"><span class="field-label">状态说明（显示在用户端商城顶部）</span>' +
+      '<input class="field-input" id="mallServiceNote" type="text" maxlength="200" value="' + esc(service.note || '') + '" placeholder="例如：晚上 10 点后暂停接单"></label>' +
+      '<button class="primary-btn sm-btn" type="button" data-action="save-mall-service">保存状态</button></div>' +
+      '<p class="panel-sub">暂停接单后用户仍可浏览商品，但下单按钮会提示暂停。状态说明最长 200 字。</p></section>';
+  }
+
+  function productsListHtml() {
+    var items = productState.items || [];
+    var html = servicePanelHtml();
+    html += '<section class="panel"><div class="panel-head"><h2>全部商品（' + items.length + '）</h2>' +
+      '<button class="primary-btn sm-btn" type="button" data-action="add-product">＋ 添加商品</button></div>';
+    if (!items.length) {
+      html += '<div class="empty-card">还没有商品。添加商品、设置分类并录入各库存账号后即可在用户端商城展示。</div>';
+    } else {
+      html += '<div class="product-list">' + items.map(function (item) {
+        return '<article class="product-row">' +
+          productImageHtml(item) +
+          '<div class="product-info"><div class="product-title"><strong>' + esc(item.name) + '</strong>' +
+            (item.active ? '<span class="chip brand">上架中</span>' : '<span class="chip muted">已下架</span>') +
+            '<span class="chip muted">' + esc(categoryOf(item)) + '</span>' +
+            stockBadgeHtml(item) +
+            (item.qrAvailable ? '<span class="chip gold">有收款码</span>' : '') +
+          '</div>' +
+          '<div class="product-meta"><span class="product-price">' + esc(money(item.priceCents)) + ' / ' + esc(item.unit || '件') + '</span>' +
+            '<span>已售 ' + esc(Number(item.soldUnits) || 0) + ' ' + esc(item.unit || '件') + '</span>' +
+            '<span>待处理订单 ' + esc(Number(item.totalOrders || 0) - Number(item.salesOrders || 0)) + '</span>' +
+            '<span>排序 ' + esc(item.sortOrder) + '</span></div>' +
+          (item.description ? '<p class="product-desc">' + esc(item.description) + '</p>' : '') + '</div>' +
+          '<div class="product-actions">' +
+            '<button class="ghost-btn sm" type="button" data-action="inventory-detail" data-id="' + esc(item.id) + '">各号库存</button>' +
+            '<button class="ghost-btn sm" type="button" data-action="edit-product" data-id="' + esc(item.id) + '">编辑</button>' +
+            (item.qrAvailable ? '<button class="ghost-btn sm" type="button" data-action="view-product-qr" data-id="' + esc(item.id) + '">收款码</button>' : '') +
+            '<button class="ghost-btn sm danger-text" type="button" data-action="delete-product" data-id="' + esc(item.id) + '">删除</button>' +
+          '</div></article>';
+      }).join('') + '</div>';
+    }
+    html += '</section>';
+    return html;
+  }
+
+  function inventoryAreaHtml() {
+    var items = productState.items || [];
+    var totals = productState.totals || {};
+    var tracked = items.filter(function (item) { return item.trackStock; });
+    var soldOut = tracked.filter(function (item) { return Number(item.stock) <= 0; });
+    var groups = {};
+    items.forEach(function (item) {
+      var category = categoryOf(item);
+      if (!groups[category]) groups[category] = { items: [], stock: 0 };
+      groups[category].items.push(item);
+      groups[category].stock += Number(item.stock) || 0;
+    });
+    var names = Object.keys(groups).sort(function (a, b) {
+      if (a === '未分类' && b !== '未分类') return 1;
+      if (b === '未分类' && a !== '未分类') return -1;
+      return a.localeCompare(b, 'zh-Hans-CN');
+    });
+    var html = '<section class="stats-grid">' +
+      stockStatCard('库存总量', String(Number(totals.stockUnits) || 0), '全部商品的所有账号库存', 'good') +
+      stockStatCard('启用库存', String(tracked.length), '按库存限制下单的商品', '') +
+      stockStatCard('售罄商品', String(soldOut.length), '库存为 0 且启用库存', soldOut.length ? 'bad' : '') +
+      stockStatCard('库存账号', String(Number(totals.accounts) || 0), '存放库存的账号数量', '') +
+      '</section>' +
+      '<section class="panel"><div class="panel-head"><h2>不同分类库存</h2>' +
+      '<button class="primary-btn sm-btn" type="button" data-action="open-stock-import">批量入库</button></div>' +
+      '<p class="panel-sub">下单会按库存账号顺序自动扣减；取消订单自动回补。点击商品可查看每个库存账号的数量。</p>';
+    if (!items.length) {
+      html += '<div class="empty-card">还没有商品或库存。添加商品时可以同时选择库存账号并填写初始库存。</div>';
+    } else {
+      html += names.map(function (name) {
+        var group = groups[name];
+        return '<div class="inv-group"><div class="inv-group-head"><h3>' + esc(name) + '</h3>' +
+          '<span>' + group.items.length + ' 个商品 · 库存 ' + group.stock + '</span></div>' +
+          '<div class="inv-list">' + group.items.map(function (item) {
+            return '<article class="inv-row"><div class="inv-main">' +
+              '<div class="product-title"><strong>' + esc(item.name) + '</strong>' + stockBadgeHtml(item) +
+              (item.active ? '' : '<span class="chip muted">已下架</span>') + '</div>' +
+              '<div class="product-meta"><span>' + esc(money(item.priceCents)) + ' / ' + esc(item.unit || '件') + '</span>' +
+              '<span>库存 ' + esc(Number(item.stock) || 0) + '</span>' +
+              '<span>已售 ' + esc(Number(item.soldUnits) || 0) + '</span>' +
+              '<span>' + (item.trackStock ? '启用库存' : '不限库存') + '</span></div>' +
+              '</div><button class="ghost-btn sm" type="button" data-action="inventory-detail" data-id="' + esc(item.id) + '">查看各号库存</button></article>';
+          }).join('') + '</div></div>';
+      }).join('');
+    }
+    html += '</section>';
+    return html;
+  }
+
+  function salesAreaHtml() {
+    var items = (productState.items || []).slice();
+    var totals = productState.totals || {};
+    items.sort(function (a, b) {
+      return (Number(b.salesCents) || 0) - (Number(a.salesCents) || 0) ||
+        (Number(b.soldUnits) || 0) - (Number(a.soldUnits) || 0);
+    });
+    var pending = 0;
+    items.forEach(function (item) {
+      pending += Math.max(0, Number(item.totalOrders || 0) - Number(item.salesOrders || 0));
+    });
+    var html = '<section class="stats-grid">' +
+      stockStatCard('销售订单', String(Number(totals.salesOrders) || 0), '已付款、处理中、已完成', '') +
+      stockStatCard('售出数量', String(Number(totals.soldUnits) || 0), '已付款及之后的订单件数', 'good') +
+      stockStatCard('销售额', money(totals.salesCents || 0), '已付款及之后的订单金额', '') +
+      stockStatCard('待处理订单', String(pending), '待处理、占用了库存', pending ? 'warn' : '') +
+      '</section>' +
+      '<section class="panel"><div class="panel-head"><h2>商品销售排行</h2>' +
+      '<button class="ghost-btn sm" type="button" data-action="refresh-products">刷新</button></div>' +
+      '<p class="panel-sub">销售统计包含已付款、处理中、已完成；待处理订单已占用库存但不计入销售额，已取消订单不计入。</p>';
+    if (!items.length) {
+      html += '<div class="empty-card">还没有商品。添加商品并产生订单后，这里会显示销售统计。</div>';
+    } else {
+      html += '<div class="sales-list">' + items.map(function (item) {
+        var pendingCount = Math.max(0, Number(item.totalOrders || 0) - Number(item.salesOrders || 0));
+        return '<article class="sales-row"><div class="sales-main"><strong>' + esc(item.name) + '</strong>' +
+          '<span class="field-hint">' + esc(categoryOf(item)) + ' · ' + stockBadgeHtml(item) + '</span></div>' +
+          '<div class="sales-metrics"><span>销售订单 <b>' + esc(Number(item.salesOrders) || 0) + '</b></span>' +
+          '<span>售出 <b>' + esc(Number(item.soldUnits) || 0) + '</b> ' + esc(item.unit || '件') + '</span>' +
+          '<span>销售额 <b>' + esc(money(item.salesCents || 0)) + '</b></span>' +
+          '<span>待处理 <b>' + esc(pendingCount) + '</b></span></div></article>';
+      }).join('') + '</div>';
+    }
+    html += '</section>';
+    return html;
+  }
+
+  function accountsAreaHtml() {
+    var accounts = productState.accounts || [];
+    var totals = productState.totals || {};
+    var activeCount = accounts.filter(function (account) { return account.active; }).length;
+    var html = '<section class="stats-grid">' +
+      stockStatCard('库存账号', String(accounts.length), '存放库存的账号', '') +
+      stockStatCard('启用账号', String(activeCount), '可用于库存管理', 'good') +
+      stockStatCard('账号库存总量', String(Number(totals.stockUnits) || 0), '全部商品合计', '') +
+      stockStatCard('库存商品', String(Number(totals.trackedProducts) || 0), '启用库存管理的商品', '') +
+      '</section>' +
+      '<section class="panel"><div class="panel-head"><h2>添加库存账号</h2></div>' +
+      '<div class="field-row"><label class="field-block compact"><span class="field-label">账号名称（1–30 字）</span>' +
+      '<input class="field-input" id="stockAccountNameInput" type="text" maxlength="30" placeholder="例如：号 A / 工作室 1 号"></label>' +
+      '<label class="field-block compact grow"><span class="field-label">备注（选填）</span>' +
+      '<input class="field-input" id="stockAccountNoteInput" type="text" maxlength="200" placeholder="例如：主号，仅库存排位单"></label>' +
+      '<button class="primary-btn sm-btn" type="button" data-action="add-stock-account">添加账号</button></div>' +
+      '<p class="panel-sub">库存账号只在管理端显示。添加商品或批量入库时也可以直接使用新账号名称，系统会自动创建。</p></section>' +
+      '<section class="panel"><div class="panel-head"><h2>全部库存账号（' + accounts.length + '）</h2></div>';
+    if (!accounts.length) {
+      html += '<div class="empty-card">还没有库存账号。先添加一个账号，再在商品中添加初始库存或在库存总览中入库。</div>';
+    } else {
+      html += '<div class="account-list">' + accounts.map(function (account) {
+        return '<article class="account-row"><div class="account-main"><div class="product-title"><strong>' + esc(account.name) + '</strong>' +
+          (account.active ? '<span class="chip brand">启用</span>' : '<span class="chip muted">停用</span>') + '</div>' +
+          (account.note ? '<p class="product-desc">' + esc(account.note) + '</p>' : '') +
+          '<div class="product-meta"><span>库存 ' + esc(Number(account.stock) || 0) + '</span>' +
+          '<span>有库存商品 ' + esc(Number(account.productCount) || 0) + '</span></div></div>' +
+          '<div class="product-actions"><button class="ghost-btn sm" type="button" data-action="edit-stock-account" data-id="' + esc(account.id) + '">编辑</button>' +
+          '<button class="ghost-btn sm danger-text" type="button" data-action="delete-stock-account" data-id="' + esc(account.id) + '">删除</button></div></article>';
+      }).join('') + '</div>';
+    }
+    html += '</section>';
+    return html;
+  }
+
+  function productsAreaHtml() {
+    if (productState.tab === 'inventory') return inventoryAreaHtml();
+    if (productState.tab === 'sales') return salesAreaHtml();
+    if (productState.tab === 'accounts') return accountsAreaHtml();
+    return productsListHtml();
+  }
+
+  function showProducts() {
+    view = 'products';
+    setNavActive();
+    currentUserId = null;
+    currentUser = null;
+    currentData = null;
+    $('#main').innerHTML = '<section class="page-head"><div><h1>商品管理器</h1>' +
+      '<p>管理商品、不同分类的库存、每个库存账号的数量和销售统计；图片会自动压缩后上传。</p></div>' +
+      '<button class="ghost-btn sm" type="button" data-action="refresh-products">刷新</button></section>' +
+      '<div class="role-tabs product-manager-tabs" id="productTabs">' + productTabsHtml() + '</div>' +
+      '<div id="productsArea"><div class="loading-card">正在加载商品管理器…</div></div>';
+    try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+    loadProducts();
+  }
+
+  function loadProducts() {
+    var seq = ++productState.seq;
+    return api('GET', '/api/admin/mall-products').then(function (res) {
+      if (seq !== productState.seq || view !== 'products') return;
+      productState.items = Array.isArray(res.items) ? res.items : [];
+      productState.accounts = Array.isArray(res.accounts) ? res.accounts : [];
+      productState.totals = res.totals || {};
+      productState.service = res.service || productState.service;
+      var tabs = $('#productTabs');
+      if (tabs) tabs.innerHTML = productTabsHtml();
+      var area = $('#productsArea');
+      if (area) area.innerHTML = productsAreaHtml();
+    }).catch(function (err) {
+      if (!auth.token || seq !== productState.seq || view !== 'products') return;
+      var area = $('#productsArea');
+      if (area) area.innerHTML = '<div class="error-card">' + esc(errorText(err)) + '</div>';
+    });
+  }
+
+  function saveMallService() {
+    var statusEl = $('#mallServiceStatus');
+    var noteEl = $('#mallServiceNote');
+    var status = String(statusEl && statusEl.value || 'open');
+    var note = String(noteEl && noteEl.value || '').trim();
+    api('POST', '/api/admin/mall-service', { status: status, note: note }).then(function (res) {
+      productState.service = res.service || productState.service;
+      var area = $('#productsArea');
+      if (area) area.innerHTML = productsAreaHtml();
+      toast('商城服务状态已保存');
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  function productById(id) {
+    var text = String(id || '');
+    for (var i = 0; i < productState.items.length; i += 1) {
+      if (String(productState.items[i].id) === text) return productState.items[i];
+    }
+    return null;
+  }
+
+  function productFileStatus(kind, text) {
+    var target = kind === 'image' ? $('#productImageNotice') : $('#productQrNotice');
+    if (target) target.textContent = text || '';
+  }
+
+  function setProductImagePreview(previewHtml) {
+    var el = $('#productImagePreview');
+    if (el) el.innerHTML = previewHtml;
+  }
+
+  function setProductQrPreview(previewHtml) {
+    var el = $('#productQrPreview');
+    if (el) el.innerHTML = previewHtml;
+  }
+
+  function compressImageFile(file, maxSide, maxBytes) {
+    return new Promise(function (resolve, reject) {
+      if (!file || !/^image\//.test(file.type || '')) {
+        reject(new Error('请选择 JPG、PNG 或 WebP 图片'));
+        return;
+      }
+      if (file.size > 12 * 1024 * 1024) {
+        reject(new Error('图片超过 12MB，请先压缩'));
+        return;
+      }
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('图片读取失败')); };
+      reader.onload = function () {
+        var image = new Image();
+        image.onerror = function () { reject(new Error('图片格式无法识别')); };
+        image.onload = function () {
+          var scale = Math.min(1, maxSide / Math.max(image.width || 1, image.height || 1));
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round((image.width || 1) * scale));
+          canvas.height = Math.max(1, Math.round((image.height || 1) * scale));
+          var context = canvas.getContext('2d');
+          context.fillStyle = '#ffffff';
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          var quality = 0.84;
+          var data = canvas.toDataURL('image/jpeg', quality);
+          while (data.length * 0.75 > maxBytes && quality > 0.46) {
+            quality -= 0.08;
+            data = canvas.toDataURL('image/jpeg', quality);
+          }
+          while (data.length * 0.75 > maxBytes && Math.max(canvas.width, canvas.height) > 420) {
+            canvas.width = Math.max(1, Math.round(canvas.width * 0.8));
+            canvas.height = Math.max(1, Math.round(canvas.height * 0.8));
+            context = canvas.getContext('2d');
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            data = canvas.toDataURL('image/jpeg', 0.72);
+          }
+          if (data.length * 0.75 > maxBytes) {
+            reject(new Error('压缩后仍超过 1MB，请换一张更小的图片'));
+            return;
+          }
+          resolve(data);
+        };
+        image.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function productFileChosen(kind, file) {
+    if (!file || productEditor.busy) return;
+    var editor = productEditor;
+    editor.busy = true;
+    setModalBusy(true);
+    productFileStatus(kind, '正在压缩…');
+    compressImageFile(file, kind === 'image' ? 1280 : 900, 1024 * 1024).then(function (dataUrl) {
+      if (editor !== productEditor) return;
+      editor.busy = false;
+      setModalBusy(false);
+      if (kind === 'image') {
+        editor.imageData = dataUrl;
+        editor.removeImage = false;
+        productFileStatus(kind, '已压缩并选择');
+        setProductImagePreview('<img class="modal-image-preview" src="' + esc(dataUrl) + '" alt="商品图片预览">' +
+          '<button class="ghost-btn sm" type="button" data-action="remove-product-image">移除</button>');
+      } else {
+        editor.qrData = dataUrl;
+        editor.removeQr = false;
+        productFileStatus(kind, '已压缩并选择');
+        setProductQrPreview('<img class="modal-image-preview" src="' + esc(dataUrl) + '" alt="收款码预览">' +
+          '<button class="ghost-btn sm" type="button" data-action="remove-product-qr">移除</button>');
+      }
+    }).catch(function (err) {
+      if (editor !== productEditor) return;
+      editor.busy = false;
+      setModalBusy(false);
+      productFileStatus(kind, '');
+      setError($('#modalError'), errorText(err));
+    });
+  }
+
+  function openProductModal(item) {
+    var editing = !!item;
+    productEditor = { id: editing ? item.id : null, imageData: '', qrData: '', removeImage: false, removeQr: false, busy: false };
+    var accounts = (productState.accounts || []).filter(function (account) { return account.active; });
+    var accountSelectHtml = accounts.map(function (account, index) {
+      return '<option value="' + esc(account.id) + '"' + (index === 0 ? ' selected' : '') + '>' +
+        esc(account.name) + (account.active ? '' : '（停用）') + '</option>';
+    }).join('') +
+      '<option value="__new__"' + (accounts.length ? '' : ' selected') + '>＋ 新建库存账号</option>';
+    var currentStock = editing
+      ? '<div class="product-stock-summary">当前库存 <strong>' + esc(Number(item.stock) || 0) + '</strong> · 已售 ' +
+        esc(Number(item.soldUnits) || 0) + ' · 各号明细在“库存总览”中查看。</div>'
+      : '<div class="product-stock-summary">新商品可以直接录入初始库存，也可以稍后在“库存总览”中入库。</div>';
+    var newAccountHidden = accounts.length ? ' hidden' : '';
+    var currentImage = editing && item.imagePath
+      ? '<img class="modal-image-preview" src="' + esc(item.imagePath) + '" alt="当前商品图片">' +
+        '<button class="ghost-btn sm" type="button" data-action="remove-product-image">移除</button>'
+      : '<span class="field-hint">未上传商品图片</span>';
+    var currentQr = editing && item.qrAvailable
+      ? '<span class="field-hint" id="productQrCurrent">正在读取当前收款码…</span>'
+      : '<span class="field-hint" id="productQrCurrent">未上传收款码</span>';
+    openModal({
+      title: editing ? '编辑商品' : '添加商品',
+      bodyHtml:
+        '<p class="modal-lead">商品图片和收款码会在本机压缩到 1MB 内再上传；库存可以选择已有账号或新建账号。</p>' +
+        '<label class="field-block compact"><span class="field-label">商品名称</span>' +
+          '<input class="field-input" id="productName" type="text" maxlength="60" value="' + esc(item ? item.name : '') + '" placeholder="例如：排位上星 1 星"></label>' +
+        '<label class="field-block compact"><span class="field-label">商品分类（选填，用于库存分组）</span>' +
+          '<input class="field-input" id="productCategory" type="text" maxlength="30" value="' + esc(item ? item.category || '' : '') + '" placeholder="例如：排位上星 / 巅峰赛 / 陪练"></label>' +
+        '<label class="field-block compact"><span class="field-label">商品说明（选填）</span>' +
+          '<textarea class="field-textarea compact" id="productDescription" rows="2" maxlength="1000" placeholder="服务内容、时长、注意事项">' + esc(item ? item.description || '' : '') + '</textarea></label>' +
+        '<div class="field-row">' +
+          '<label class="field-block compact"><span class="field-label">价格（元，自由定价）</span>' +
+            '<input class="field-input" id="productPrice" type="text" inputmode="decimal" maxlength="16" value="' + esc(item && item.priceCents ? (Number(item.priceCents) / 100).toFixed(2) : '0') + '" placeholder="0.00"></label>' +
+          '<label class="field-block compact"><span class="field-label">单位</span>' +
+            '<input class="field-input" id="productUnit" type="text" maxlength="8" value="' + esc(item && item.unit ? item.unit : '件') + '"></label>' +
+          '<label class="field-block compact"><span class="field-label">排序（大的在前）</span>' +
+            '<input class="field-input" id="productSort" type="number" min="0" max="9999" step="1" value="' + esc(item ? item.sortOrder : 0) + '"></label>' +
+        '</div>' +
+        '<label class="field-block compact"><span class="field-label">官方下单链接（https，选填）</span>' +
+          '<input class="field-input" id="productOrderUrl" type="url" maxlength="600" value="' + esc(item ? item.orderUrl || '' : '') + '" placeholder="https://..."></label>' +
+        '<label class="field-block compact"><span class="field-label">个人付款链接（https，选填）</span>' +
+          '<input class="field-input" id="productPayUrl" type="url" maxlength="600" value="' + esc(item ? item.payUrl || '' : '') + '" placeholder="https://..."></label>' +
+        '<label class="check-line"><input id="productActive" type="checkbox"' + (!editing || item.active ? ' checked' : '') + '><span>上架展示</span></label>' +
+        '<div class="product-stock-editor"><div class="product-stock-head"><strong>库存与账号</strong>' +
+          '<label class="check-line"><input id="productTrackStock" type="checkbox"' + (editing && item.trackStock ? ' checked' : '') + '><span>启用库存管理（库存为 0 自动售罄；不启用则不限制库存）</span></label></div>' +
+          currentStock +
+          '<div class="field-row"><label class="field-block compact grow"><span class="field-label">库存账号</span>' +
+            '<select class="field-input" id="productStockAccount">' + accountSelectHtml + '</select></label>' +
+            '<label class="field-block compact grow" id="productStockNewAccountWrap"' + newAccountHidden + '><span class="field-label">新库存账号名称</span>' +
+            '<input class="field-input" id="productStockAccountName" type="text" maxlength="30" placeholder="例如：号 A / 工作室 1 号"></label>' +
+            '<label class="field-block compact"><span class="field-label">本次入库数量</span>' +
+            '<input class="field-input" id="productStockQuantity" type="number" min="0" max="999999" step="1" inputmode="numeric" value="0"></label>' +
+          '</div>' +
+          '<p class="panel-sub">填写数量后会入库到所选账号；新账号会自动创建。不填写数量时只保存商品和库存设置。</p></div>' +
+        '<div class="field-grid">' +
+          '<div class="field-block compact"><span class="field-label">商品图片（自动压缩）</span>' +
+            '<input class="file-input" id="productImageFile" type="file" accept="image/jpeg,image/png,image/webp">' +
+            '<span class="field-hint" id="productImageNotice"></span><div id="productImagePreview">' + currentImage + '</div></div>' +
+          '<div class="field-block compact"><span class="field-label">收款码（自动压缩，仅登录用户可见）</span>' +
+            '<input class="file-input" id="productQrFile" type="file" accept="image/jpeg,image/png,image/webp">' +
+            '<span class="field-hint" id="productQrNotice"></span><div id="productQrPreview">' + currentQr + '</div></div>' +
+        '</div>',
+      confirmLabel: editing ? '保存修改' : '添加商品',
+      onConfirm: saveProductFromModal
+    });
+    var imgInput = $('#productImageFile');
+    if (imgInput) imgInput.addEventListener('change', function () { productFileChosen('image', this.files && this.files[0]); });
+    var qrInput = $('#productQrFile');
+    if (qrInput) qrInput.addEventListener('change', function () { productFileChosen('qr', this.files && this.files[0]); });
+    var stockAccount = $('#productStockAccount');
+    if (stockAccount) {
+      stockAccount.addEventListener('change', function () {
+        var wrap = $('#productStockNewAccountWrap');
+        if (wrap) wrap.hidden = stockAccount.value !== '__new__';
+      });
+    }
+    var stockQuantity = $('#productStockQuantity');
+    if (stockQuantity) {
+      stockQuantity.addEventListener('input', function () {
+        var track = $('#productTrackStock');
+        if (track && Number(stockQuantity.value) > 0) track.checked = true;
+      });
+    }
+    if (editing && item.qrAvailable) {
+      apiBlob('/api/admin/mall-products/' + encodeURIComponent(String(item.id)) + '/qr').then(function (blob) {
+        if (!modalState || productEditor.id !== item.id || productEditor.qrData) return;
+        if (proofObjectUrl) { try { URL.revokeObjectURL(proofObjectUrl); } catch (err) { /* ignore */ } }
+        proofObjectUrl = URL.createObjectURL(blob);
+        setProductQrPreview('<img class="modal-image-preview" src="' + esc(proofObjectUrl) + '" alt="当前收款码">' +
+          '<button class="ghost-btn sm" type="button" data-action="remove-product-qr">移除</button>');
+      }).catch(function () {
+        var el = $('#productQrCurrent');
+        if (el) el.textContent = '收款码读取失败';
+      });
+    }
+  }
+
+  function saveProductFromModal() {
+    if (productEditor.busy) {
+      setError($('#modalError'), '图片仍在上传处理，请稍等');
+      return;
+    }
+    var name = String(($('#productName') || {}).value || '').trim();
+    var description = String(($('#productDescription') || {}).value || '').trim();
+    var category = String(($('#productCategory') || {}).value || '').trim();
+    var priceText = String(($('#productPrice') || {}).value || '').trim();
+    var unit = String(($('#productUnit') || {}).value || '件').trim() || '件';
+    var sortOrder = Number(($('#productSort') || {}).value || 0);
+    var orderUrl = String(($('#productOrderUrl') || {}).value || '').trim();
+    var payUrl = String(($('#productPayUrl') || {}).value || '').trim();
+    var active = !!($('#productActive') && $('#productActive').checked);
+    var trackStock = !!($('#productTrackStock') && $('#productTrackStock').checked);
+    var stockQuantity = Number(($('#productStockQuantity') || {}).value || 0);
+    var stockAccountValue = String(($('#productStockAccount') || {}).value || '__new__');
+    var stockAccountName = String(($('#productStockAccountName') || {}).value || '').trim();
+    if (!name) { setError($('#modalError'), '请填写商品名称'); return; }
+    if (category.length > 30) { setError($('#modalError'), '商品分类最多 30 个字'); return; }
+    if (description.length > 1000) { setError($('#modalError'), '商品说明最多 1000 个字'); return; }
+    if (!/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/.test(priceText)) {
+      setError($('#modalError'), '价格格式不对，最多两位小数');
+      return;
+    }
+    var priceCents = Math.round(Number(priceText) * 100);
+    if (!isFinite(priceCents) || priceCents < 0 || priceCents > 100000000) {
+      setError($('#modalError'), '价格超出允许范围'); return;
+    }
+    if (!isFinite(sortOrder) || Math.floor(sortOrder) !== sortOrder || sortOrder < 0 || sortOrder > 9999) {
+      setError($('#modalError'), '排序需为 0–9999 的整数'); return;
+    }
+    if (orderUrl && !/^https?:\/\//i.test(orderUrl)) { setError($('#modalError'), '官方下单链接需以 http(s):// 开头'); return; }
+    if (payUrl && !/^https?:\/\//i.test(payUrl)) { setError($('#modalError'), '个人付款链接需以 http(s):// 开头'); return; }
+    if (!isFinite(stockQuantity) || Math.floor(stockQuantity) !== stockQuantity || stockQuantity < 0 || stockQuantity > 999999) {
+      setError($('#modalError'), '库存数量需为 0–999999 的整数'); return;
+    }
+    if (stockQuantity > 0) {
+      if (stockAccountValue === '__new__' || !stockAccountValue) {
+        if (!stockAccountName) { setError($('#modalError'), '请填写新库存账号名称'); return; }
+        if (stockAccountName.length > 30) { setError($('#modalError'), '库存账号名称最多 30 个字'); return; }
+      }
+    }
+    var payload = {
+      name: name, description: description, priceCents: priceCents, unit: unit,
+      category: category, sortOrder: sortOrder, orderUrl: orderUrl, payUrl: payUrl,
+      active: active, trackStock: trackStock
+    };
+    if (stockQuantity > 0) {
+      payload.stockQuantity = stockQuantity;
+      if (stockAccountValue === '__new__' || !stockAccountValue) payload.stockAccountName = stockAccountName;
+      else payload.stockAccountId = Number(stockAccountValue);
+    }
+    if (productEditor.imageData) payload.imageData = productEditor.imageData;
+    if (productEditor.qrData) payload.qrData = productEditor.qrData;
+    if (productEditor.removeImage) payload.removeImage = true;
+    if (productEditor.removeQr) payload.removeQr = true;
+    var editingId = productEditor.id;
+    setModalBusy(true);
+    api(editingId ? 'PUT' : 'POST', '/api/admin/mall-products' + (editingId ? '/' + encodeURIComponent(String(editingId)) : ''), payload).then(function () {
+      closeModal(true);
+      toast(editingId ? '商品已更新' : '商品已添加');
+      loadProducts();
+    }).catch(function (err) {
+      if (!auth.token) return;
+      setModalBusy(false);
+      setError($('#modalError'), errorText(err));
+    });
+  }
+
+  function removeProductImageFromModal() {
+    productEditor.imageData = '';
+    productEditor.removeImage = true;
+    productFileStatus('image', '保存后移除商品图片');
+    setProductImagePreview('<span class="field-hint">保存后将移除商品图片</span>');
+  }
+
+  function removeProductQrFromModal() {
+    productEditor.qrData = '';
+    productEditor.removeQr = true;
+    productFileStatus('qr', '保存后移除收款码');
+    setProductQrPreview('<span class="field-hint">保存后将移除收款码</span>');
+  }
+
+  function openProductQr(item) {
+    apiBlob('/api/admin/mall-products/' + encodeURIComponent(String(item.id)) + '/qr').then(function (blob) {
+      if (proofObjectUrl) { try { URL.revokeObjectURL(proofObjectUrl); } catch (err) { /* ignore */ } }
+      proofObjectUrl = URL.createObjectURL(blob);
+      openModal({
+        title: '收款码 · ' + item.name,
+        bodyHtml: '<div class="proof-view"><img src="' + esc(proofObjectUrl) + '" alt="收款码"></div>',
+        confirmLabel: '关闭',
+        onConfirm: function () { closeModal(true); }
+      });
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  function openProductDelete(item) {
+    openModal({
+      title: '删除商品',
+      bodyHtml: '<p>确定删除商品 <strong>' + esc(item.name) + '</strong> 吗？</p>' +
+        '<p class="danger-note">商品图片、收款码、各账号库存和订单占用记录会一并删除。' +
+        '历史订单仍保留当时的商品名称和价格。</p>',
+      confirmLabel: '删除商品',
+      danger: true,
+      onConfirm: function () {
+        setModalBusy(true);
+        api('DELETE', '/api/admin/mall-products/' + encodeURIComponent(String(item.id))).then(function () {
+          closeModal(true);
+          toast('商品已删除');
+          loadProducts();
+        }).catch(function (err) {
+          if (!auth.token) return;
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+  }
+
+  /* ---------- 商品管理器：库存明细、入库、批量导入与库存账号 ---------- */
+  function stockAccountById(id) {
+    var text = String(id || '');
+    var accounts = productState.accounts || [];
+    for (var i = 0; i < accounts.length; i += 1) {
+      if (String(accounts[i].id) === text) return accounts[i];
+    }
+    return null;
+  }
+
+  function refreshAfterStockChange(productId, reopenDetail) {
+    return loadProducts().then(function () {
+      if (!reopenDetail || !productId) return;
+      var item = productById(productId);
+      if (item) openInventoryDetail(item);
+    });
+  }
+
+  function inventoryDetailBodyHtml(item) {
+    var lines = Array.isArray(item.stockByAccount) ? item.stockByAccount : [];
+    var accounts = (productState.accounts || []).filter(function (account) { return account.active; });
+    var accountOptions = accounts.map(function (account) {
+      return '<option value="' + esc(account.id) + '">' + esc(account.name) +
+        (account.active ? '' : '（停用）') + '</option>';
+    }).join('');
+    var html = '<div class="stock-detail-summary">' +
+      '<div><span>商品库存</span><strong>' + esc(Number(item.stock) || 0) + '</strong></div>' +
+      '<div><span>已售</span><strong>' + esc(Number(item.soldUnits) || 0) + '</strong></div>' +
+      '<div><span>待处理占用</span><strong>' + esc(Number(item.reservedUnits) || 0) + '</strong></div>' +
+      '<div><span>销售额</span><strong>' + esc(money(item.salesCents || 0)) + '</strong></div></div>' +
+      '<p class="panel-sub">' + (item.trackStock
+        ? '已启用库存管理：下单按库存账号顺序自动扣减，取消订单自动回补。'
+        : '未启用库存管理：库存仅用于记录；在商品编辑中勾选“启用库存管理”后才会限制下单。') + '</p>';
+    if (!lines.length) {
+      html += '<div class="empty-card">这个商品还没有任何账号库存。可以在下方选择账号入库，或先到“库存账号”添加账号。</div>';
+    } else {
+      html += '<div class="stock-account-lines"><div class="stock-account-line stock-account-line-head">' +
+        '<span>库存账号</span><span>备注</span><span>库存</span><span>更新时间</span><span>操作</span></div>' +
+        lines.map(function (line) {
+          return '<div class="stock-account-line"><strong>' + esc(line.accountName || '已删除账号') + '</strong>' +
+            '<span>' + esc(line.accountNote || '—') + '</span>' +
+            '<b>' + esc(Number(line.quantity) || 0) + '</b>' +
+            '<span class="field-hint">' + esc(fmtTime(line.updatedAt).replace(/\s\d{2}:\d{2}:\d{2}$/, '')) + '</span>' +
+            '<button class="ghost-btn sm" type="button" data-action="stock-adjust" data-product-id="' + esc(item.id) + '" data-account-id="' + esc(line.accountId) + '">调整</button></div>';
+        }).join('') + '</div>';
+    }
+    if (!accounts.length) {
+      html += '<p class="panel-sub">没有可用的启用库存账号，请先在“库存账号”页添加或启用。</p>';
+    } else {
+      html += '<div class="stock-detail-add"><div class="field-row">' +
+        '<label class="field-block compact grow"><span class="field-label">入库账号</span>' +
+        '<select class="field-input" id="inventoryAccountSelect">' + accountOptions + '</select></label>' +
+        '<label class="field-block compact"><span class="field-label">入库数量</span>' +
+        '<input class="field-input" id="inventoryAddQuantity" type="number" min="1" max="999999" step="1" inputmode="numeric" value="1"></label>' +
+        '<button class="primary-btn sm-btn" type="button" data-action="stock-detail-add" data-product-id="' + esc(item.id) + '">确认入库</button>' +
+        '</div></div>';
+    }
+    return html;
+  }
+
+  function openInventoryDetail(item) {
+    if (!item) return;
+    openModal({
+      title: '各号库存 · ' + item.name,
+      bodyHtml: inventoryDetailBodyHtml(item),
+      confirmLabel: '关闭',
+      onConfirm: function () { closeModal(true); }
+    });
+  }
+
+  function openStockAdjustModal(productId, accountId) {
+    var item = productById(productId);
+    if (!item) return;
+    var lines = Array.isArray(item.stockByAccount) ? item.stockByAccount : [];
+    var current = 0;
+    for (var i = 0; i < lines.length; i += 1) {
+      if (String(lines[i].accountId) === String(accountId)) current = Number(lines[i].quantity) || 0;
+    }
+    var account = stockAccountById(accountId);
+    openModal({
+      title: '调整库存 · ' + (account ? account.name : '库存账号'),
+      bodyHtml: '<p class="modal-lead">' + esc(item.name) + ' · 当前账号库存 <strong>' + esc(current) + '</strong></p>' +
+        '<div class="field-row"><label class="field-block compact grow"><span class="field-label">调整方式</span>' +
+          '<select class="field-input" id="stockAdjustMode"><option value="add">入库（增加）</option>' +
+          '<option value="set">盘点设置（直接设为）</option><option value="subtract">出库（减少）</option></select></label>' +
+        '<label class="field-block compact grow"><span class="field-label">数量</span>' +
+          '<input class="field-input" id="stockAdjustQuantity" type="number" min="0" max="999999" step="1" inputmode="numeric" value="1"></label></div>' +
+        '<p class="panel-sub">出库不能超过当前账号库存；盘点设置可以直接修正为实际数量。</p>',
+      confirmLabel: '保存库存',
+      onConfirm: function () {
+        var mode = String(($('#stockAdjustMode') || {}).value || 'add');
+        var quantity = Number(($('#stockAdjustQuantity') || {}).value);
+        if (!isFinite(quantity) || Math.floor(quantity) !== quantity || quantity < 0 || quantity > 999999) {
+          setError($('#modalError'), '数量需为 0–999999 的整数');
+          return;
+        }
+        if (mode !== 'set' && quantity < 1) {
+          setError($('#modalError'), '入库/出库数量至少为 1');
+          return;
+        }
+        setModalBusy(true);
+        api('POST', '/api/admin/mall-stock/adjust', {
+          productId: item.id, accountId: accountId, mode: mode, quantity: quantity
+        }).then(function (res) {
+          closeModal(true);
+          toast('库存已更新，当前合计 ' + ((res && res.stock) || 0));
+          refreshAfterStockChange(item.id, true);
+        }).catch(function (err) {
+          if (!auth.token) return;
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+  }
+
+  function addStockFromDetail(productId) {
+    var select = $('#inventoryAccountSelect');
+    var quantityInput = $('#inventoryAddQuantity');
+    var accountId = select ? select.value : '';
+    var quantity = Number(quantityInput ? quantityInput.value : NaN);
+    if (!accountId) { toast('请先选择库存账号'); return; }
+    if (!isFinite(quantity) || Math.floor(quantity) !== quantity || quantity < 1 || quantity > 999999) {
+      toast('入库数量需为 1–999999 的整数');
+      return;
+    }
+    api('POST', '/api/admin/mall-stock/adjust', {
+      productId: productId, accountId: accountId, mode: 'add', quantity: quantity
+    }).then(function (res) {
+      closeModal(true);
+      toast('已入库 ' + quantity + '，当前合计 ' + ((res && res.stock) || 0));
+      refreshAfterStockChange(productId, true);
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  function openStockImportModal() {
+    openModal({
+      title: '批量入库',
+      bodyHtml: '<p class="modal-lead">每行一条：<strong>库存账号 | 商品名称 | 数量</strong>。也支持英文逗号、中文逗号或 Tab 分隔。</p>' +
+        '<textarea class="field-textarea stock-import-text" id="stockImportText" rows="9" maxlength="60000" placeholder="号 A|排位上星 1 星|10&#10;号 B|排位上星 1 星|5&#10;号 A|陪练 1 小时|2"></textarea>' +
+        '<p class="panel-sub">账号不存在会自动创建；商品必须已存在且名称唯一。所有行校验通过后才写入，数量会按行累加，最多 500 行。</p>',
+      confirmLabel: '开始入库',
+      onConfirm: function () {
+        var text = String(($('#stockImportText') || {}).value || '').trim();
+        if (!text) { setError($('#modalError'), '请粘贴要导入的库存'); return; }
+        setModalBusy(true);
+        api('POST', '/api/admin/mall-stock/import', { text: text }).then(function (res) {
+          closeModal(true);
+          productState.tab = 'inventory';
+          toast('已导入 ' + ((res && res.rows) || 0) + ' 行，新增库存 ' + ((res && res.addedQuantity) || 0));
+          loadProducts();
+        }).catch(function (err) {
+          if (!auth.token) return;
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+  }
+
+  function addStockAccount() {
+    var name = String(($('#stockAccountNameInput') || {}).value || '').trim();
+    var note = String(($('#stockAccountNoteInput') || {}).value || '').trim();
+    if (!name) { toast('请填写库存账号名称'); return; }
+    if (name.length > 30) { toast('库存账号名称最多 30 个字'); return; }
+    api('POST', '/api/admin/mall-stock/accounts', { name: name, note: note }).then(function () {
+      toast('库存账号已添加');
+      loadProducts();
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  function openStockAccountModal(account) {
+    openModal({
+      title: '编辑库存账号',
+      bodyHtml: '<label class="field-block compact"><span class="field-label">账号名称（1–30 字）</span>' +
+          '<input class="field-input" id="stockAccountEditName" type="text" maxlength="30" value="' + esc(account.name) + '"></label>' +
+        '<label class="field-block compact"><span class="field-label">备注（选填）</span>' +
+          '<input class="field-input" id="stockAccountEditNote" type="text" maxlength="200" value="' + esc(account.note || '') + '"></label>' +
+        '<label class="check-line"><input id="stockAccountEditActive" type="checkbox"' + (account.active ? ' checked' : '') + '><span>启用这个库存账号</span></label>' +
+        '<p class="panel-sub">停用账号不会删除已有库存，但不能在新建库存时选择；改名会同步显示在所有商品库存中。</p>',
+      confirmLabel: '保存账号',
+      onConfirm: function () {
+        var name = String(($('#stockAccountEditName') || {}).value || '').trim();
+        if (!name) { setError($('#modalError'), '请填写库存账号名称'); return; }
+        setModalBusy(true);
+        api('PUT', '/api/admin/mall-stock/accounts/' + encodeURIComponent(String(account.id)), {
+          name: name,
+          note: String(($('#stockAccountEditNote') || {}).value || '').trim(),
+          active: !!($('#stockAccountEditActive') && $('#stockAccountEditActive').checked)
+        }).then(function () {
+          closeModal(true);
+          toast('库存账号已更新');
+          loadProducts();
+        }).catch(function (err) {
+          if (!auth.token) return;
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+  }
+
+  function openStockAccountDelete(account) {
+    openModal({
+      title: '删除库存账号',
+      bodyHtml: '<p>确定删除库存账号 <strong>' + esc(account.name) + '</strong> 吗？</p>' +
+        '<p class="danger-note">账号仍有库存或有订单库存记录时不能删除；可以改为停用。删除前请先把库存清零。</p>',
+      confirmLabel: '删除账号',
+      danger: true,
+      onConfirm: function () {
+        setModalBusy(true);
+        api('DELETE', '/api/admin/mall-stock/accounts/' + encodeURIComponent(String(account.id))).then(function () {
+          closeModal(true);
+          toast('库存账号已删除');
+          loadProducts();
+        }).catch(function (err) {
+          if (!auth.token) return;
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+  }
+
+  /* ---------- 设备封禁与解除申请 ---------- */
+  function banTabsHtml() {
+    var counts = banState.counts || {};
+    var tabs = [
+      ['active', '生效中', counts.active], ['appealed', '解除申请', counts.appealed],
+      ['released', '已解除', counts.released], ['all', '全部', '']
+    ];
+    return tabs.map(function (tab) {
+      return '<button type="button" class="view-tab' + (banState.status === tab[0] ? ' active' : '') + '" data-action="ban-status" data-status="' + tab[0] + '">' +
+        tab[1] + (tab[2] !== undefined && tab[2] !== '' ? ' <span>' + esc(tab[2]) + '</span>' : '') + '</button>';
+    }).join('');
+  }
+
+  function bansAreaHtml() {
+    var items = banState.items || [];
+    if (!items.length) return '<div class="empty-card">当前分类没有设备封禁记录。校验失败的设备会自动进入这里，便于查看原因与处理解除申请。</div>';
+    return '<div class="ban-list">' + items.map(function (item) {
+      var appeal = item.appealStatus && item.appealStatus !== 'none';
+      return '<article class="ban-item">' +
+        '<div class="ban-head"><strong>设备 ' + esc(item.deviceHash || '—') + '…</strong>' +
+          '<span class="chip ' + (item.active ? 'danger-chip' : 'brand') + '">' + (item.active ? '封禁中' : '已解除') + '</span>' +
+          (item.appealStatus === 'pending' ? '<span class="chip gold">解除申请待处理</span>' : '') +
+          (item.appealStatus === 'rejected' ? '<span class="chip danger-chip">申请被驳回</span>' : '') +
+          (item.appealStatus === 'accepted' ? '<span class="chip brand">申请已通过</span>' : '') +
+        '</div>' +
+        '<div class="ban-meta"><span>原因：' + esc(item.reason || '未填写') + '</span><span>版本：' + esc(item.appVersion || '未知') + '</span>' +
+          '<span>IP：' + esc(item.ip || '未知') + '</span><span>封禁至：' + esc(fmtTime(item.bannedUntil)) + '</span></div>' +
+        (appeal ? '<div class="ban-appeal"><div><b>申请联系方式</b> ' + esc(item.appealContact || '未填写') + '</div>' +
+          '<div><b>解除说明</b> ' + esc(item.appealNote || '未填写') + '</div>' +
+          '<div><b>提交时间</b> ' + esc(fmtTime(item.appealAt)) + '</div></div>' : '') +
+        '<div class="ban-actions">' +
+          (item.active ? '<button class="primary-btn sm" type="button" data-action="ban-release" data-id="' + esc(item.id) + '">解除封禁</button>' +
+            (item.appealStatus === 'pending' ? '<button class="ghost-btn sm" type="button" data-action="ban-reject" data-id="' + esc(item.id) + '">驳回申请</button>' : '') : '') +
+          (item.releaseNote ? '<span class="panel-sub">处理备注：' + esc(item.releaseNote) + '</span>' : '') +
+        '</div></article>';
+    }).join('') + '</div>';
+  }
+
+  function showBans() {
+    view = 'bans';
+    setNavActive();
+    currentUserId = null;
+    currentUser = null;
+    currentData = null;
+    banState = { status: 'active', items: [], counts: {}, seq: banState.seq + 1 };
+    $('#main').innerHTML = '<section class="page-head"><div><h1>设备封禁</h1>' +
+      '<p>安装包校验失败的设备会被封禁 24 小时；用户可在 App 拦截页提交解除申请。</p></div>' +
+      '<button class="ghost-btn sm" type="button" data-action="refresh-bans">刷新</button></section>' +
+      '<section class="panel"><div class="role-tabs" id="banTabs">' + banTabsHtml() + '</div><div id="bansArea"><div class="loading-card">正在加载封禁记录…</div></div></section>';
+    try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+    loadBans();
+  }
+
+  function loadBans() {
+    var seq = ++banState.seq;
+    return api('GET', '/api/admin/app-bans?status=' + encodeURIComponent(banState.status)).then(function (res) {
+      if (seq !== banState.seq || view !== 'bans') return;
+      banState.items = Array.isArray(res.items) ? res.items : [];
+      banState.counts = res.counts || {};
+      var tabs = $('#banTabs'); if (tabs) tabs.innerHTML = banTabsHtml();
+      var area = $('#bansArea'); if (area) area.innerHTML = bansAreaHtml();
+    }).catch(function (err) {
+      if (!auth.token || seq !== banState.seq || view !== 'bans') return;
+      var area = $('#bansArea');
+      if (area) area.innerHTML = '<div class="error-card">' + esc(errorText(err)) + '</div>';
+    });
+  }
+
+  function openBanActionModal(item, action) {
+    var releasing = action === 'release';
+    openModal({
+      title: releasing ? '解除设备封禁' : '驳回解除申请',
+      bodyHtml: '<p>' + (releasing ? '解除后该设备可以重新尝试验证并进入 App。' : '驳回后设备仍保持封禁，用户可补充说明重新提交。') + '</p>' +
+        '<p class="panel-sub">设备：' + esc(item.deviceHash) + '… · 原因：' + esc(item.reason || '未填写') + '</p>' +
+        '<label class="field-block compact"><span class="field-label">处理备注（选填）</span>' +
+        '<input class="field-input" id="banActionNote" type="text" maxlength="300" placeholder="' + (releasing ? '例如：已核实为官方包' : '例如：仍有篡改迹象') + '"></label>',
+      confirmLabel: releasing ? '解除封禁' : '驳回申请',
+      danger: !releasing,
+      onConfirm: function () {
+        var note = String(($('#banActionNote') || {}).value || '').trim();
+        setModalBusy(true);
+        api('POST', '/api/admin/app-bans/' + encodeURIComponent(String(item.id)) + '/action', {
+          action: action, note: note
+        }).then(function () {
+          closeModal(true);
+          toast(releasing ? '设备封禁已解除' : '解除申请已驳回');
+          loadBans();
+        }).catch(function (err) {
+          if (!auth.token) return;
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+  }
+
+  /* ---------- 客服 ---------- */
+  function supportTabsHtml() {
+    var tabs = [['threads', '会话'], ['keywords', '关键词回复'], ['contacts', '人工客服'], ['settings', 'AI 设置']];
+    return tabs.map(function (tab) {
+      return '<button type="button" class="view-tab' + (supportAdminState.tab === tab[0] ? ' active' : '') + '" data-action="support-tab" data-tab="' + tab[0] + '">' + tab[1] + '</button>';
+    }).join('');
+  }
+
+  function supportMsgHtml(message) {
+    var role = message.role || 'ai';
+    var who = ({ user: '用户', admin: '管理员', ai: 'AI 客服', system: '系统' })[role] || role;
+    return '<div class="support-msg ' + esc(role) + '"><div class="support-msg-head">' + esc(who) +
+      '<time>' + esc(shortTime(message.createdAt)) + '</time></div><p>' + esc(message.content || '') + '</p></div>';
+  }
+
+  function shortTime(iso) {
+    if (!iso) return '';
+    var text = fmtTime(iso);
+    return text.length > 16 ? text.slice(5, 16) : text;
+  }
+
+  function supportThreadListHtml() {
+    var items = supportAdminState.items || [];
+    if (!items.length) return '<div class="empty-card">' + (supportAdminState.status === 'active' ? '当前没有进行中的客服会话。' : '这个状态没有会话。') + '</div>';
+    return '<div class="support-thread-list">' + items.map(function (item) {
+      var who = item.user ? ('@' + esc(item.user.username || '')) : ('游客 ' + esc(item.clientHash || ''));
+      return '<button type="button" class="support-thread-item" data-action="support-open-thread" data-id="' + esc(item.id) + '">' +
+        '<div class="support-thread-top"><strong>' + who + '</strong><span class="chip support-chip-' + esc(item.status) + '">' + esc(item.statusLabel || item.status) + '</span>' +
+          (item.level2Only ? '<span class="chip gold">二级专用</span>' : '') + '</div>' +
+        '<p>' + esc(item.lastMessage && item.lastMessage.content ? item.lastMessage.content : '还没有消息') + '</p>' +
+        '<time>' + esc(shortTime(item.updatedAt)) + '</time></button>';
+    }).join('') + '</div>';
+  }
+
+  function supportThreadDetailHtml() {
+    var thread = supportAdminState.current;
+    if (!thread) return '<div class="loading-card">正在加载会话…</div>';
+    var messages = thread.messages || [];
+    var user = thread.user ? ('@' + esc(thread.user.username || '')) : ('游客 ' + esc(thread.clientHash || ''));
+    var canReply = thread.canReply !== false;
+    return '<div class="support-detail-head"><button type="button" class="ghost-btn sm" data-action="support-back">← 会话列表</button>' +
+      '<strong>' + user + '</strong><span class="chip support-chip-' + esc(thread.status) + '">' + esc(thread.statusLabel || thread.status) + '</span>' +
+      (thread.level2Only ? '<span class="chip gold">二级专用</span>' : '') +
+      (canReply ? '<button type="button" class="ghost-btn sm" data-action="support-close-thread" data-id="' + esc(thread.id) + '">关闭会话</button>' : '') +
+      '</div>' +
+      '<div class="support-chat" id="supportChat">' + (messages.length ? messages.map(supportMsgHtml).join('') : '<div class="empty-card">还没有消息。</div>') + '</div>' +
+      (canReply
+        ? '<div class="support-compose"><textarea class="field-textarea compact" id="supportReply" rows="2" maxlength="2000" placeholder="回复用户，发送后状态变为人工处理中">' + esc(supportAdminState.replyDraft || '') + '</textarea>' +
+          '<button class="primary-btn sm-btn" type="button" data-action="support-reply"' + (supportAdminState.replyBusy ? ' disabled' : '') + '>' +
+          (supportAdminState.replyBusy ? '正在发送…' : '发送回复') + '</button></div>'
+        : '<div class="support-lock-note">二级人工客服仅限指定负责人账号处理；其他管理员只能查看，不能回复或关闭此会话。</div>');
+  }
+
+  function supportContactsHtml() {
+    var settings = supportAdminState.settings || {};
+    var contact = settings.contact;
+    if (!contact) return '<div class="loading-card">正在加载人工客服设置…</div>';
+    var canManage = !!settings.canManageLevel2;
+    var online = !!contact.level2Online;
+    var disabled = canManage ? '' : ' disabled';
+    return '<div class="support-settings">' +
+      '<div class="panel-head"><h2>人工客服联系方式</h2>' +
+        '<span class="chip ' + (online ? 'brand' : 'muted') + '">' + (online ? '二级客服已上线' : '二级客服已下班') + '</span></div>' +
+      '<p class="panel-sub">内置企业微信二维码会随联系方式一起展示。二级人工客服的上线/下班与联系方式仅限指定负责人账号管理，其他管理员只能查看，不能调用。</p>' +
+      (canManage
+        ? ''
+        : '<p class="support-lock-note">当前管理员账号不能修改人工客服设置，也不能回复二级客服会话。</p>') +
+      '<div class="support-contact-admin-grid">' +
+        '<div class="support-contact-admin-preview">' +
+          '<img src="/support-contact-qr.png?v=1.6.1" alt="内置企业微信二维码">' +
+          '<span class="field-hint">内置企业微信二维码</span>' +
+        '</div>' +
+        '<div class="support-contact-admin-fields">' +
+          '<label class="field-block compact"><span class="field-label">加快处理问题联系方式</span>' +
+            '<textarea class="field-textarea compact" id="supportExpediteContact" rows="3" maxlength="300"' + disabled +
+              ' placeholder="用户端客服页始终展示的加急联系方式">' + esc(contact.expedite || '') + '</textarea></label>' +
+          '<label class="field-block compact"><span class="field-label">二级人工客服联系方式</span>' +
+            '<textarea class="field-textarea compact" id="supportLevel2Contact" rows="3" maxlength="300"' + disabled +
+              ' placeholder="二级处理时展示的联系方式">' + esc(contact.level2 || '') + '</textarea></label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="support-online-row">' +
+        '<div><strong>二级人工客服状态</strong>' +
+          '<p class="panel-sub">上线后，二级处理的用户会看到联系方式；下班后只显示已下班提示。AI 客服不受影响。</p></div>' +
+        (canManage
+          ? '<div class="support-online-actions">' +
+              '<button class="' + (online ? 'primary-btn' : 'ghost-btn') + ' sm-btn" type="button" data-action="support-level2-online" data-online="1">上线</button>' +
+              '<button class="' + (online ? 'ghost-btn' : 'primary-btn') + ' sm-btn" type="button" data-action="support-level2-online" data-online="0">下班</button>' +
+            '</div>'
+          : '') +
+      '</div>' +
+      (canManage
+        ? '<button class="primary-btn sm-btn" type="button" data-action="support-save-contacts">保存联系方式</button>'
+        : '') +
+    '</div>';
+  }
+
+  function supportAreaHtml() {
+    if (supportAdminState.tab === 'contacts') return supportContactsHtml();
+    if (supportAdminState.tab === 'keywords') {
+      var editing = supportAdminState.keywordEditingId;
+      var draft = supportAdminState.keywordDraft || { keyword: '', reply: '', active: true };
+      var keywords = supportAdminState.keywords || [];
+      return '<div class="support-keyword-form panel-subpanel"><div class="panel-head"><h2>' + (editing ? '编辑关键词回复' : '添加关键词回复') + '</h2></div>' +
+        '<label class="field-block compact"><span class="field-label">关键词（用户消息包含该词即匹配）</span>' +
+          '<input class="field-input" id="supportKeywordInput" type="text" maxlength="40" value="' + esc(draft.keyword || '') + '" placeholder="例如：发货时间"></label>' +
+        '<label class="field-block compact"><span class="field-label">回复内容</span>' +
+          '<textarea class="field-textarea compact" id="supportKeywordReply" rows="3" maxlength="1000" placeholder="管理员预设的回复">' + esc(draft.reply || '') + '</textarea></label>' +
+        '<label class="check-line"><input id="supportKeywordActive" type="checkbox"' + (draft.active !== false ? ' checked' : '') + '><span>启用</span></label>' +
+        '<div class="support-keyword-actions"><button class="primary-btn sm-btn" type="button" data-action="support-keyword-save">' + (editing ? '保存修改' : '添加') + '</button>' +
+        (editing ? '<button class="ghost-btn sm" type="button" data-action="support-keyword-new">取消编辑</button>' : '') + '</div></div>' +
+        '<div class="support-keyword-list">' + (keywords.length ? keywords.map(function (item) {
+          return '<article class="support-keyword-item"><div><strong>' + esc(item.keyword) + '</strong>' +
+            (item.active ? '' : '<span class="chip muted">停用</span>') +
+            '<p>' + esc(item.reply) + '</p></div><div class="product-actions">' +
+            '<button class="ghost-btn sm" type="button" data-action="support-keyword-edit" data-id="' + esc(item.id) + '">编辑</button>' +
+            '<button class="ghost-btn sm danger-text" type="button" data-action="support-keyword-delete" data-id="' + esc(item.id) + '">删除</button></div></article>';
+        }).join('') : '<div class="empty-card">还没有关键词回复。AI 未配置或关闭时，关键词回复也可用。</div>') + '</div>';
+    }
+    if (supportAdminState.tab === 'settings') {
+      var settings = supportAdminState.settings || {};
+      return '<div class="support-settings"><div class="panel-head"><h2>AI 客服设置</h2>' +
+        '<span class="chip ' + (settings.aiConfigured ? 'brand' : 'danger-chip') + '">' + (settings.aiConfigured ? '服务端已配置 AI' : '服务端未配置 AI') + '</span></div>' +
+        '<p class="panel-sub">DeepSeek API Key 只保存在服务器的受限文件中，不会返回管理端、不会出现在日志或页面。未配置或关闭时，用户可点击「转人工客服」。</p>' +
+        '<label class="check-line"><input id="supportAiEnabled" type="checkbox"' + (settings.aiEnabled !== false ? ' checked' : '') + '><span>启用 AI 客服</span></label>' +
+        '<p class="panel-sub">人工请求超过 ' + Math.round((Number(settings.humanWaitSeconds) || 600) / 60) + ' 分钟无人回复会自动升级为二级处理，并继续等待管理员反馈。</p>' +
+        '<button class="primary-btn sm-btn" type="button" data-action="support-save-settings">保存 AI 开关</button></div>';
+    }
+    if (supportAdminState.currentId) return supportThreadDetailHtml();
+    var counts = supportAdminState.counts || {};
+    var statusTabs = [['active', '全部进行中'], ['waiting', '等待人工'], ['level2', '二级处理'], ['human', '人工处理中'], ['closed', '已关闭']];
+    return '<div class="role-tabs support-status-tabs">' + statusTabs.map(function (tab) {
+      return '<button type="button" class="view-tab' + (supportAdminState.status === tab[0] ? ' active' : '') + '" data-action="support-status" data-status="' + tab[0] + '">' +
+        tab[1] + (counts[tab[0]] ? ' <span>' + esc(counts[tab[0]]) + '</span>' : '') + '</button>';
+    }).join('') + '</div>' +
+      '<div id="supportThreadList">' + supportThreadListHtml() + '</div>';
+  }
+
+  function showSupport() {
+    view = 'support';
+    setNavActive();
+    currentUserId = null;
+    currentUser = null;
+    currentData = null;
+    supportAdminState.tab = 'threads';
+    supportAdminState.currentId = null;
+    supportAdminState.current = null;
+    supportAdminState.items = [];
+    supportAdminState.counts = {};
+    $('#main').innerHTML = '<section class="page-head"><div><h1>客服</h1>' +
+      '<p>AI 客服先接待；用户请求人工后在这里回复。超过等待时间会自动升级为二级处理；二级会话仅指定管理员可处理。</p></div>' +
+      '<button class="ghost-btn sm" type="button" data-action="support-refresh">刷新</button></section>' +
+      '<section class="panel"><div class="role-tabs" id="supportTabs">' + supportTabsHtml() + '</div>' +
+      '<div id="supportArea"><div class="loading-card">正在加载客服数据…</div></div></section>';
+    try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+    loadSupportThreads();
+  }
+
+  function renderSupportArea() {
+    if (view !== 'support') return;
+    var tabs = $('#supportTabs'); if (tabs) tabs.innerHTML = supportTabsHtml();
+    var area = $('#supportArea');
+    if (area) {
+      area.innerHTML = supportAreaHtml();
+      var chat = $('#supportChat');
+      if (chat) chat.scrollTop = chat.scrollHeight;
+    }
+  }
+
+  function loadSupportThreads(quiet) {
+    var status = supportAdminState.status || 'active';
+    return api('GET', '/api/admin/support/threads?status=' + encodeURIComponent(status)).then(function (res) {
+      if (view !== 'support' || supportAdminState.tab !== 'threads') return;
+      supportAdminState.items = Array.isArray(res.items) ? res.items : [];
+      supportAdminState.counts = res.counts || {};
+      if (!supportAdminState.currentId && !quiet) renderSupportArea();
+    }).catch(function (err) {
+      if (!auth.token) return;
+      if (!quiet) {
+        var area = $('#supportArea');
+        if (area) area.innerHTML = '<div class="error-card">' + esc(errorText(err)) + '</div>';
+      }
+    });
+  }
+
+  function loadSupportThreadDetail(id, quiet) {
+    var seq = ++supportAdminState.threadSeq;
+    return api('GET', '/api/admin/support/threads/' + encodeURIComponent(String(id))).then(function (res) {
+      if (seq !== supportAdminState.threadSeq || view !== 'support' || String(supportAdminState.currentId) !== String(id)) return;
+      supportAdminState.current = res;
+      if (!quiet) {
+        supportAdminState.replyDraft = '';
+        supportAdminState.replyBusy = false;
+        renderSupportArea();
+      } else {
+        var replyEl = $('#supportReply');
+        if (replyEl && (document.activeElement === replyEl || String(replyEl.value || '').length > 0)) return;
+        renderSupportArea();
+      }
+    }).catch(function (err) {
+      if (!auth.token || quiet) return;
+      var area = $('#supportArea');
+      if (area) area.innerHTML = '<div class="error-card">' + esc(errorText(err)) + '</div>';
+    });
+  }
+
+  function openSupportThread(id) {
+    supportAdminState.currentId = id;
+    supportAdminState.current = null;
+    supportAdminState.replyDraft = '';
+    renderSupportArea();
+    loadSupportThreadDetail(id, false);
+  }
+
+  function backSupportThreads() {
+    supportAdminState.currentId = null;
+    supportAdminState.current = null;
+    supportAdminState.replyDraft = '';
+    supportAdminState.replyBusy = false;
+    renderSupportArea();
+    loadSupportThreads();
+  }
+
+  function sendSupportReply() {
+    if (supportAdminState.replyBusy || !supportAdminState.currentId) return;
+    var input = $('#supportReply');
+    var content = String(input ? input.value : '').trim();
+    if (!content) { toast('请填写回复内容'); return; }
+    if (content.length > 2000) { toast('回复最多 2000 个字'); return; }
+    supportAdminState.replyBusy = true;
+    supportAdminState.replyDraft = content;
+    renderSupportArea();
+    api('POST', '/api/admin/support/threads/' + encodeURIComponent(String(supportAdminState.currentId)) + '/reply', {
+      content: content
+    }).then(function () {
+      supportAdminState.replyBusy = false;
+      supportAdminState.replyDraft = '';
+      toast('已发送');
+      loadSupportThreadDetail(supportAdminState.currentId, false);
+      loadSupportThreads(true);
+    }).catch(function (err) {
+      supportAdminState.replyBusy = false;
+      toast(errorText(err));
+      renderSupportArea();
+    });
+  }
+
+  function closeSupportThread(id) {
+    openModal({
+      title: '关闭会话',
+      bodyHtml: '<p>确定关闭这个客服会话吗？用户再次发送消息会重新打开 AI 接待。</p>',
+      confirmLabel: '关闭会话',
+      danger: true,
+      onConfirm: function () {
+        setModalBusy(true);
+        api('POST', '/api/admin/support/threads/' + encodeURIComponent(String(id)) + '/close', {}).then(function () {
+          closeModal(true);
+          toast('会话已关闭');
+          loadSupportThreadDetail(id, false);
+          loadSupportThreads(true);
+        }).catch(function (err) {
+          if (!auth.token) return;
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+  }
+
+  function loadSupportKeywords() {
+    api('GET', '/api/admin/support/keywords').then(function (res) {
+      if (view !== 'support' || supportAdminState.tab !== 'keywords') return;
+      supportAdminState.keywords = Array.isArray(res.items) ? res.items : [];
+      renderSupportArea();
+    }).catch(function (err) {
+      if (!auth.token) return;
+      supportAdminState.keywords = [];
+      renderSupportArea();
+      toast(errorText(err));
+    });
+  }
+
+  function editSupportKeyword(id) {
+    var text = String(id || '');
+    var found = null;
+    for (var i = 0; i < (supportAdminState.keywords || []).length; i += 1) {
+      if (String(supportAdminState.keywords[i].id) === text) { found = supportAdminState.keywords[i]; break; }
+    }
+    if (!found) return;
+    supportAdminState.keywordEditingId = found.id;
+    supportAdminState.keywordDraft = { keyword: found.keyword, reply: found.reply, active: found.active !== false };
+    renderSupportArea();
+    try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+  }
+
+  function saveSupportKeyword() {
+    var keyword = String(($('#supportKeywordInput') || {}).value || '').trim();
+    var reply = String(($('#supportKeywordReply') || {}).value || '').trim();
+    var active = !!($('#supportKeywordActive') && $('#supportKeywordActive').checked);
+    if (!keyword) { toast('请填写关键词'); return; }
+    if (!reply) { toast('请填写回复内容'); return; }
+    api('POST', '/api/admin/support/keywords', {
+      id: supportAdminState.keywordEditingId || 0,
+      keyword: keyword, reply: reply, active: active
+    }).then(function () {
+      supportAdminState.keywordEditingId = null;
+      supportAdminState.keywordDraft = null;
+      toast('关键词回复已保存');
+      loadSupportKeywords();
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  function deleteSupportKeyword(id) {
+    openModal({
+      title: '删除关键词回复',
+      bodyHtml: '<p>确定删除这条关键词回复吗？</p>',
+      confirmLabel: '删除',
+      danger: true,
+      onConfirm: function () {
+        setModalBusy(true);
+        api('DELETE', '/api/admin/support/keywords/' + encodeURIComponent(String(id))).then(function () {
+          closeModal(true);
+          toast('关键词回复已删除');
+          if (String(supportAdminState.keywordEditingId) === String(id)) {
+            supportAdminState.keywordEditingId = null;
+            supportAdminState.keywordDraft = null;
+          }
+          loadSupportKeywords();
+        }).catch(function (err) {
+          if (!auth.token) return;
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+  }
+
+  function loadSupportSettings() {
+    api('GET', '/api/admin/support/settings').then(function (res) {
+      if (view !== 'support' ||
+          (supportAdminState.tab !== 'settings' && supportAdminState.tab !== 'contacts')) return;
+      supportAdminState.settings = res || {};
+      renderSupportArea();
+    }).catch(function (err) {
+      if (!auth.token) return;
+      toast(errorText(err));
+    });
+  }
+
+  function saveSupportSettings() {
+    var enabled = !!($('#supportAiEnabled') && $('#supportAiEnabled').checked);
+    api('POST', '/api/admin/support/settings', { aiEnabled: enabled }).then(function (res) {
+      supportAdminState.settings = res || {};
+      toast('AI 客服开关已保存');
+      renderSupportArea();
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  function saveSupportContacts() {
+    var expedite = String(($('#supportExpediteContact') || {}).value || '').trim();
+    var level2 = String(($('#supportLevel2Contact') || {}).value || '').trim();
+    if (!expedite) { toast('请填写加快处理问题联系方式'); return; }
+    if (expedite.length > 300) { toast('加快处理联系方式最多 300 个字'); return; }
+    if (!level2) { toast('请填写二级人工客服联系方式'); return; }
+    if (level2.length > 300) { toast('二级人工客服联系方式最多 300 个字'); return; }
+    api('POST', '/api/admin/support/settings', {
+      expediteContact: expedite,
+      level2Contact: level2
+    }).then(function (res) {
+      supportAdminState.settings = res || {};
+      toast('人工客服联系方式已保存');
+      renderSupportArea();
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  function setSupportLevel2Online(online) {
+    api('POST', '/api/admin/support/settings', { level2Online: !!online }).then(function (res) {
+      supportAdminState.settings = res || {};
+      toast(online ? '二级人工客服已上线' : '二级人工客服已下班');
+      renderSupportArea();
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
+  function supportRefresh() {
+    if (supportAdminState.tab === 'threads') {
+      if (supportAdminState.currentId) loadSupportThreadDetail(supportAdminState.currentId, false);
+      else loadSupportThreads();
+    } else if (supportAdminState.tab === 'keywords') {
+      loadSupportKeywords();
+    } else {
+      loadSupportSettings();
+    }
+  }
+
+  function switchSupportTab(tab) {
+    supportAdminState.tab = tab === 'keywords' ? 'keywords' :
+      (tab === 'contacts' ? 'contacts' : (tab === 'settings' ? 'settings' : 'threads'));
+    supportAdminState.currentId = null;
+    supportAdminState.current = null;
+    if (supportAdminState.tab === 'threads') {
+      loadSupportThreads();
+    } else if (supportAdminState.tab === 'keywords') {
+      supportAdminState.keywordEditingId = null;
+      supportAdminState.keywordDraft = null;
+      loadSupportKeywords();
+    } else {
+      loadSupportSettings();
+    }
+    renderSupportArea();
+  }
+
+  function pollSupport() {
+    if (!auth.token || view !== 'support' || document.hidden) return;
+    if (supportAdminState.tab !== 'threads') return;
+    loadSupportThreads(true);
+    if (supportAdminState.currentId) loadSupportThreadDetail(supportAdminState.currentId, true);
   }
 
   /* ---------- 账号详情 ---------- */
@@ -1893,6 +3340,7 @@
         if (view === 'dashboard') {
           applyOverview();
         }
+        pollSupport();
         setLive('已更新 ' + clockText());
         if (previousUnread !== null && lastUnread > previousUnread) {
           toast('有新的管理员预警，请查看');
@@ -1990,6 +3438,13 @@
         if (Number(item.id) === verificationId) verificationItem = item;
       });
       if (verificationItem) openVerificationModal(verificationItem, target.getAttribute('data-approve') === '1');
+    } else if (action === 'view-verification-proof') {
+      var proofId = Number(target.getAttribute('data-id'));
+      var proofItem = null;
+      verificationState.items.forEach(function (item) {
+        if (Number(item.id) === proofId) proofItem = item;
+      });
+      if (proofItem) openVerificationProof(proofItem);
     } else if (action === 'search-welfare-users') {
       loadWelfareUsers();
     } else if (action === 'pick-welfare-user') {
@@ -2031,6 +3486,102 @@
       handleMallItem('application', target.getAttribute('data-id'), target.getAttribute('data-status'));
     } else if (action === 'mall-order-handle') {
       handleMallItem('order', target.getAttribute('data-id'), target.getAttribute('data-status'));
+    } else if (action === 'refresh-products') {
+      loadProducts();
+      toast('正在刷新商品');
+    } else if (action === 'save-mall-service') {
+      saveMallService();
+    } else if (action === 'add-product') {
+      openProductModal(null);
+    } else if (action === 'edit-product') {
+      var productItem = productById(target.getAttribute('data-id'));
+      if (productItem) openProductModal(productItem);
+    } else if (action === 'delete-product') {
+      var deleteProductItem = productById(target.getAttribute('data-id'));
+      if (deleteProductItem) openProductDelete(deleteProductItem);
+    } else if (action === 'view-product-qr') {
+      var qrProductItem = productById(target.getAttribute('data-id'));
+      if (qrProductItem) openProductQr(qrProductItem);
+    } else if (action === 'product-tab') {
+      productState.tab = target.getAttribute('data-tab') || 'products';
+      var productTabs = $('#productTabs');
+      if (productTabs) productTabs.innerHTML = productTabsHtml();
+      var productArea = $('#productsArea');
+      if (productArea) productArea.innerHTML = productsAreaHtml();
+      try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+    } else if (action === 'inventory-detail') {
+      var detailProduct = productById(target.getAttribute('data-id'));
+      if (detailProduct) openInventoryDetail(detailProduct);
+    } else if (action === 'stock-adjust') {
+      openStockAdjustModal(target.getAttribute('data-product-id'), target.getAttribute('data-account-id'));
+    } else if (action === 'stock-detail-add') {
+      addStockFromDetail(target.getAttribute('data-product-id'));
+    } else if (action === 'open-stock-import') {
+      openStockImportModal();
+    } else if (action === 'add-stock-account') {
+      addStockAccount();
+    } else if (action === 'edit-stock-account') {
+      var editAccount = stockAccountById(target.getAttribute('data-id'));
+      if (editAccount) openStockAccountModal(editAccount);
+    } else if (action === 'delete-stock-account') {
+      var deleteAccount = stockAccountById(target.getAttribute('data-id'));
+      if (deleteAccount) openStockAccountDelete(deleteAccount);
+    } else if (action === 'remove-product-image') {
+      removeProductImageFromModal();
+    } else if (action === 'remove-product-qr') {
+      removeProductQrFromModal();
+    } else if (action === 'refresh-bans') {
+      loadBans();
+      toast('正在刷新封禁记录');
+    } else if (action === 'ban-status') {
+      banState.status = target.getAttribute('data-status') || 'active';
+      loadBans();
+    } else if (action === 'ban-release') {
+      var releaseBan = null;
+      (banState.items || []).forEach(function (item) {
+        if (String(item.id) === String(target.getAttribute('data-id'))) releaseBan = item;
+      });
+      if (releaseBan) openBanActionModal(releaseBan, 'release');
+    } else if (action === 'ban-reject') {
+      var rejectBan = null;
+      (banState.items || []).forEach(function (item) {
+        if (String(item.id) === String(target.getAttribute('data-id'))) rejectBan = item;
+      });
+      if (rejectBan) openBanActionModal(rejectBan, 'reject');
+    } else if (action === 'support-refresh') {
+      supportRefresh();
+      toast('正在刷新客服数据');
+    } else if (action === 'support-tab') {
+      switchSupportTab(target.getAttribute('data-tab'));
+    } else if (action === 'support-status') {
+      supportAdminState.status = target.getAttribute('data-status') || 'active';
+      supportAdminState.currentId = null;
+      supportAdminState.current = null;
+      loadSupportThreads();
+    } else if (action === 'support-open-thread') {
+      openSupportThread(target.getAttribute('data-id'));
+    } else if (action === 'support-back') {
+      backSupportThreads();
+    } else if (action === 'support-reply') {
+      sendSupportReply();
+    } else if (action === 'support-close-thread') {
+      closeSupportThread(target.getAttribute('data-id'));
+    } else if (action === 'support-keyword-new') {
+      supportAdminState.keywordEditingId = null;
+      supportAdminState.keywordDraft = null;
+      renderSupportArea();
+    } else if (action === 'support-keyword-save') {
+      saveSupportKeyword();
+    } else if (action === 'support-keyword-edit') {
+      editSupportKeyword(target.getAttribute('data-id'));
+    } else if (action === 'support-keyword-delete') {
+      deleteSupportKeyword(target.getAttribute('data-id'));
+    } else if (action === 'support-save-settings') {
+      saveSupportSettings();
+    } else if (action === 'support-save-contacts') {
+      saveSupportContacts();
+    } else if (action === 'support-level2-online') {
+      setSupportLevel2Online(target.getAttribute('data-online') === '1');
     } else if (action === 'change-my-password') {
       openChangePasswordModal();
     } else if (action === 'logout') {
@@ -2072,6 +3623,20 @@
 
     document.addEventListener('change', function (event) {
       if (!event.target) return;
+      if (event.target.getAttribute && event.target.getAttribute('data-order-status')) {
+        var orderId = event.target.getAttribute('data-order-status');
+        var nextStatus = String(event.target.value || 'pending');
+        api('POST', '/api/admin/mall-orders/' + encodeURIComponent(String(orderId)) + '/handle', {
+          status: nextStatus
+        }).then(function () {
+          toast('订单状态已更新');
+          loadMall();
+        }).catch(function (err) {
+          toast(errorText(err));
+          loadMall();
+        });
+        return;
+      }
       if (event.target.id === 'welfareBroadcast') {
         var targetBox = $('#welfareTargetBox');
         if (targetBox) targetBox.hidden = !!event.target.checked;

@@ -10,6 +10,13 @@ android/signing/*.pk8
 android/signing/*key.pem
 android/signing/*.jks
 android/signing/*.keystore
+android/signing/app_guard.key
+
+# 服务器安全配置，绝不提交
+admin_setup.txt
+admin_owner_guard.json
+app_token.key
+server/app_token.key
 
 # 本地临时文件
 *.iml

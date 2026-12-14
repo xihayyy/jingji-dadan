@@ -11,11 +11,13 @@
 - **优惠券**：只抵扣手续费，最高抵到 0、不找零；可添加、编辑、删除，历史记录保留当时的抵扣快照。
 - **自动手续费**：代练区按金额和渠道自动分档，标类按比例；快捷 0 / 5% / 10% / 20%。
 - **统计**：净收入、订单数、平均每单、实付手续费、收入拆分、接单人占比、项目排行和每周收入图。
-- **市场价**：内置 12 条王者代练参考区间，可维护自定义区间；记账时可按中位价填入收入。
+- **市场价**：内置 14 条王者代练参考区间，可维护自定义区间；记账时可按中位价填入收入。
 - **商城（独立模块）**：商品预览、预约下单；**下单必须登录/注册**；支持合作入驻申请，游客也可以留下联系方式，管理员在管理端查看。
+- **商品与库存管理**：管理端商城支持商品分类、库存账号、单账号初始库存、按账号入库 / 盘点 / 出库、批量入库和销售统计；启用库存管理的商品下单时按账号库存扣减，取消订单自动回补。
 - **社区（独立模块）**：游客可浏览，登录用户可发帖、回复、删除自己的帖子；显示认证标签。
+- **在线客服**：内置 AI 客服和人工升级；用户端客服页展示内置「加快处理问题」企业微信二维码；升级二级处理后展示二级人工客服联系方式。只有指定负责人账号可以设置联系方式、切换二级客服上线 / 下班和回复 / 关闭二级会话，其他管理员只读。
 - **账号与同步**：注册必须填邮箱；登录后账本自动同步云端，约 5 秒拉取其他设备的修改。找回密码支持「用户名 + 代练通 ID」或「微信号 + 任意已绑定渠道邮箱」。
-- **游客体验**：未登录可试用 3 天；到期后仍可查看和导出，不能新增或修改数据。
+- **游客体验**：未登录用户首次打开会看到 3 天体验提示；提示到期后仍可继续在本机记账和导出数据。
 - **消息与反馈**：管理员发送的通知、VIP 天数和邮件状态可在消息中心查看；反馈可查看管理员回复，已解决记录按保留时间清理。
 - **认证**：可申请打手 / 黄金 / 战神 / 管理员认证，管理员审核后账号显示对应徽章。
 - **账号安全**：注册携带设备标识用于限制同一设备注册数量；管理员可封禁账号、重置密码、查看账号数据。
@@ -29,15 +31,17 @@
 - 打开 / 安卓下载页：<https://jingji-dadan.go.altare.global/open>
 - 管理员页面：<https://jingji-dadan.go.altare.global/admin>
 
-**当前版本：v1.6.0**
+**当前版本：v1.6.1**
 
-- 主 App 安装包：[`dist/jingji-dadan-1.6.0.apk`](./dist/jingji-dadan-1.6.0.apk)
-  - SHA256：`f5fcb90b80208788b4f9804e888bdf67089bea3a3e96a228303715bcbe13b326`
-- 管理端安装包：[`dist/jingji-dadan-admin-1.02.apk`](./dist/jingji-dadan-admin-1.02.apk)
-  - 版本号 v1.02，versionCode 102，包名 `com.dafeiyu.jingjidadan.admin`
-  - SHA256：`83ba3341b201c13a8b036368658d840805752e648ee7e12810abd6ff12e26c69`
+- 主 App 安装包：[`jingji-dadan-1.6.1.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-1.6.1.apk?v=1.6.1)
+  - SHA256：`7bcd341a090f01abc636d5c2db180678d0a660bdabb0be9c82d57562f796e9f3`
+- 管理端安装包：`jingji-dadan-admin-1.03.apk`（单独交付）
+  - 版本号 v1.03，versionCode 103，包名 `com.dafeiyu.jingjidadan.admin`
+  - SHA256：`448a4e31d81d13a54a67f9ed3440ddb8fc90f7c46719c711c083093abd8d70b7`（不公开放到下载目录）
 
-主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 7，versionName 1.6.0。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 8，versionName 1.6.1。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+
+管理端登录增加服务器端安全验证：指定负责人账号在未登记设备上登录时，需要填写完整的微信号、QQ 邮箱和手机号后四位；在登记设备上通过设备信息自动识别后可免填。验证资料只以哈希形式保存在服务器配置中，不写入网页、安装包或公开文档。负责人账号不会出现在管理员用户列表、用户详情或登录返回的账号名中。管理端 APK 会请求电话状态权限用于读取设备标识，权限被拒绝时自动回退到填写三项验证资料。
 
 管理端需要单独安装，登录后顶部导航的「商城」可查看：
 
@@ -52,7 +56,7 @@
 mkdir -p /tmp/dadan-data/www
 cp app/index.html app/style.css app/logic.js app/app.js \
    app/open.html app/manifest.webmanifest app/icon-192.png app/icon-512.png \
-   app/apple-touch-icon.png app/robots.txt /tmp/dadan-data/www/
+   app/apple-touch-icon.png app/robots.txt app/support-contact-qr.png /tmp/dadan-data/www/
 DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/server.py
 ```
 
@@ -74,23 +78,32 @@ DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/se
    ```
 
 3. 把 `server/server.py` 上传到 `/data/server.py`；把 `app/` 网页文件上传到 `/data/www/`；把 `admin/` 上传到 `/data/www/admin/`。
-4. 把主 App APK 以 base64 上传到 `/data/binary/downloads/jingji-dadan-1.6.0.apk.b64`（启动时自动还原到 `/data/www/downloads/`），再更新 `/data/release.json`：
+4. 把主 App APK 以 base64 上传到 `/data/binary/downloads/jingji-dadan-1.6.1.apk.b64`（启动时自动还原到 `/data/www/downloads/`），并上传 `/data/app_guard.key` 与 `/data/admin_owner_guard.json`（只上传哈希配置，不要上传真实验证资料），再更新 `/data/release.json`：
 
    ```json
    {
-     "version": "1.6.0",
-     "apkUrl": "/downloads/jingji-dadan-1.6.0.apk?v=1.6.0",
-     "apkName": "jingji-dadan-1.6.0.apk",
+     "version": "1.6.1",
+     "versionCode": 8,
+     "apkUrl": "/downloads/jingji-dadan-1.6.1.apk?v=1.6.1",
+     "apkName": "jingji-dadan-1.6.1.apk",
      "notes": "本次更新内容",
      "publishedAt": "2026-12-15T00:00:00Z",
-     "sha256": "安装包 SHA256"
+     "sha256": "安装包 SHA256",
+     "allowedReleases": [
+       {
+         "version": "1.6.1",
+         "versionCode": 8,
+         "sha256": "安装包 SHA256",
+         "apkUrl": "/downloads/jingji-dadan-1.6.1.apk?v=1.6.1"
+       }
+     ]
    }
    ```
 
 5. 重启服务器并检查 `/api/health`、`/api/meta`、`/api/version`、`/open` 和 `/admin`。
 6. **不要上传 `admin_setup.txt`，也不要将管理端 APK 放到公开下载目录。** 管理端 APK 单独交付给管理员。
 
-> Altare 的 `files put` 会替换非 UTF-8 字节，不能直接上传 APK / PNG。先本地转为 base64（保持无换行），上传到 `/data/binary/<相对 /data/www 的路径>.b64`；服务启动时会自动还原到 `/data/www`。图标和 APK 的 URL 带 `?v=版本号`，避免旧 CDN 缓存。`server.py` 本身和文本文件可直接上传。
+> `allowedReleases` 只保留当前允许启动的版本；旧版本必须从这里移除后才会被服务器拒绝。Altare 的 `files put` 会替换非 UTF-8 字节，不能直接上传 APK / PNG。先本地转为 base64（保持无换行），上传到 `/data/binary/<相对 /data/www 的路径>.b64`；服务启动时会自动还原到 `/data/www`。图标和 APK 的 URL 带 `?v=版本号`，避免旧 CDN 缓存。`server.py` 本身和文本文件可直接上传。
 
 ## 数据与隐私
 
@@ -107,7 +120,7 @@ DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/se
 - 服务端：Python 标准库 + SQLite，同时托管网页、管理员页面和版本发布信息。
 - 构建依赖 Android SDK 平台 jar、build-tools `dx`、JDK 与 `tools/vendor` 中的 apksigner。
 
-`tools/build_apk.sh` 输出 `dist/jingji-dadan-1.6.0.apk`；`tools/build_admin_apk.sh` 输出 `dist/jingji-dadan-admin-1.02.apk`。
+`tools/build_apk.sh` 输出 `dist/jingji-dadan-1.6.1.apk`；`tools/build_admin_apk.sh` 输出 `dist/jingji-dadan-admin-1.03.apk`。
 
 ## 开源许可
 

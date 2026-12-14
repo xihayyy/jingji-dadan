@@ -5,15 +5,20 @@ import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Display;
+import android.view.Gravity;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.View;
 import android.view.Window;
@@ -24,6 +29,12 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
@@ -37,9 +48,12 @@ import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.TreeSet;
 
 import org.json.JSONObject;
@@ -54,7 +68,11 @@ public class MainActivity extends Activity {
     private static final int REQ_EXPORT_FILE = 1002;
     private static final int REQ_DOWNLOAD_STORAGE = 1003;
     private static final String UPDATE_API = API_BASE_URL + "/api/version";
-    private static final String USER_AGENT = "JingjiDadan/1.6.0";
+    private static final String APP_CHALLENGE_API = API_BASE_URL + "/api/app/challenge";
+    private static final String APP_VERIFY_API = API_BASE_URL + "/api/app/verify";
+    private static final String APP_APPEAL_API = API_BASE_URL + "/api/app/appeal";
+    private static final String OFFICIAL_OPEN_URL = API_BASE_URL + "/open";
+    private static final String USER_AGENT = "JingjiDadan/1.6.1";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -66,6 +84,21 @@ public class MainActivity extends Activity {
     private int currentRefreshRate = 0;
     private String performanceMode = "balanced";
     private SharedPreferences nativePrefs;
+    private FrameLayout appRoot;
+    private ScrollView verifyScroll;
+    private LinearLayout verifyRoot;
+    private TextView verifyStatusView;
+    private TextView verifyBanView;
+    private TextView verifyAppealStateView;
+    private EditText verifyContactInput;
+    private EditText verifyNoteInput;
+    private Button verifyAppealButton;
+    private Button verifyRetryButton;
+    private Button verifyDownloadButton;
+    private volatile String appToken = "";
+    private volatile boolean appVerified = false;
+    private volatile boolean verificationRunning = false;
+    private String officialDownloadUrl = OFFICIAL_OPEN_URL;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -74,11 +107,193 @@ public class MainActivity extends Activity {
         nativePrefs = getSharedPreferences("jingji_native", MODE_PRIVATE);
         performanceMode = nativePrefs.getString("performance_mode", "balanced");
 
+        collectDisplayInfo();
+        applyPerformanceMode();
+        appRoot = new FrameLayout(this);
+        appRoot.setBackgroundColor(Color.parseColor("#F6F1E7"));
+        setContentView(appRoot);
+        buildVerificationView();
+        appRoot.addView(verifyScroll);
+        startAppVerification();
+    }
+
+    private void buildVerificationView() {
+        verifyScroll = new ScrollView(this);
+        verifyScroll.setFillViewport(true);
+        verifyScroll.setVerticalScrollBarEnabled(false);
+        verifyScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        verifyScroll.setBackgroundColor(Color.parseColor("#F6F1E7"));
+
+        verifyRoot = new LinearLayout(this);
+        verifyRoot.setOrientation(LinearLayout.VERTICAL);
+        verifyRoot.setGravity(Gravity.CENTER);
+        verifyRoot.setBackgroundColor(Color.parseColor("#F6F1E7"));
+        int pad = dp(24);
+        verifyRoot.setPadding(pad, pad, pad, pad);
+        verifyScroll.addView(verifyRoot, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+
+        TextView brand = new TextView(this);
+        brand.setText("鲸记·打单");
+        brand.setTextColor(Color.parseColor("#17352C"));
+        brand.setTextSize(24);
+        brand.setTypeface(Typeface.DEFAULT_BOLD);
+        brand.setGravity(Gravity.CENTER);
+        verifyRoot.addView(brand);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("官方完整性校验");
+        subtitle.setTextColor(Color.parseColor("#6B8076"));
+        subtitle.setTextSize(13);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setPadding(0, dp(6), 0, dp(26));
+        verifyRoot.addView(subtitle);
+
+        verifyStatusView = new TextView(this);
+        verifyStatusView.setText("正在验证官方版本…");
+        verifyStatusView.setTextColor(Color.parseColor("#17352C"));
+        verifyStatusView.setTextSize(15);
+        verifyStatusView.setGravity(Gravity.CENTER);
+        verifyStatusView.setLineSpacing(dp(4), 1f);
+        verifyRoot.addView(verifyStatusView);
+
+        verifyBanView = new TextView(this);
+        verifyBanView.setTextColor(Color.parseColor("#8A2F2A"));
+        verifyBanView.setTextSize(14);
+        verifyBanView.setGravity(Gravity.CENTER);
+        verifyBanView.setLineSpacing(dp(4), 1f);
+        verifyBanView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams banParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        banParams.topMargin = dp(18);
+        verifyRoot.addView(verifyBanView, banParams);
+
+        verifyAppealStateView = new TextView(this);
+        verifyAppealStateView.setTextColor(Color.parseColor("#536B62"));
+        verifyAppealStateView.setTextSize(13);
+        verifyAppealStateView.setGravity(Gravity.CENTER);
+        verifyAppealStateView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams appealStateParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        appealStateParams.topMargin = dp(10);
+        verifyRoot.addView(verifyAppealStateView, appealStateParams);
+
+        verifyContactInput = new EditText(this);
+        verifyContactInput.setHint("微信号 / 手机号 / 邮箱");
+        verifyContactInput.setSingleLine(true);
+        verifyContactInput.setTextSize(14);
+        verifyContactInput.setTextColor(Color.parseColor("#17352C"));
+        verifyContactInput.setHintTextColor(Color.parseColor("#93A59D"));
+        verifyContactInput.setBackgroundColor(Color.WHITE);
+        verifyContactInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        verifyContactInput.setVisibility(View.GONE);
+        LinearLayout.LayoutParams contactParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        contactParams.topMargin = dp(14);
+        verifyRoot.addView(verifyContactInput, contactParams);
+
+        verifyNoteInput = new EditText(this);
+        verifyNoteInput.setHint("请说明需要解除的原因（至少 5 个字）");
+        verifyNoteInput.setTextSize(14);
+        verifyNoteInput.setMaxLines(3);
+        verifyNoteInput.setTextColor(Color.parseColor("#17352C"));
+        verifyNoteInput.setHintTextColor(Color.parseColor("#93A59D"));
+        verifyNoteInput.setBackgroundColor(Color.WHITE);
+        verifyNoteInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        verifyNoteInput.setVisibility(View.GONE);
+        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(76));
+        noteParams.topMargin = dp(8);
+        verifyRoot.addView(verifyNoteInput, noteParams);
+
+        verifyAppealButton = new Button(this);
+        verifyAppealButton.setText("提交解除申请");
+        verifyAppealButton.setAllCaps(false);
+        verifyAppealButton.setTextColor(Color.WHITE);
+        verifyAppealButton.setBackgroundColor(Color.parseColor("#8A2F2A"));
+        verifyAppealButton.setMinHeight(dp(44));
+        verifyAppealButton.setEnabled(false);
+        verifyAppealButton.setVisibility(View.GONE);
+        verifyAppealButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                submitAppeal();
+            }
+        });
+        LinearLayout.LayoutParams appealParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        appealParams.topMargin = dp(12);
+        verifyRoot.addView(verifyAppealButton, appealParams);
+
+        verifyRetryButton = new Button(this);
+        verifyRetryButton.setText("重新验证");
+        verifyRetryButton.setAllCaps(false);
+        verifyRetryButton.setTextColor(Color.WHITE);
+        verifyRetryButton.setBackgroundColor(Color.parseColor("#1F5C4A"));
+        verifyRetryButton.setMinHeight(dp(46));
+        verifyRetryButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                startAppVerification();
+            }
+        });
+        LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        retryParams.topMargin = dp(18);
+        verifyRoot.addView(verifyRetryButton, retryParams);
+
+        verifyDownloadButton = new Button(this);
+        verifyDownloadButton.setText("下载官方版本");
+        verifyDownloadButton.setAllCaps(false);
+        verifyDownloadButton.setTextColor(Color.parseColor("#1F5C4A"));
+        verifyDownloadButton.setBackgroundColor(Color.TRANSPARENT);
+        verifyDownloadButton.setMinHeight(dp(44));
+        verifyDownloadButton.setVisibility(View.GONE);
+        verifyDownloadButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                launchExternalBrowser(officialDownloadUrl);
+            }
+        });
+        LinearLayout.LayoutParams downloadParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        downloadParams.topMargin = dp(8);
+        verifyRoot.addView(verifyDownloadButton, downloadParams);
+
+        TextView footer = new TextView(this);
+        footer.setText("校验失败时不能继续使用");
+        footer.setTextColor(Color.parseColor("#8A9A91"));
+        footer.setTextSize(11);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(0, dp(18), 0, 0);
+        verifyRoot.addView(footer);
+    }
+
+    private int dp(int value) {
+        return Math.round(getResources().getDisplayMetrics().density * value);
+    }
+
+    private void discardWebView() {
+        if (webView == null) return;
+        ViewGroup parent = (ViewGroup) webView.getParent();
+        if (parent != null) parent.removeView(webView);
+        try {
+            webView.removeJavascriptInterface("__native");
+            webView.stopLoading();
+            webView.destroy();
+        } catch (Exception ignored) {
+        }
+        webView = null;
+    }
+
+    private void showWebView() {
+        discardWebView();
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#F6F4EE"));
         webView.setVerticalScrollBarEnabled(false);
         webView.setHorizontalScrollBarEnabled(false);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        WebView.setWebContentsDebuggingEnabled(false);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -86,13 +301,18 @@ public class MainActivity extends Activity {
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setSaveFormData(false);
+        settings.setGeolocationEnabled(false);
         settings.setTextZoom(100);
+        settings.setUserAgentString(USER_AGENT);
         if (Build.VERSION.SDK_INT >= 21) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
@@ -100,10 +320,358 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new Bridge(), "__native");
         webView.setWebViewClient(new LocalClient());
         webView.setWebChromeClient(new LocalChromeClient());
-        setContentView(webView);
-        collectDisplayInfo();
-        applyPerformanceMode();
+        appRoot.removeAllViews();
+        appRoot.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         webView.loadUrl(START_URL);
+    }
+
+    private void startAppVerification() {
+        if (appRoot == null || verificationRunning) return;
+        verificationRunning = true;
+        appVerified = false;
+        appToken = "";
+        officialDownloadUrl = OFFICIAL_OPEN_URL;
+        discardWebView();
+        appRoot.removeAllViews();
+        appRoot.addView(verifyScroll);
+        verifyStatusView.setText("正在验证官方版本…");
+        hideBanUi();
+        verifyRetryButton.setEnabled(false);
+        verifyDownloadButton.setVisibility(View.GONE);
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                verifyOnServer();
+            }
+        }, "jingji-app-verify");
+        thread.start();
+    }
+
+    private void hideBanUi() {
+        if (verifyBanView != null) verifyBanView.setVisibility(View.GONE);
+        if (verifyAppealStateView != null) verifyAppealStateView.setVisibility(View.GONE);
+        if (verifyContactInput != null) verifyContactInput.setVisibility(View.GONE);
+        if (verifyNoteInput != null) verifyNoteInput.setVisibility(View.GONE);
+        if (verifyAppealButton != null) {
+            verifyAppealButton.setVisibility(View.GONE);
+            verifyAppealButton.setEnabled(false);
+            verifyAppealButton.setText("提交解除申请");
+        }
+    }
+
+    private void showBanUi(final JSONObject ban, final String appealNotice) {
+        if (verifyBanView == null) return;
+        String until = formatUtcTime(ban.optString("bannedUntil", ""));
+        String reason = ban.optString("banReason", "");
+        StringBuilder details = new StringBuilder();
+        details.append("该设备已被封禁 24 小时");
+        if (until.length() > 0) details.append("\n结束时间：").append(until);
+        if (reason.length() > 0) details.append("\n原因：").append(reason);
+        verifyBanView.setText(details.toString());
+        verifyBanView.setVisibility(View.VISIBLE);
+        verifyAppealStateView.setVisibility(View.VISIBLE);
+        if (appealNotice != null && appealNotice.length() > 0) {
+            verifyAppealStateView.setText(appealNotice);
+        } else {
+            String status = ban.optString("appealStatus", "none");
+            if ("pending".equals(status)) verifyAppealStateView.setText("解除申请已提交，等待管理员处理。");
+            else if ("rejected".equals(status)) verifyAppealStateView.setText("解除申请未通过，可补充说明后重新提交。");
+            else verifyAppealStateView.setText("如为误判，可填写联系方式后提交解除申请。");
+        }
+        verifyContactInput.setVisibility(View.VISIBLE);
+        verifyNoteInput.setVisibility(View.VISIBLE);
+        verifyAppealButton.setVisibility(View.VISIBLE);
+        verifyAppealButton.setEnabled(true);
+    }
+
+    private String formatUtcTime(String iso) {
+        if (iso == null || iso.length() == 0) return "";
+        try {
+            java.text.SimpleDateFormat parser = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
+            Date date = parser.parse(iso);
+            java.text.SimpleDateFormat out = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm", Locale.CHINA);
+            out.setTimeZone(TimeZone.getDefault());
+            return date == null ? iso : out.format(date);
+        } catch (Exception err) {
+            return iso;
+        }
+    }
+
+    private void submitAppeal() {
+        final String contact = verifyContactInput == null ? "" : verifyContactInput.getText().toString().trim();
+        final String note = verifyNoteInput == null ? "" : verifyNoteInput.getText().toString().trim();
+        if (contact.length() < 3) {
+            Toast.makeText(this, "请填写有效的联系方式", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (note.length() < 5) {
+            Toast.makeText(this, "请说明需要解除的原因", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (verifyAppealButton != null) {
+            verifyAppealButton.setEnabled(false);
+            verifyAppealButton.setText("正在提交…");
+        }
+        if (verifyAppealStateView != null) {
+            verifyAppealStateView.setVisibility(View.VISIBLE);
+            verifyAppealStateView.setText("正在提交解除申请…");
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("deviceId", deviceIdValue());
+                    body.put("contact", contact);
+                    body.put("note", note);
+                    HttpResult response = httpJson(APP_APPEAL_API, "POST", body, 15000);
+                    JSONObject payload = parseJsonObject(response.body);
+                    if (response.status < 200 || response.status >= 300) {
+                        throw new Exception(payload.optString("error", "提交失败，请稍后重试"));
+                    }
+                    final String submittedAt = formatUtcTime(payload.optString("submittedAt", ""));
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (verifyAppealButton != null) {
+                                verifyAppealButton.setEnabled(true);
+                                verifyAppealButton.setText("重新提交解除申请");
+                            }
+                            if (verifyAppealStateView != null) {
+                                verifyAppealStateView.setText("已提交，等待管理员处理" +
+                                        (submittedAt.length() > 0 ? "（" + submittedAt + "）" : ""));
+                            }
+                            Toast.makeText(MainActivity.this, "解除申请已提交", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (final Exception err) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (verifyAppealButton != null) {
+                                verifyAppealButton.setEnabled(true);
+                                verifyAppealButton.setText("提交解除申请");
+                            }
+                            if (verifyAppealStateView != null) {
+                                verifyAppealStateView.setText(err.getMessage() == null ?
+                                        "提交失败，请稍后重试" : err.getMessage());
+                            }
+                        }
+                    });
+                }
+            }
+        }, "jingji-app-appeal").start();
+    }
+
+    private void verifyOnServer() {
+        try {
+            String deviceId = deviceIdValue();
+            JSONObject challengeBody = new JSONObject();
+            challengeBody.put("deviceId", deviceId);
+            HttpResult challengeResponse = httpJson(APP_CHALLENGE_API, "POST", challengeBody, 15000);
+            if (challengeResponse.status < 200 || challengeResponse.status >= 300) {
+                JSONObject payload = parseJsonObject(challengeResponse.body);
+                throw new GuardFailure(
+                        payload.optString("error", "官方校验服务暂不可用，请稍后重试"),
+                        payload.optString("code", ""),
+                        payload.optJSONObject("appRelease"),
+                        payload.optJSONObject("appBan"));
+            }
+            JSONObject challenge = new JSONObject(challengeResponse.body);
+            String challengeId = challenge.optString("challengeId", "");
+            String challengeValue = challenge.optString("challenge", "");
+            JSONObject release = challenge.optJSONObject("appRelease");
+            if (challengeId.length() == 0 || challengeValue.length() == 0) {
+                throw new GuardFailure("官方校验响应不完整，请稍后重试", "", release);
+            }
+
+            PackageInfo packageInfo = getPackageManager().getPackageInfo(
+                    getPackageName(), PackageManager.GET_SIGNATURES);
+            Signature[] signatures = packageInfo.signatures;
+            if (signatures == null || signatures.length == 0) {
+                throw new GuardFailure("无法读取安装包签名，请重新安装官方版本", "app_native_unavailable", release);
+            }
+            String certSha256 = sha256Hex(signatures[0].toByteArray());
+            int versionCode = packageInfo.versionCode;
+            String apkPath = getApplicationInfo().sourceDir;
+            String nativeResult;
+            try {
+                nativeResult = AppGuard.nativeProof(
+                        apkPath, challengeId, challengeValue, deviceId,
+                        getPackageName(), versionCode, certSha256);
+            } catch (Throwable err) {
+                throw new GuardFailure("原生完整性校验不可用，请重新安装官方版本", "app_native_unavailable", release);
+            }
+            if (nativeResult == null || nativeResult.length() != 129 || nativeResult.charAt(64) != '|') {
+                throw new GuardFailure("安装包完整性校验失败，已拒绝进入", "app_integrity_failed", release);
+            }
+            String apkSha256 = nativeResult.substring(0, 64);
+            String proof = nativeResult.substring(65);
+
+            JSONObject verifyBody = new JSONObject();
+            verifyBody.put("challengeId", challengeId);
+            verifyBody.put("challenge", challengeValue);
+            verifyBody.put("packageName", getPackageName());
+            verifyBody.put("versionCode", versionCode);
+            verifyBody.put("apkSha256", apkSha256);
+            verifyBody.put("certSha256", certSha256);
+            verifyBody.put("deviceId", deviceId);
+            verifyBody.put("proof", proof);
+            HttpResult verifyResponse = httpJson(APP_VERIFY_API, "POST", verifyBody, 20000);
+            if (verifyResponse.status < 200 || verifyResponse.status >= 300) {
+                JSONObject payload = parseJsonObject(verifyResponse.body);
+                throw new GuardFailure(
+                        payload.optString("error", "官方版本校验失败，请重新安装官方版本"),
+                        payload.optString("code", ""),
+                        payload.optJSONObject("appRelease"),
+                        payload.optJSONObject("appBan"));
+            }
+            JSONObject result = new JSONObject(verifyResponse.body);
+            String token = result.optString("token", "");
+            if (token.length() < 32) {
+                throw new GuardFailure("官方校验响应不完整，请稍后重试", "", release);
+            }
+            appToken = token;
+            appVerified = true;
+            verificationRunning = false;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (isFinishing() || isDestroyed()) return;
+                    showWebView();
+                }
+            });
+        } catch (GuardFailure err) {
+            finishVerificationFailure(err.getMessage(), err.release, err.appBan);
+        } catch (Throwable err) {
+            finishVerificationFailure("无法连接官方验证服务器，请检查网络后重试", null, null);
+        }
+    }
+
+    private void finishVerificationFailure(String message, JSONObject release, JSONObject ban) {
+        verificationRunning = false;
+        appVerified = false;
+        appToken = "";
+        final String safeMessage = message == null || message.length() == 0
+                ? "官方版本校验失败，请重新安装官方版本" : message;
+        final String downloadUrl = releaseDownloadUrl(release);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (verifyStatusView == null) return;
+                officialDownloadUrl = downloadUrl;
+                if (ban != null) {
+                    verifyStatusView.setText(safeMessage);
+                    showBanUi(ban, "");
+                } else {
+                    hideBanUi();
+                    verifyStatusView.setText("校验未通过，无法继续使用。\n" + safeMessage);
+                }
+                verifyRetryButton.setEnabled(true);
+                verifyDownloadButton.setVisibility(View.VISIBLE);
+            }
+        });
+    }
+
+    private String releaseDownloadUrl(JSONObject release) {
+        String url = release == null ? "" : release.optString("apkUrl", "").trim();
+        if (url.startsWith("/")) url = API_BASE_URL + url;
+        if (url.startsWith("https://") && isAllowedApkUrl(url)) return url;
+        return OFFICIAL_OPEN_URL;
+    }
+
+    private JSONObject parseJsonObject(String text) {
+        try {
+            return text == null || text.length() == 0 ? new JSONObject() : new JSONObject(text);
+        } catch (Exception err) {
+            return new JSONObject();
+        }
+    }
+
+    private String sha256Hex(byte[] data) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] raw = digest.digest(data);
+        StringBuilder builder = new StringBuilder();
+        for (byte item : raw) builder.append(String.format("%02x", item & 0xff));
+        return builder.toString();
+    }
+
+    private HttpResult httpJson(String endpoint, String method, JSONObject body, int readTimeout) throws Exception {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(endpoint);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod(method);
+            connection.setConnectTimeout(12000);
+            connection.setReadTimeout(readTimeout);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("User-Agent", USER_AGENT);
+            if (body != null) {
+                byte[] bytes = body.toString().getBytes("UTF-8");
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(bytes.length);
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                OutputStream output = connection.getOutputStream();
+                try {
+                    output.write(bytes);
+                    output.flush();
+                } finally {
+                    output.close();
+                }
+            }
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 200 && status < 300
+                    ? connection.getInputStream() : connection.getErrorStream();
+            return new HttpResult(status, readText(stream, 512 * 1024));
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private String deviceIdValue() {
+        try {
+            String raw = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (raw == null || raw.length() == 0) raw = "fallback:" + Build.FINGERPRINT + ":" + Build.MODEL;
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest(("jingji-dadan:" + raw).getBytes("UTF-8"));
+            StringBuilder hex = new StringBuilder();
+            for (byte item : bytes) hex.append(String.format("%02x", item & 0xff));
+            return "and-" + hex.toString();
+        } catch (Exception err) {
+            return "and-" + Build.FINGERPRINT.replaceAll("[^A-Za-z0-9_.:-]", "_");
+        }
+    }
+
+    private static class HttpResult {
+        final int status;
+        final String body;
+
+        HttpResult(int status, String body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+
+    private static class GuardFailure extends Exception {
+        final String code;
+        final JSONObject release;
+        final JSONObject appBan;
+
+        GuardFailure(String message, String code, JSONObject release) {
+            this(message, code, release, null);
+        }
+
+        GuardFailure(String message, String code, JSONObject release, JSONObject appBan) {
+            super(message);
+            this.code = code;
+            this.release = release;
+            this.appBan = appBan;
+        }
     }
 
     private void applySystemBars() {
@@ -348,17 +916,22 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String deviceId() {
-            try {
-                String raw = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
-                if (raw == null || raw.length() == 0) raw = "fallback:" + Build.FINGERPRINT + ":" + Build.MODEL;
-                MessageDigest digest = MessageDigest.getInstance("SHA-256");
-                byte[] bytes = digest.digest(("jingji-dadan:" + raw).getBytes("UTF-8"));
-                StringBuilder hex = new StringBuilder();
-                for (byte item : bytes) hex.append(String.format("%02x", item & 0xff));
-                return "and-" + hex.toString();
-            } catch (Exception err) {
-                return "and-" + Build.FINGERPRINT.replaceAll("[^A-Za-z0-9_.:-]", "_");
-            }
+            return deviceIdValue();
+        }
+
+        @JavascriptInterface
+        public String appToken() {
+            return appVerified ? appToken : "";
+        }
+
+        @JavascriptInterface
+        public void retryAppVerify() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    startAppVerification();
+                }
+            });
         }
 
         @JavascriptInterface

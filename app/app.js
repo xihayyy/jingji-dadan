@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '1.6.0';
+  var APP_VERSION = '1.6.1';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -24,7 +24,7 @@
   var UPDATE_INTERVAL = 24 * 60 * 60 * 1000;
   var AUTH_KEY = 'jingji.auth.v1';
   var SYNC_KEY = 'jingji.sync.v1';
-  var SYNC_POLL_MS = 5000;
+  var SYNC_POLL_MS = 60000;
   var API_BASE = '';
   try {
     if (window.__native && typeof window.__native.apiBase === 'function') {
@@ -32,6 +32,79 @@
     }
   } catch (err) {
     API_BASE = '';
+  }
+
+  function hasNativeAppToken() {
+    return !!(window.__native && typeof window.__native.appToken === 'function');
+  }
+
+  function appToken() {
+    if (!hasNativeAppToken()) return '';
+    try {
+      return String(window.__native.appToken() || '').trim();
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function withAppToken(headers) {
+    var next = headers || {};
+    var token = appToken();
+    if (token) next['X-Jingji-App'] = token;
+    return next;
+  }
+
+  var appGuardLocked = false;
+
+  function lockNativeApp(message) {
+    if (appGuardLocked) return;
+    appGuardLocked = true;
+    var host = document.createElement('div');
+    host.id = 'nativeAppGuard';
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#f6f1e7;color:#17352c;' +
+      'font-family:system-ui,-apple-system,"PingFang SC",sans-serif;display:flex;flex-direction:column;' +
+      'align-items:center;justify-content:center;padding:28px;text-align:center;';
+    var title = document.createElement('strong');
+    title.style.cssText = 'font-size:20px;margin-bottom:12px;';
+    title.textContent = '需要验证官方版本';
+    var text = document.createElement('p');
+    text.style.cssText = 'font-size:14px;line-height:1.8;color:#536b62;max-width:300px;margin:0 0 22px;';
+    text.textContent = message || '当前安装包未能通过官方完整性校验。请从官方渠道下载最新版；校验失败时不能继续使用。';
+    host.appendChild(title);
+    host.appendChild(text);
+    var actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:12px;flex-wrap:wrap;justify-content:center;';
+    var retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = '重新验证';
+    retry.style.cssText = 'border:0;border-radius:999px;background:#1f5c4a;color:#fff;padding:11px 20px;font-size:14px;';
+    retry.addEventListener('click', function () {
+      try {
+        if (window.__native && typeof window.__native.retryAppVerify === 'function') {
+          window.__native.retryAppVerify();
+          return;
+        }
+      } catch (err) { /* fall through */ }
+      window.location.reload();
+    });
+    var official = document.createElement('button');
+    official.type = 'button';
+    official.textContent = '获取官方版本';
+    official.style.cssText = 'border:1px solid #1f5c4a;border-radius:999px;background:transparent;color:#1f5c4a;padding:10px 20px;font-size:14px;';
+    official.addEventListener('click', function () {
+      try {
+        if (window.__native && typeof window.__native.openUrl === 'function') {
+          window.__native.openUrl(OPEN_URL);
+          return;
+        }
+      } catch (err) { /* fall through */ }
+      window.location.href = OPEN_URL;
+    });
+    actions.appendChild(retry);
+    actions.appendChild(official);
+    host.appendChild(actions);
+    document.body.innerHTML = '';
+    document.body.appendChild(host);
   }
 
   if (!L) {
@@ -60,6 +133,7 @@
     import: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11"/><path d="m8 11 4 4 4-4"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>',
     trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="m6 7 1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M10 11v6M14 11v6"/></svg>',
     reset: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2.3 5.7"/><path d="M4 5v6h6"/></svg>',
+    chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 10h8M8 13h5"/></svg>',
     info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>'
   };
 
@@ -120,7 +194,8 @@
   var confirmCancelAction = null;
   var meta = {
     deviceRegistrationLimit: 2,
-    guestTrialDays: 3,
+    guestTrialDays: 0,
+    guestUnlimited: true,
     feedbackCategories: ['功能建议', '问题反馈', '账号问题', '认证问题', '违规举报', '其他'],
     badges: []
   };
@@ -128,10 +203,27 @@
   var announcementsLoaded = false;
   var messagesState = { items: [], unreadCount: 0, loading: false, loaded: false, open: false, mailConfigured: false, error: '' };
   var feedbackState = { items: [], loading: false, loaded: false, submitting: false, error: '', open: false, category: '', content: '', contact: '', notice: '', retentionHours: 168 };
-  var verificationState = { items: [], thresholds: {}, loading: false, loaded: false, applying: false, badge: '', error: '', notice: '' };
+  var verificationState = {
+    items: [], thresholds: {}, loading: false, loaded: false, applying: false, badge: '',
+    error: '', notice: '', draftBadge: 'booster', draftScore: '', draftNote: '',
+    draftContact: '', proofImage: '', proofName: '', proofBusy: false
+  };
   var communityState = { section: 'forum', posts: [], loading: false, loaded: false, error: '', openPost: null, replies: [], detailLoading: false, busy: false, composerOpen: false, newTitle: '', newContent: '', replyDraft: '', error: '' };
   var perfState = { supported: [], refreshRates: [], currentRate: 0, mode: '', loading: false, error: '' };
-  var mallState = { applyOpen: false, applying: false, notice: '', error: '', orderProduct: '', orderBusy: false, orderError: '', myOrders: [], ordersLoaded: false, loading: false };
+  var mallState = {
+    applyOpen: false, applying: false, notice: '', error: '',
+    catalog: [], service: null, catalogLoaded: false, catalogLoading: false, catalogError: '', catalogSeq: 0,
+    orderProductId: null, orderProduct: null, orderBusy: false, orderError: '', orderSuccess: null,
+    myOrders: [], ordersLoaded: false, loading: false, ordersError: '',
+    qrProduct: null, qrUrl: '', qrLoading: false, qrError: ''
+  };
+  var supportState = {
+    open: false, threadId: 0, status: 'ai', statusLabel: 'AI 客服', messages: [],
+    lastMessageId: 0, draft: '', loading: false, sending: false, requesting: false,
+    error: '', notice: '', aiEnabled: true, humanRequestedAt: '', level2At: '',
+    contact: { expedite: '', level2: '', level2Online: false, qrPath: '' },
+    pollTimer: null, pollLoading: false
+  };
 
   /* ---------- 基础 ---------- */
   function showToast(message) {
@@ -224,7 +316,7 @@
 
   function guestTrialDays() {
     var days = Number(meta.guestTrialDays);
-    return days > 0 && days <= 365 ? Math.floor(days) : 3;
+    return days > 0 && days <= 365 ? Math.floor(days) : 0;
   }
 
   function guestFirstUse() {
@@ -237,36 +329,25 @@
   }
 
   function guestExpired() {
-    if (isLoggedIn()) return false;
-    return Date.now() - guestFirstUse() >= guestTrialDays() * 24 * 60 * 60 * 1000;
+    return false;
   }
 
   function guestDaysLeft() {
-    var left = guestTrialDays() * 24 * 60 * 60 * 1000 - (Date.now() - guestFirstUse());
-    if (left <= 0) return 0;
-    return Math.max(1, Math.ceil(left / (24 * 60 * 60 * 1000)));
+    return 0;
   }
 
   function guestBlockedMessage() {
-    return '游客体验期已结束。请登录或注册账号后继续记账；现有记录仍可查看和导出备份。';
+    return '该功能需要登录账号后使用。';
   }
 
   function blockIfGuestExpired() {
-    if (!guestExpired()) return false;
-    showToast(guestBlockedMessage());
-    if (ui.tab === 'me') renderMe();
-    return true;
+    return false;
   }
 
   function guestNoticeBanner() {
     if (isLoggedIn()) return '';
-    if (guestExpired()) {
-      return '<div class="guest-banner is-expired"><strong>游客体验期已结束</strong>' +
-        '<span>请登录或注册账号后继续记账；现有记录仍可查看和导出。</span>' +
-        '<button class="text-btn brand" type="button" data-action="switch-me">登录 / 注册</button></div>';
-    }
-    return '<div class="guest-banner"><strong>游客体验中</strong>' +
-      '<span>剩余约 ' + guestDaysLeft() + ' 天 · 登录后可云同步，新账号赠 7 天 VIP。</span>' +
+    return '<div class="guest-banner"><strong>游客模式</strong>' +
+      '<span>本地记账、统计、市场价和导出长期可用；云同步、社区发帖、商城预约和认证需登录。</span>' +
       '<button class="text-btn brand" type="button" data-action="switch-me">登录 / 注册</button></div>';
   }
 
@@ -399,6 +480,7 @@
     var headers = { 'Accept': 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (auth.token) headers['Authorization'] = 'Bearer ' + auth.token;
+    headers = withAppToken(headers);
     var init = { method: method, headers: headers, cache: 'no-store' };
     if (body !== undefined) init.body = JSON.stringify(body);
     return fetch(API_BASE + path, init).then(function (res) {
@@ -410,6 +492,9 @@
           error.status = res.status;
           error.payload = data;
           error.code = (data && data.code) || '';
+          if (error.code && /^app_/.test(error.code) && hasNativeAppToken()) {
+            lockNativeApp('官方版本校验已失效，请重新验证后再使用。');
+          }
           throw error;
         }
         return data || {};
@@ -424,6 +509,30 @@
   function apiErrorText(err) {
     if (err && err.status) return err.message || '请求失败，请稍后再试';
     return '无法连接账号服务器，请检查网络后重试';
+  }
+
+  function apiFetchBlob(path) {
+    var headers = { 'Accept': 'image/*' };
+    if (auth.token) headers['Authorization'] = 'Bearer ' + auth.token;
+    headers = withAppToken(headers);
+    return fetch(API_BASE + path, { method: 'GET', headers: headers, cache: 'no-store' }).then(function (res) {
+      if (res.ok) return res.blob();
+      return res.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (err) { data = null; }
+        var error = new Error((data && data.error) || ('请求失败（' + res.status + '）'));
+        error.status = res.status;
+        error.code = (data && data.code) || '';
+        if (error.code && /^app_/.test(error.code) && hasNativeAppToken()) {
+          lockNativeApp('官方版本校验已失效，请重新验证后再使用。');
+        }
+        throw error;
+      });
+    }, function () {
+      var offlineError = new Error('无法连接服务器');
+      offlineError.offline = true;
+      throw offlineError;
+    });
   }
 
   function agoText(timestamp) {
@@ -485,11 +594,11 @@
     updateSyncUi();
     return fetch(API_BASE + '/api/data', {
       method: 'PUT',
-      headers: {
+      headers: withAppToken({
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         'Authorization': 'Bearer ' + token
-      },
+      }),
       body: payload,
       cache: 'no-store',
       keepalive: payload.length < 15000
@@ -614,7 +723,9 @@
   }
 
   function pollOnce(manual) {
+    if (appGuardLocked) return Promise.resolve();
     if (!isLoggedIn()) return Promise.resolve();
+    if (!manual && (document.hidden || document.visibilityState === 'hidden')) return Promise.resolve();
     if (!manual && hasOpenOverlay()) return Promise.resolve();
     if (sync.pushing || sync.pushTimer) {
       if (manual) return pushState();
@@ -685,17 +796,14 @@
   }
 
   function schedulePoll(delay) {
-    if (!isLoggedIn()) return;
+    if (!isLoggedIn() || appGuardLocked) return;
     if (sync.pollTimer) window.clearTimeout(sync.pollTimer);
     sync.pollTimer = window.setTimeout(function () {
       sync.pollTimer = null;
       if (!isLoggedIn()) return;
-      if (document.hidden) {
-        schedulePoll(15000);
-        return;
-      }
+      if (document.hidden || document.visibilityState === 'hidden') return;
       if (hasOpenOverlay()) {
-        schedulePoll(2000);
+        schedulePoll(30000);
         return;
       }
       if (sync.pushing || sync.pushTimer) {
@@ -703,7 +811,7 @@
         return;
       }
       pollOnce(false).then(function () {
-        if (isLoggedIn()) schedulePoll(SYNC_POLL_MS);
+        if (isLoggedIn() && !appGuardLocked) schedulePoll(SYNC_POLL_MS);
       });
     }, delay);
   }
@@ -764,7 +872,7 @@
               if (token) {
                 fetch(API_BASE + '/api/logout', {
                   method: 'POST',
-                  headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }
+                  headers: withAppToken({ 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' })
                 }).catch(function () {});
               }
               auth = authDefaults();
@@ -909,7 +1017,7 @@
     showToast('已退出登录，本机数据保留');
     fetch(API_BASE + '/api/logout', {
       method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }
+      headers: withAppToken({ 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' })
     }).catch(function () {});
   }
 
@@ -2289,6 +2397,7 @@
     return apiRequest('GET', '/api/meta').then(function (res) {
       if (!res || typeof res !== 'object') return;
       if (Number(res.deviceRegistrationLimit) > 0) meta.deviceRegistrationLimit = Number(res.deviceRegistrationLimit);
+      if (res.guestUnlimited !== undefined) meta.guestUnlimited = !!res.guestUnlimited;
       if (Number(res.guestTrialDays) > 0) meta.guestTrialDays = Number(res.guestTrialDays);
       if (Array.isArray(res.feedbackCategories) && res.feedbackCategories.length) meta.feedbackCategories = res.feedbackCategories;
       if (Array.isArray(res.badges)) meta.badges = res.badges;
@@ -2610,8 +2719,96 @@
     });
   }
 
+  function captureVerificationInputs() {
+    var badge = $('#verifyBadge');
+    var score = $('#verifyScore');
+    var note = $('#verifyNote');
+    var contact = $('#verifyContact');
+    if (badge) verificationState.draftBadge = badge.value || 'booster';
+    if (score) verificationState.draftScore = score.value;
+    if (note) verificationState.draftNote = note.value;
+    if (contact) verificationState.draftContact = contact.value;
+  }
+
+  function compressProofImage(file) {
+    return new Promise(function (resolve, reject) {
+      if (!file) { reject(new Error('请选择证明图片')); return; }
+      if (!/^image\//.test(String(file.type || ''))) {
+        reject(new Error('证明图片只支持 JPG 或 PNG'));
+        return;
+      }
+      if (file.size > 12 * 1024 * 1024) {
+        reject(new Error('证明图片不能超过 12MB'));
+        return;
+      }
+      var reader = new window.FileReader();
+      reader.onerror = function () { reject(new Error('读取证明图片失败')); };
+      reader.onload = function () {
+        var image = new window.Image();
+        image.onerror = function () { reject(new Error('证明图片无法解析')); };
+        image.onload = function () {
+          try {
+            var maxSide = 900;
+            var scale = Math.min(1, maxSide / Math.max(image.width || 1, image.height || 1));
+            var canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round((image.width || 1) * scale));
+            canvas.height = Math.max(1, Math.round((image.height || 1) * scale));
+            var ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('当前设备无法处理图片');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+            var data = canvas.toDataURL('image/jpeg', 0.72);
+            if (data.length > 1000000) data = canvas.toDataURL('image/jpeg', 0.5);
+            if (data.length > 1000000) data = canvas.toDataURL('image/jpeg', 0.35);
+            if (data.length > 1300000) {
+              reject(new Error('图片压缩后仍然太大，请换一张更小的图片'));
+              return;
+            }
+            resolve(data);
+          } catch (err) {
+            reject(err);
+          }
+        };
+        image.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function handleVerificationProof(input) {
+    var file = input.files && input.files[0];
+    if (!file) return;
+    captureVerificationInputs();
+    verificationState.error = '';
+    verificationState.proofBusy = true;
+    verificationState.proofImage = '';
+    verificationState.proofName = file.name || '证明图片';
+    renderVerificationOverlay();
+    compressProofImage(file).then(function (data) {
+      verificationState.proofImage = data;
+      verificationState.proofBusy = false;
+      if (isOpen('verification')) renderVerificationOverlay();
+      showToast('证明图片已处理，可以提交');
+    }).catch(function (err) {
+      verificationState.proofBusy = false;
+      verificationState.proofName = '';
+      verificationState.error = err && err.message ? err.message : '处理证明图片失败';
+      if (isOpen('verification')) renderVerificationOverlay();
+    });
+  }
+
+  function removeVerificationProof() {
+    captureVerificationInputs();
+    verificationState.proofImage = '';
+    verificationState.proofName = '';
+    verificationState.error = '';
+    if (isOpen('verification')) renderVerificationOverlay();
+  }
+
   function renderVerificationOverlay() {
     if (!isOpen('verification')) return;
+    captureVerificationInputs();
     var body = $('#verificationBody');
     if (!body) return;
     var thresholds = verificationState.thresholds || {};
@@ -2631,16 +2828,39 @@
       '<div class="card verify-form">' +
         '<label class="field-block"><span class="field-label">申请等级</span>' +
         '<select class="field-input" id="verifyBadge">' +
-          plans.map(function (plan) { return '<option value="' + esc(plan.key) + '">' + esc(plan.name) + '</option>'; }).join('') +
-          '<option value="admin">管理员（仅限管理员邀请/授权）</option>' +
+          plans.map(function (plan) {
+            return '<option value="' + esc(plan.key) + '"' +
+              (verificationState.draftBadge === plan.key ? ' selected' : '') + '>' +
+              esc(plan.name) + '</option>';
+          }).join('') +
+          '<option value="admin"' + (verificationState.draftBadge === 'admin' ? ' selected' : '') +
+          '>管理员（仅限管理员邀请/授权）</option>' +
         '</select></label>' +
         '<label class="field-block"><span class="field-label">巅峰赛最高分</span>' +
-        '<input class="field-input" id="verifyScore" type="number" min="0" max="10000" inputmode="numeric" placeholder="例如 1800"></label>' +
+        '<input class="field-input" id="verifyScore" type="number" min="0" max="10000" inputmode="numeric" placeholder="例如 1800" value="' +
+          esc(verificationState.draftScore) + '"></label>' +
         '<label class="field-block"><span class="field-label">申请说明（选填；申请管理员必填）</span>' +
-        '<textarea class="field-input" id="verifyNote" rows="3" maxlength="500" placeholder="自己的擅长位置、接单经验或申请理由"></textarea></label>' +
+        '<textarea class="field-input" id="verifyNote" rows="3" maxlength="500" placeholder="自己的擅长位置、接单经验或申请理由">' +
+          esc(verificationState.draftNote) + '</textarea></label>' +
+        '<label class="field-block"><span class="field-label">联系方式（选填，至少与证明图片填写一项）</span>' +
+        '<input class="field-input" id="verifyContact" type="text" maxlength="120" placeholder="微信号、邮箱或手机号" value="' +
+          esc(verificationState.draftContact) + '"></label>' +
+        '<label class="field-block"><span class="field-label">证明图片（选填，JPG / PNG，最大 1MB）</span>' +
+        '<input class="field-input" id="verifyProof" type="file" accept="image/jpeg,image/png">' +
+        '<span class="field-hint">请上传巅峰分数、战绩等证明截图；系统会压缩到约 900px 后保存。</span></label>' +
+        (verificationState.proofBusy
+          ? '<div class="verify-proof-status">正在处理证明图片…</div>'
+          : '') +
+        (verificationState.proofImage
+          ? '<div class="verify-proof-preview"><img src="' + esc(verificationState.proofImage) +
+            '" alt="证明图片预览"><div class="verify-proof-actions"><span>' +
+            esc(verificationState.proofName || '证明图片') +
+            '</span><button class="text-btn danger" type="button" data-action="remove-verification-proof">移除</button></div></div>'
+          : '') +
         '<div class="form-error" id="verifyError" role="alert"' + (verificationState.error ? '' : ' hidden') + '>' + esc(verificationState.error) + '</div>' +
-        '<button class="primary-btn" type="button" data-action="submit-verification"' + (verificationState.applying ? ' disabled' : '') + '>' +
-        (verificationState.applying ? '正在提交…' : '提交认证申请') + '</button>' +
+        '<button class="primary-btn" type="button" data-action="submit-verification"' +
+        (verificationState.applying || verificationState.proofBusy ? ' disabled' : '') + '>' +
+        (verificationState.applying ? '正在提交…' : (verificationState.proofBusy ? '正在处理证明图片…' : '提交认证申请')) + '</button>' +
       '</div>';
     if (verificationState.notice) html = '<div class="notice-inline good">' + esc(verificationState.notice) + '</div>' + html;
     html += '<div class="verify-history"><h3>我的申请记录</h3>';
@@ -2655,6 +2875,8 @@
           '<span class="verify-status">' + esc(statusText[item.status] || '待审核') + '</span></div>' +
           '<p class="field-hint">巅峰赛 ' + esc(item.peakScore || 0) + ' 分 · ' + esc(shortDateTime(item.createdAt)) + '</p>' +
           (item.note ? '<p>说明：' + esc(item.note) + '</p>' : '') +
+          (item.contact ? '<p class="field-hint">联系方式：' + esc(item.contact) + '</p>' : '') +
+          (item.hasProof ? '<p class="field-hint">已上传证明图片</p>' : '') +
           (item.adminNote ? '<div class="feedback-reply"><strong>管理员说明</strong><p>' + esc(item.adminNote) + '</p></div>' : '') +
           '</div>';
       }).join('');
@@ -2665,23 +2887,38 @@
 
   function submitVerification() {
     if (verificationState.applying) return;
-    var badgeEl = $('#verifyBadge');
-    var scoreEl = $('#verifyScore');
-    var noteEl = $('#verifyNote');
-    var badge = badgeEl ? badgeEl.value : 'booster';
-    var score = scoreEl ? Number(scoreEl.value) : 0;
-    var note = noteEl ? noteEl.value : '';
+    captureVerificationInputs();
+    var badge = verificationState.draftBadge || 'booster';
+    var score = Number(verificationState.draftScore || 0);
+    var note = String(verificationState.draftNote || '').trim();
+    var contact = String(verificationState.draftContact || '').trim();
+    var proofImage = String(verificationState.proofImage || '');
     verificationState.error = '';
     if (!isFinite(score) || score < 0 || score > 10000) {
       verificationState.error = '请填写正确的巅峰赛分数';
       setError($('#verifyError'), verificationState.error);
       return;
     }
+    if (!contact && !proofImage) {
+      verificationState.error = '请留下证明图片或联系方式，方便管理员核实';
+      setError($('#verifyError'), verificationState.error);
+      return;
+    }
     verificationState.applying = true;
     renderVerificationOverlay();
-    apiRequest('POST', '/api/verification', { badge: badge, peakScore: Math.round(score), note: note }).then(function () {
+    apiRequest('POST', '/api/verification', {
+      badge: badge,
+      peakScore: Math.round(score),
+      note: note,
+      contact: contact,
+      proofImage: proofImage
+    }).then(function () {
       verificationState.notice = '认证申请已提交，等待管理员审核。审核结果会出现在消息通知里。';
       verificationState.error = '';
+      verificationState.proofImage = '';
+      verificationState.proofName = '';
+      verificationState.draftNote = '';
+      verificationState.draftContact = '';
       return loadVerification();
     }).catch(function (err) {
       verificationState.error = apiErrorText(err);
@@ -2912,33 +3149,99 @@
     });
   }
 
+  function mallServiceInfo() {
+    return mallState.service || { status: 'open', label: '正常营业', note: '', acceptOrders: true };
+  }
+
+  function mallProductById(id) {
+    var target = String(id || '');
+    for (var i = 0; i < mallState.catalog.length; i += 1) {
+      if (String(mallState.catalog[i].id) === target) return mallState.catalog[i];
+    }
+    return null;
+  }
+
+  function mallStatusLabel(status) {
+    return ({ pending: '待处理', paid: '已付款', processing: '处理中', completed: '已完成', handled: '已完成', canceled: '已取消' })[status] || status || '待处理';
+  }
+
   function renderMall() {
     var logged = isLoggedIn();
+    var service = mallServiceInfo();
+    var paused = service.acceptOrders === false || service.status === 'paused';
     var html = announcementBannerHtml();
     html += '<section class="mall-hero card">' +
-      '<div class="mall-hero-head"><span class="mall-hero-mark">先</span><div><h2>超凡先锋商城</h2>' +
-      '<p>商城与代练账本完全分开：商城订单不会写入收入记录。</p></div></div>' +
+      '<div class="mall-hero-head"><span class="mall-hero-mark">鲸</span><div><h2>鲸记商城</h2>' +
+      '<p>王者代练服务与商品，订单和账本分开管理。</p></div></div>' +
+      '<div class="mall-service-row"><span class="mall-service-pill ' + esc(service.status || 'open') + '">' + esc(service.label || '正常营业') + '</span>' +
+        (service.note ? '<span class="mall-service-note">' + esc(service.note) + '</span>' : '') + '</div>' +
       '<div class="mall-gate ' + (logged ? 'is-open' : '') + '">' +
         (logged
-          ? '<strong>已登录 @' + esc(auth.username) + '</strong><span>' + badgeHtml(auth.badge, auth.badgeLabel) + ' 可以下单</span>'
-          : '<strong>商城下单必须注册账号</strong><span>游客可以浏览，登录/注册后才能预约下单。</span>') +
+          ? '<strong>已登录 @' + esc(auth.username) + '</strong><span>' + badgeHtml(auth.badge, auth.badgeLabel) + ' 可以直接下单</span>'
+          : '<strong>游客可以浏览</strong><span>登录后才能下单、查看收款码和订单记录。</span>') +
       '</div>' +
-      (logged ? '' : '<button class="primary-btn" type="button" data-action="open-account">登录 / 注册后下单</button>') +
+      (logged ? '' : '<button class="primary-btn" type="button" data-action="open-account">登录 / 注册</button>') +
     '</section>';
-    html += '<section class="me-section"><div class="section-head"><h2>商品与下单</h2><span class="section-side">商品陆续上架中</span></div>' +
-      '<div class="card mall-product">' +
-        '<div class="mall-product-main"><span class="mall-stock">预约</span><h3>超凡先锋商城预约单</h3>' +
-        '<p>商品正式上架后可预约。下单需注册账号，联系方式和数量会交给管理员。</p></div>' +
-        '<button class="primary-btn small-primary mall-order-btn" type="button" data-action="mall-order" data-product="超凡先锋商城预约单">预约下单</button>' +
-      '</div>' +
-      '<p class="hint-text">当前为商城占位页，具体商品、价格和支付方式后续补充。预约单仅记录联系方式与需求，不产生支付。</p>' +
-      '</section>';
-    html += '<section class="me-section"><div class="section-head"><h2>合作入驻申请</h2>' +
+
+    html += '<section class="me-section"><div class="section-head"><h2>商品与服务</h2>' +
+      '<button class="text-btn brand" type="button" data-action="refresh-mall-catalog">' +
+      (mallState.catalogLoading ? '刷新中…' : '刷新') + '</button></div>';
+    if (!mallState.catalogLoaded && !mallState.catalogError) {
+      html += '<div class="card mall-state-card"><div class="mini-empty">正在加载商品…</div></div>';
+    } else if (mallState.catalogError && !mallState.catalog.length) {
+      html += '<div class="card mall-state-card"><div class="form-error" role="alert">' + esc(mallState.catalogError) + '</div>' +
+        '<button class="ghost-btn" type="button" data-action="refresh-mall-catalog">重新加载</button></div>';
+    } else if (!mallState.catalog.length) {
+      html += '<div class="card mall-state-card"><div class="mini-empty">暂时还没有上架商品，稍后再来看看。</div></div>';
+    } else {
+      html += '<div class="mall-product-list">' + mallState.catalog.map(function (product) {
+        var image = product.imagePath
+          ? '<img src="' + esc(product.imagePath) + '" alt="' + esc(product.name) + '" loading="lazy">'
+          : '<span class="mall-product-placeholder">鲸</span>';
+        var stockTracked = !!product.trackStock;
+        var stockLeft = Math.max(0, Number(product.stock) || 0);
+        var soldOut = stockTracked && stockLeft <= 0;
+        var stockTag = stockTracked
+          ? '<span class="mall-stock-tag' + (soldOut ? ' out' : '') + '">' +
+            (soldOut ? '已售罄' : '库存 ' + stockLeft) + '</span>'
+          : '';
+        var official = product.orderUrl
+          ? '<button class="ghost-btn small-btn" type="button" data-action="mall-open-url" data-url="' + esc(product.orderUrl) + '">官方下单</button>'
+          : '';
+        var pay = product.payUrl
+          ? '<button class="ghost-btn small-btn" type="button" data-action="mall-open-url" data-url="' + esc(product.payUrl) + '">个人付款</button>'
+          : '';
+        var qr = product.qrAvailable
+          ? '<button class="ghost-btn small-btn" type="button" data-action="mall-show-qr" data-id="' + esc(product.id) + '">收款码</button>'
+          : '';
+        return '<article class="mall-product-card card">' +
+          '<div class="mall-product-media">' + image + '</div>' +
+          '<div class="mall-product-main">' +
+            '<div class="mall-product-title"><h3>' + esc(product.name) + '</h3>' +
+              '<span class="mall-price">' + L.money(product.priceCents) + '<small>/' + esc(product.unit || '件') + '</small></span></div>' +
+            (stockTag ? '<div class="mall-product-stock">' + stockTag + '</div>' : '') +
+            (product.description ? '<p class="mall-product-desc">' + esc(product.description) + '</p>' : '') +
+            '<div class="mall-product-actions">' +
+              '<button class="primary-btn small-primary" type="button" data-action="mall-order" data-id="' + esc(product.id) + '"' +
+                (paused || soldOut ? ' disabled' : '') + '>' + (paused ? '暂停接单' : (soldOut ? '已售罄' : '立即下单')) + '</button>' + official + pay + qr +
+            '</div>' +
+          '</div>' +
+        '</article>';
+      }).join('') + '</div>';
+      if (mallState.catalogError) {
+        html += '<div class="form-error" role="alert">' + esc(mallState.catalogError) + '</div>';
+      }
+    }
+    if (paused) {
+      html += '<p class="hint-text">商城当前暂停接单' + (service.note ? '：' + esc(service.note) : '') + '。可以先浏览商品，恢复后再下单。</p>';
+    }
+    html += '</section>';
+
+    html += '<section class="me-section"><div class="section-head"><h2>合作入驻</h2>' +
       '<button class="text-btn brand" type="button" data-action="toggle-mall-apply">' +
-      (mallState.applyOpen ? '收起' : '申请合作入驻') + '</button></div>' +
+      (mallState.applyOpen ? '收起' : '申请合作') + '</button></div>' +
       '<div class="card mall-apply-card">' +
-        '<p class="hint-text">商家、工作室、供货或服务合作请留下联系方式。提交后由管理员在管理端查看，管理员主动联系。' +
-        (logged ? '' : ' 你可以先登录再申请，方便管理员核对账号。') + '</p>' +
+        '<p class="hint-text">商家、工作室、供货或服务合作请留下联系方式，管理员会主动联系。</p>' +
         (mallState.notice ? '<div class="notice-inline good">' + esc(mallState.notice) + '</div>' : '') +
         (mallState.error ? '<div class="form-error" role="alert">' + esc(mallState.error) + '</div>' : '') +
         (mallState.applyOpen
@@ -2954,40 +3257,85 @@
             '<label class="field-block"><span class="field-label">合作说明（选填）</span>' +
             '<textarea class="field-input" id="mallApplyNote" rows="3" maxlength="500" placeholder="介绍你的业务、商品或合作意向"></textarea></label>' +
             '<button class="primary-btn" type="button" data-action="submit-mall-apply"' + (mallState.applying ? ' disabled' : '') + '>' +
-            (mallState.applying ? '正在提交…' : '提交合作入驻申请') + '</button>'
+            (mallState.applying ? '正在提交…' : '提交合作申请') + '</button>'
           : '') +
       '</div></section>';
+
     if (logged) {
-      html += '<section class="me-section"><div class="section-head"><h2>我的商城订单</h2></div>' +
+      html += '<section class="me-section"><div class="section-head"><h2>我的订单</h2>' +
+        '<button class="text-btn brand" type="button" data-action="refresh-mall-orders">刷新</button></div>' +
         '<div class="card mall-orders">';
-      if (!mallState.ordersLoaded) {
+      if (mallState.ordersError && !mallState.myOrders.length) {
+        html += '<div class="form-error" role="alert">' + esc(mallState.ordersError) + '</div>';
+      } else if (!mallState.ordersLoaded) {
         html += '<div class="mini-empty">正在加载订单…</div>';
       } else if (!mallState.myOrders.length) {
-        html += '<div class="mini-empty">还没有预约单。点击上方「预约下单」即可提交。</div>';
+        html += '<div class="mini-empty">还没有订单，选一个商品下单吧。</div>';
       } else {
         html += mallState.myOrders.map(function (order) {
-          return '<div class="mall-order-row"><div><strong>' + esc(order.product) + '</strong>' +
-            '<span>' + esc(order.quantity) + ' 件 · ' + esc(shortDateTime(order.createdAt)) + '</span>' +
-            '<span class="mall-order-contact">联系：' + esc(order.contact) + '</span></div>' +
-            '<span class="mall-order-status">' + (order.status === 'handled' ? '已处理' : '待处理') + '</span></div>';
+          var status = order.status || 'pending';
+          return '<div class="mall-order-row">' +
+            '<div class="mall-order-main">' +
+              '<div class="mall-order-top"><strong>' + esc(order.product) + '</strong>' +
+                '<span class="mall-order-status ' + esc(status) + '">' + esc(order.statusLabel || mallStatusLabel(status)) + '</span></div>' +
+              '<span>订单号 ' + esc(order.orderNo || '—') + '</span>' +
+              '<span>' + esc(order.quantity) + ' × ' + L.money(order.priceCents || 0) + ' · 合计 ' + L.money(order.totalCents || 0) + '</span>' +
+              '<span class="mall-order-contact">联系：' + esc(order.contact || '—') + '</span>' +
+              (order.note ? '<span class="mall-order-contact">备注：' + esc(order.note) + '</span>' : '') +
+              (order.adminNote ? '<span class="mall-order-admin-note">管理员备注：' + esc(order.adminNote) + '</span>' : '') +
+              '<span class="mall-order-time">' + esc(shortDateTime(order.createdAt)) + '</span>' +
+            '</div>' +
+          '</div>';
         }).join('');
       }
       html += '</div></section>';
     }
+
     $('#mallContent').innerHTML = html;
+    if (!mallState.catalogLoaded && !mallState.catalogLoading && !mallState.catalogError) loadMallCatalog();
     if (logged && !mallState.ordersLoaded && !mallState.loading) loadMallOrders();
+  }
+
+  function loadMallCatalog(force) {
+    if (mallState.catalogLoading) return Promise.resolve();
+    if (!force && mallState.catalogLoaded) return Promise.resolve();
+    var seq = ++mallState.catalogSeq;
+    mallState.catalogLoading = true;
+    mallState.catalogError = '';
+    if (ui.tab === 'mall') renderMall();
+    return apiRequest('GET', '/api/mall/catalog').then(function (res) {
+      if (seq !== mallState.catalogSeq) return;
+      mallState.catalogLoading = false;
+      mallState.catalogLoaded = true;
+      mallState.catalog = Array.isArray(res && res.items) ? res.items : [];
+      if (res && res.service) mallState.service = res.service;
+      if (ui.tab === 'mall') renderMall();
+    }).catch(function (err) {
+      if (seq !== mallState.catalogSeq) return;
+      mallState.catalogLoading = false;
+      mallState.catalogError = apiErrorText(err);
+      if (ui.tab === 'mall') renderMall();
+    });
+  }
+
+  function refreshMallCatalog() {
+    if (mallState.catalogLoading) return;
+    loadMallCatalog(true);
   }
 
   function loadMallOrders() {
     if (!isLoggedIn() || mallState.loading) return Promise.resolve();
     mallState.loading = true;
+    mallState.ordersError = '';
     return apiRequest('GET', '/api/mall/orders/mine').then(function (res) {
       mallState.myOrders = Array.isArray(res && res.items) ? res.items : [];
-      mallState.ordersLoaded = true;
       mallState.loading = false;
-    }).catch(function () {
       mallState.ordersLoaded = true;
+      if (res && res.service) mallState.service = res.service;
+    }).catch(function (err) {
       mallState.loading = false;
+      mallState.ordersLoaded = true;
+      mallState.ordersError = apiErrorText(err);
     }).then(function () {
       if (ui.tab === 'mall') renderMall();
     });
@@ -3028,78 +3376,518 @@
     });
   }
 
-  function startMallOrder(product) {
+  function startMallOrder(id) {
     if (!isLoggedIn()) {
-      showToast('商城下单必须注册账号，请先登录或注册');
+      showToast('请先登录后下单');
       switchTab('me');
       var input = $('#acctUser');
       if (input) { try { input.focus(); } catch (err) { /* ignore */ } }
       return;
     }
-    mallState.orderProduct = product || '超凡先锋商城预约单';
+    var product = mallProductById(id);
+    if (!product) { showToast('商品不存在或已下架'); return; }
+    if (product.trackStock && Number(product.stock) <= 0) {
+      showToast('该商品已售罄');
+      return;
+    }
+    var service = mallServiceInfo();
+    if (service.acceptOrders === false || service.status === 'paused') {
+      showToast('商城当前暂停接单');
+      return;
+    }
+    var profile = profileOf();
+    mallState.orderProduct = product;
+    mallState.orderProductId = product.id;
+    mallState.orderQty = '1';
+    mallState.orderContact = profile.wechatId || (profile.emails && profile.emails[0]) || '';
+    mallState.orderNote = '';
     mallState.orderError = '';
+    mallState.orderSuccess = null;
     openOverlay('mallOrder');
     renderMallOrderOverlay();
+  }
+
+  function mallOrderSheetTitle(text) {
+    var title = $('#mallOrderTitle');
+    if (title) title.textContent = text;
   }
 
   function renderMallOrderOverlay() {
     if (!isOpen('mallOrder')) return;
     var body = $('#mallOrderBody');
     if (!body) return;
-    var profile = profileOf();
-    var contact = (profile.wechatId || (profile.emails && profile.emails[0]) || '');
-    body.innerHTML = '<p class="field-hint">这是商城预约单，不会写入代练账本。商城商品正式上架后管理员会联系你。</p>' +
-      '<div class="card mall-order-item"><strong>' + esc(mallState.orderProduct || '超凡先锋商城预约单') + '</strong>' +
-      '<span class="field-hint">下单账号：@' + esc(auth.username) + '</span></div>' +
-      '<label class="field-block"><span class="field-label">数量</span>' +
-      '<input class="field-input" id="mallOrderQty" type="number" min="1" max="999" inputmode="numeric" value="1"></label>' +
+    if (mallState.orderSuccess) {
+      var done = mallState.orderSuccess;
+      mallOrderSheetTitle('下单成功');
+      body.innerHTML = '<div class="mall-success">' +
+        '<div class="mall-success-mark">✓</div>' +
+        '<h3>订单已提交</h3>' +
+        '<p class="field-hint">管理员会在管理端查看并联系你，请保留订单号。</p>' +
+        '<div class="mall-success-facts">' +
+          '<div><span>订单号</span><strong>' + esc(done.orderNo || '—') + '</strong></div>' +
+          '<div><span>商品</span><strong>' + esc(done.product || '') + '</strong></div>' +
+          '<div><span>数量</span><strong>' + esc(done.quantity || 1) + '</strong></div>' +
+          '<div><span>合计</span><strong>' + L.money(done.totalCents || 0) + '</strong></div>' +
+          '<div><span>下单时间</span><strong>' + esc(shortDateTime(done.createdAt)) + '</strong></div>' +
+          '<div><span>状态</span><strong>' + esc(done.statusLabel || mallStatusLabel(done.status)) + '</strong></div>' +
+        '</div>' +
+        '<button class="primary-btn" type="button" data-action="mall-order-close">完成</button>' +
+        '</div>';
+      return;
+    }
+    var product = mallState.orderProduct;
+    if (!product) { body.innerHTML = '<div class="mini-empty">商品已失效，请关闭后重新选择。</div>'; return; }
+    var service = mallServiceInfo();
+    var paused = service.acceptOrders === false || service.status === 'paused';
+    var soldOut = product.trackStock && Number(product.stock) <= 0;
+    var availableQty = product.trackStock
+      ? Math.max(0, Math.min(999, Math.floor(Number(product.stock) || 0)))
+      : 999;
+    mallOrderSheetTitle('确认订单');
+    var quantity = availableQty > 0
+      ? Math.max(1, Math.min(availableQty, Math.floor(Number(mallState.orderQty) || 1)))
+      : 1;
+    var contact = mallState.orderContact || '';
+    body.innerHTML = '<p class="field-hint">下单账号 @' + esc(auth.username) + ' · 订单不会写入代练账本。</p>' +
+      '<div class="card mall-order-item"><strong>' + esc(product.name) + '</strong>' +
+        '<span class="field-hint">' + L.money(product.priceCents) + ' / ' + esc(product.unit || '件') + '</span></div>' +
+      (product.trackStock
+        ? '<div class="mall-order-stock">当前库存 <strong>' + esc(Number(product.stock) || 0) + '</strong> ' + esc(product.unit || '件') + '</div>'
+        : '') +
+      '<label class="field-block"><span class="field-label">数量（1–' + (product.trackStock ? availableQty : 999) + '）</span>' +
+        '<input class="field-input" id="mallOrderQty" type="number" min="1" max="' + (product.trackStock ? availableQty : 999) + '" inputmode="numeric" value="' + esc(quantity) + '"' + (soldOut ? ' disabled' : '') + '></label>' +
       '<label class="field-block"><span class="field-label">联系方式（必填）</span>' +
-      '<input class="field-input" id="mallOrderContact" type="text" maxlength="120" placeholder="微信号 / 手机号 / 邮箱" value="' + esc(contact) + '"></label>' +
+        '<input class="field-input" id="mallOrderContact" type="text" maxlength="120" placeholder="微信号 / 手机号 / 邮箱" value="' + esc(contact) + '"></label>' +
       '<label class="field-block"><span class="field-label">备注（选填）</span>' +
-      '<textarea class="field-input" id="mallOrderNote" rows="3" maxlength="500" placeholder="想要的服务或商品说明"></textarea></label>' +
+        '<textarea class="field-input" id="mallOrderNote" rows="3" maxlength="500" placeholder="想要的服务或商品说明">' + esc(mallState.orderNote || '') + '</textarea></label>' +
+      '<div class="mall-order-total"><span>合计</span><strong id="mallOrderTotal">' + L.money((Number(product.priceCents) || 0) * quantity) + '</strong></div>' +
       '<div class="form-error" id="mallOrderError" role="alert"' + (mallState.orderError ? '' : ' hidden') + '>' + esc(mallState.orderError || '') + '</div>' +
-      '<button class="primary-btn" type="button" data-action="submit-mall-order"' + (mallState.orderBusy ? ' disabled' : '') + '>' +
-      (mallState.orderBusy ? '正在提交…' : '提交预约单') + '</button>';
+      (paused ? '<div class="notice-inline">商城当前暂停接单，请稍后再下单。</div>' : '') +
+      (soldOut ? '<div class="notice-inline">该商品已售罄，请稍后再来看看。</div>' : '') +
+      '<button class="primary-btn" type="button" data-action="submit-mall-order"' + (mallState.orderBusy || paused || soldOut ? ' disabled' : '') + '>' +
+        (mallState.orderBusy ? '正在提交…' : (soldOut ? '已售罄' : '提交订单')) + '</button>';
+  }
+
+  function updateMallOrderTotal() {
+    var qtyEl = $('#mallOrderQty');
+    var totalEl = $('#mallOrderTotal');
+    if (!qtyEl || !totalEl || !mallState.orderProduct) return;
+    var quantity = Math.max(1, Math.min(999, Math.floor(Number(qtyEl.value) || 1)));
+    totalEl.textContent = L.money((Number(mallState.orderProduct.priceCents) || 0) * quantity);
   }
 
   function submitMallOrder() {
-    if (mallState.orderBusy) return;
+    if (mallState.orderBusy || !mallState.orderProduct) return;
     var qtyEl = $('#mallOrderQty');
     var contactEl = $('#mallOrderContact');
     var noteEl = $('#mallOrderNote');
     var quantity = Number(qtyEl && qtyEl.value || 1);
     var contact = String(contactEl && contactEl.value || '').trim();
     var note = String(noteEl && noteEl.value || '').trim();
+    mallState.orderQty = String(quantity || '1');
+    mallState.orderContact = contact;
+    mallState.orderNote = note;
     mallState.orderError = '';
     if (!isFinite(quantity) || quantity < 1 || quantity > 999 || Math.floor(quantity) !== quantity) {
       mallState.orderError = '数量需为 1–999 的整数';
-      setError($('#mallOrderError'), mallState.orderError);
+      renderMallOrderOverlay();
+      return;
+    }
+    if (mallState.orderProduct.trackStock && quantity > Number(mallState.orderProduct.stock)) {
+      mallState.orderError = '库存仅剩 ' + Math.max(0, Number(mallState.orderProduct.stock) || 0) + ' ' +
+        (mallState.orderProduct.unit || '件') + '，请减少数量';
+      renderMallOrderOverlay();
       return;
     }
     if (contact.length < 3) {
       mallState.orderError = '请填写有效的联系方式';
-      setError($('#mallOrderError'), mallState.orderError);
+      renderMallOrderOverlay();
       return;
     }
     mallState.orderBusy = true;
     renderMallOrderOverlay();
     apiRequest('POST', '/api/mall/orders', {
-      product: mallState.orderProduct, quantity: quantity, contact: contact, note: note
+      productId: mallState.orderProduct.id, quantity: quantity, contact: contact, note: note
     }).then(function (res) {
       mallState.orderBusy = false;
-      closeOverlay('mallOrder');
-      mallState.myOrders.unshift({
-        id: res && res.id, product: mallState.orderProduct, quantity: quantity,
-        contact: contact, note: note, status: 'pending', createdAt: res && res.createdAt || new Date().toISOString()
-      });
-      mallState.ordersLoaded = true;
+      mallState.orderError = '';
+      mallState.orderSuccess = res || {};
+      mallState.ordersLoaded = false;
+      if (res && res.stockTracked && mallState.orderProduct) {
+        var stockLeft = Number(res.stockLeft);
+        if (isFinite(stockLeft)) mallState.orderProduct.stock = Math.max(0, stockLeft);
+      }
+      renderMallOrderOverlay();
       if (ui.tab === 'mall') renderMall();
-      showToast('预约单已提交，管理员会在管理端查看');
+      loadMallOrders();
+      loadMallCatalog(true);
+      showToast('下单成功，订单号 ' + ((res && res.orderNo) || '已生成'));
     }).catch(function (err) {
       mallState.orderBusy = false;
       mallState.orderError = apiErrorText(err);
+      if (err && err.code === 'mall_paused') {
+        mallState.service = { status: 'paused', label: '暂停接单', note: '', acceptOrders: false };
+      }
       renderMallOrderOverlay();
+      if (ui.tab === 'mall') renderMall();
     });
+  }
+
+  function openMallQr(id) {
+    if (!isLoggedIn()) {
+      showToast('登录后才能查看收款码');
+      switchTab('me');
+      return;
+    }
+    var product = mallProductById(id);
+    if (!product || !product.qrAvailable) { showToast('该商品暂未上传收款码'); return; }
+    revokeMallQr();
+    mallState.qrProduct = product;
+    mallState.qrUrl = '';
+    mallState.qrLoading = true;
+    mallState.qrError = '';
+    openOverlay('mallQr');
+    renderMallQrOverlay();
+    apiFetchBlob('/api/mall/products/' + encodeURIComponent(String(product.id)) + '/qr').then(function (blob) {
+      if (!isOpen('mallQr') || !mallState.qrProduct || String(mallState.qrProduct.id) !== String(product.id)) {
+        if (blob && blob.size === 0) { /* ignore */ }
+        return;
+      }
+      mallState.qrUrl = URL.createObjectURL(blob);
+      mallState.qrLoading = false;
+      renderMallQrOverlay();
+    }).catch(function (err) {
+      if (!isOpen('mallQr') || !mallState.qrProduct || String(mallState.qrProduct.id) !== String(product.id)) return;
+      mallState.qrLoading = false;
+      mallState.qrError = apiErrorText(err);
+      renderMallQrOverlay();
+    });
+  }
+
+  function revokeMallQr() {
+    if (mallState.qrUrl) {
+      try { URL.revokeObjectURL(mallState.qrUrl); } catch (err) { /* ignore */ }
+    }
+    mallState.qrUrl = '';
+  }
+
+  function renderMallQrOverlay() {
+    if (!isOpen('mallQr')) return;
+    var body = $('#mallQrBody');
+    if (!body) return;
+    var product = mallState.qrProduct;
+    var title = $('#mallQrTitle');
+    if (title && product) title.textContent = '收款码 · ' + product.name;
+    if (mallState.qrLoading) {
+      body.innerHTML = '<div class="mini-empty">正在读取收款码…</div>';
+    } else if (mallState.qrError) {
+      body.innerHTML = '<div class="form-error" role="alert">' + esc(mallState.qrError) + '</div>' +
+        '<button class="ghost-btn" type="button" data-action="mall-show-qr" data-id="' + esc(product ? product.id : '') + '">重试</button>';
+    } else if (mallState.qrUrl) {
+      body.innerHTML = '<div class="mall-qr-view"><img src="' + esc(mallState.qrUrl) + '" alt="' + esc(product ? product.name : '商品') + '收款码"></div>' +
+        '<p class="field-hint">付款前请核对收款方。付款完成后可在“我的订单”查看状态。</p>' +
+        '<button class="primary-btn" type="button" data-action="mall-order" data-id="' + esc(product ? product.id : '') + '">下单登记</button>';
+    } else {
+      body.innerHTML = '<div class="mini-empty">暂无收款码。</div>';
+    }
+  }
+
+  /* ---------- 在线客服 ---------- */
+  function supportTime(value) {
+    var text = shortDateTime(value);
+    return text.length > 16 ? text.slice(5) : text;
+  }
+
+  function supportMessageHtml(message) {
+    var role = message.role || 'ai';
+    if (role === 'system') {
+      return '<div class="support-msg system"><p>' + esc(message.content || '') + '</p></div>';
+    }
+    var who = ({ user: '我', admin: '人工客服', ai: 'AI 客服' })[role] || '客服';
+    return '<div class="support-msg ' + esc(role) + '"><div class="support-msg-head">' + who +
+      '<time>' + esc(supportTime(message.createdAt)) + '</time></div><p>' + esc(message.content || '') + '</p></div>';
+  }
+
+  function supportStatusHtml() {
+    var status = supportState.status || 'ai';
+    var labels = { ai: 'AI 客服', waiting: '等待人工', level2: '二级处理', human: '人工处理中', closed: '已关闭' };
+    var hints = {
+      ai: 'AI 会先回答；需要管理员处理时可以转人工。',
+      waiting: '已转人工客服，请稍候，管理员会尽快回复。',
+      level2: '等待时间较长，已升级为二级处理，管理员仍会回复你。',
+      human: '人工客服正在处理，请留在本页面查看回复。',
+      closed: '会话已关闭。发送新消息会重新开始咨询。'
+    };
+    var canHuman = status === 'ai' || status === 'closed';
+    return '<div class="support-status-row"><span class="support-chip ' + esc(status) + '">' + esc(supportState.statusLabel || labels[status] || status) + '</span>' +
+      (canHuman
+        ? '<button class="ghost-btn small-btn" type="button" data-action="support-human"' + (supportState.requesting ? ' disabled' : '') + '>' +
+          (supportState.requesting ? '请求中…' : '转人工客服') + '</button>'
+        : '') +
+      '</div><p class="support-status-hint">' + esc(hints[status] || '') + '</p>';
+  }
+
+  function supportContactFrom(res) {
+    var contact = res && res.contact;
+    if (!contact || typeof contact !== 'object') return supportState.contact;
+    return {
+      expedite: String(contact.expedite || ''),
+      level2: String(contact.level2 || ''),
+      level2Online: !!contact.level2Online,
+      qrPath: String(contact.qrPath || '')
+    };
+  }
+
+  function supportContactHtml() {
+    var contact = supportState.contact || {};
+    var qr = String(contact.qrPath || '/support-contact-qr.png');
+    if (qr.indexOf('?') < 0) qr += '?v=1.6.1';
+    var html = '';
+    if (contact.expedite) {
+      html += '<section class="support-contact-card">' +
+        '<div class="support-contact-head"><strong>加快处理问题</strong><span class="support-contact-badge">联系方式</span></div>' +
+        '<div class="support-contact-body">' +
+          '<img class="support-contact-qr" src="' + esc(qr) + '" alt="加快处理问题企业微信二维码" loading="lazy">' +
+          '<p>' + esc(contact.expedite) + '</p>' +
+        '</div></section>';
+    }
+    var escalated = supportState.status === 'level2' ||
+      (supportState.status === 'human' && supportState.level2At);
+    if (escalated && contact.level2) {
+      if (contact.level2Online) {
+        html += '<section class="support-contact-card level2">' +
+          '<div class="support-contact-head"><strong>二级人工客服</strong><span class="support-contact-badge online">已上线</span></div>' +
+          '<div class="support-contact-body">' +
+            '<img class="support-contact-qr" src="' + esc(qr) + '" alt="二级人工客服企业微信二维码" loading="lazy">' +
+            '<p>' + esc(contact.level2) + '</p>' +
+          '</div></section>';
+      } else {
+        html += '<section class="support-contact-card level2 offline">' +
+          '<div class="support-contact-head"><strong>二级人工客服</strong><span class="support-contact-badge offline">已下班</span></div>' +
+          '<p class="support-contact-off">二级人工客服当前已下班，请先留言，上线后会继续处理。</p>' +
+        '</section>';
+      }
+    }
+    return '<div class="support-contact-grid" id="supportContactBox"' + (html ? '' : ' hidden') + '>' + html + '</div>';
+  }
+
+  function scrollSupportChat(force) {
+    var box = $('#supportMessages');
+    if (!box) return;
+    if (force || box.scrollHeight - box.scrollTop - box.clientHeight < 90) {
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+
+  function renderSupportOverlay() {
+    if (!isOpen('support')) return;
+    var body = $('#supportBody');
+    if (!body) return;
+    var messages = supportState.messages || [];
+    body.innerHTML = '<div id="supportStatusBox">' + supportStatusHtml() + '</div>' +
+      supportContactHtml() +
+      '<div class="support-chat" id="supportMessages">' +
+        (messages.length
+          ? messages.map(supportMessageHtml).join('')
+          : '<div class="support-msg ai"><div class="support-msg-head">AI 客服</div><p>你好，我是鲸记·打单客服。可以咨询账号、认证、商城或记账问题。</p></div>') +
+      '</div>' +
+      (supportState.error ? '<div class="form-error" role="alert">' + esc(supportState.error) + '</div>' : '') +
+      '<div class="support-composer">' +
+        '<textarea class="field-input" id="supportInput" rows="2" maxlength="2000" placeholder="输入问题，例如：怎么转人工客服？">' + esc(supportState.draft || '') + '</textarea>' +
+        '<button class="primary-btn" type="button" data-action="support-send"' + (supportState.sending ? ' disabled' : '') + '>' +
+        (supportState.sending ? '发送中…' : '发送') + '</button>' +
+      '</div>' +
+      '<p class="field-hint">游客也可咨询；登录后会话会绑定账号。请勿发送密码、验证码或支付密码。</p>';
+    var box = $('#supportMessages');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+
+  function updateSupportUi(newMessages) {
+    if (!supportState.open || !isOpen('support')) return;
+    var statusBox = $('#supportStatusBox');
+    if (statusBox) statusBox.innerHTML = supportStatusHtml();
+    var contactBox = $('#supportContactBox');
+    if (contactBox) contactBox.outerHTML = supportContactHtml();
+    if (newMessages) {
+      var box = $('#supportMessages');
+      if (box) {
+        box.innerHTML = supportState.messages.map(supportMessageHtml).join('');
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+  }
+
+  function supportCanPoll() {
+    return supportState.open && isOpen('support') && !document.hidden &&
+      (supportState.status === 'waiting' || supportState.status === 'level2' || supportState.status === 'human');
+  }
+
+  function clearSupportPoll() {
+    if (supportState.pollTimer) {
+      window.clearTimeout(supportState.pollTimer);
+      supportState.pollTimer = null;
+    }
+  }
+
+  function scheduleSupportPoll() {
+    clearSupportPoll();
+    if (!supportCanPoll() || supportState.pollLoading || supportState.sending || supportState.requesting) return;
+    supportState.pollTimer = window.setTimeout(function () {
+      supportState.pollTimer = null;
+      if (!supportCanPoll()) return;
+      loadSupportThread(false, true);
+    }, 4000);
+  }
+
+  function loadSupportThread(initial, quiet) {
+    if (!supportState.open) return Promise.resolve();
+    if (!initial && (supportState.pollLoading || supportState.loading)) return Promise.resolve();
+    if (!initial && (supportState.sending || supportState.requesting)) return Promise.resolve();
+    var path = '/api/support/thread?clientId=' + encodeURIComponent(getDeviceId());
+    if (!initial && supportState.lastMessageId) path += '&after=' + encodeURIComponent(String(supportState.lastMessageId));
+    if (initial) supportState.loading = true;
+    else supportState.pollLoading = true;
+    return apiRequest('GET', path).then(function (res) {
+      supportState.loading = false;
+      supportState.pollLoading = false;
+      if (!supportState.open) return;
+      var incoming = Array.isArray(res && res.messages) ? res.messages : [];
+      supportState.threadId = Number(res && res.threadId) || 0;
+      supportState.status = String(res && res.status || 'ai');
+      supportState.statusLabel = String(res && res.statusLabel || '');
+      supportState.aiEnabled = res && res.aiEnabled !== false;
+      supportState.contact = supportContactFrom(res);
+      supportState.humanRequestedAt = String(res && res.humanRequestedAt || '');
+      supportState.level2At = String(res && res.level2At || '');
+      var hadMessages = supportState.messages.length;
+      if (initial) {
+        supportState.messages = incoming.slice();
+      } else if (incoming.length) {
+        var seen = {};
+        supportState.messages.forEach(function (m) { if (m && m.id) seen[String(m.id)] = true; });
+        incoming.forEach(function (m) { if (!m || !m.id || !seen[String(m.id)]) supportState.messages.push(m); });
+      }
+      if (supportState.messages.length) {
+        var last = supportState.messages[supportState.messages.length - 1];
+        if (last && last.id) supportState.lastMessageId = Number(last.id) || supportState.lastMessageId;
+      }
+      supportState.error = '';
+      if (initial) renderSupportOverlay();
+      else updateSupportUi(incoming.length > 0 || hadMessages === 0);
+      scheduleSupportPoll();
+    }).catch(function (err) {
+      supportState.loading = false;
+      supportState.pollLoading = false;
+      if (!supportState.open) return;
+      if (!quiet) {
+        supportState.error = apiErrorText(err);
+        renderSupportOverlay();
+      } else {
+        scheduleSupportPoll();
+      }
+    });
+  }
+
+  function openSupport() {
+    clearSupportPoll();
+    supportState.open = true;
+    supportState.threadId = 0;
+    supportState.status = 'ai';
+    supportState.statusLabel = 'AI 客服';
+    supportState.messages = [];
+    supportState.lastMessageId = 0;
+    supportState.draft = '';
+    supportState.loading = false;
+    supportState.sending = false;
+    supportState.requesting = false;
+    supportState.error = '';
+    supportState.notice = '';
+    supportState.pollLoading = false;
+    supportState.humanRequestedAt = '';
+    supportState.level2At = '';
+    supportState.contact = { expedite: '', level2: '', level2Online: false, qrPath: '' };
+    openOverlay('support');
+    renderSupportOverlay();
+    loadSupportThread(true, false);
+  }
+
+  function sendSupportMessage() {
+    if (supportState.sending || supportState.loading) return;
+    var input = $('#supportInput');
+    var content = String(input ? input.value : supportState.draft || '').trim();
+    supportState.draft = content;
+    if (!content) { showToast('请输入消息内容'); return; }
+    if (content.length > 2000) { showToast('消息最多 2000 个字'); return; }
+    supportState.sending = true;
+    supportState.error = '';
+    renderSupportOverlay();
+    apiRequest('POST', '/api/support/messages', { clientId: getDeviceId(), content: content }).then(function (res) {
+      supportState.sending = false;
+      supportState.draft = '';
+      supportState.threadId = Number(res && res.threadId) || supportState.threadId;
+      supportState.status = String(res && res.status || 'ai');
+      supportState.statusLabel = String(res && res.statusLabel || '');
+      supportState.aiEnabled = res && res.aiEnabled !== false;
+      supportState.contact = supportContactFrom(res);
+      supportState.messages = Array.isArray(res && res.messages) ? res.messages.slice() : supportState.messages;
+      if (supportState.messages.length) {
+        var last = supportState.messages[supportState.messages.length - 1];
+        if (last && last.id) supportState.lastMessageId = Number(last.id) || supportState.lastMessageId;
+      }
+      supportState.humanRequestedAt = String(res && res.humanRequestedAt || '');
+      supportState.level2At = String(res && res.level2At || '');
+      supportState.error = '';
+      renderSupportOverlay();
+      scheduleSupportPoll();
+      var next = $('#supportInput');
+      if (next) { try { next.focus(); } catch (err) { /* ignore */ } }
+    }).catch(function (err) {
+      supportState.sending = false;
+      supportState.error = apiErrorText(err);
+      renderSupportOverlay();
+    });
+  }
+
+  function requestSupportHuman() {
+    if (supportState.requesting || supportState.sending) return;
+    var input = $('#supportInput');
+    if (input) supportState.draft = String(input.value || '');
+    supportState.requesting = true;
+    supportState.error = '';
+    updateSupportUi(false);
+    apiRequest('POST', '/api/support/human', { clientId: getDeviceId() }).then(function (res) {
+      supportState.requesting = false;
+      supportState.threadId = Number(res && res.threadId) || supportState.threadId;
+      supportState.status = String(res && res.status || 'waiting');
+      supportState.statusLabel = String(res && res.statusLabel || '');
+      supportState.aiEnabled = res && res.aiEnabled !== false;
+      supportState.contact = supportContactFrom(res);
+      supportState.messages = Array.isArray(res && res.messages) ? res.messages.slice() : supportState.messages;
+      if (supportState.messages.length) {
+        var last = supportState.messages[supportState.messages.length - 1];
+        if (last && last.id) supportState.lastMessageId = Number(last.id) || supportState.lastMessageId;
+      }
+      supportState.humanRequestedAt = String(res && res.humanRequestedAt || '');
+      supportState.level2At = String(res && res.level2At || '');
+      supportState.error = '';
+      updateSupportUi(true);
+      scheduleSupportPoll();
+      showToast('已提交人工客服请求');
+    }).catch(function (err) {
+      supportState.requesting = false;
+      supportState.error = apiErrorText(err);
+      renderSupportOverlay();
+    });
+  }
+
+  function closeSupport() {
+    clearSupportPoll();
+    supportState.open = false;
+    supportState.loading = false;
+    supportState.sending = false;
+    supportState.requesting = false;
+    supportState.pollLoading = false;
+    closeOverlay('support');
   }
 
   function performanceSupported() {
@@ -3366,7 +4154,13 @@
     html += performanceSectionHtml();
     html += '<section class="me-section">' +
       '<div class="section-head"><h2>反馈与建议</h2></div>' +
-      '<div class="card list-card"><button class="action-row" type="button" data-action="open-feedback">' +
+      '<div class="card list-card">' +
+        '<button class="action-row" type="button" data-action="open-support">' +
+        '<span class="action-icon">' + ICONS.chat + '</span>' +
+        '<span class="action-info"><span class="action-title">在线客服</span>' +
+        '<span class="action-sub">AI 客服先答复，必要时转人工</span></span>' +
+        '<span class="action-chevron">' + ICONS.chevron + '</span></button>' +
+        '<button class="action-row" type="button" data-action="open-feedback">' +
         '<span class="action-icon">' + ICONS.info + '</span>' +
         '<span class="action-info"><span class="action-title">提交反馈 / 查看回复</span>' +
         '<span class="action-sub">问题反馈、功能建议、账号或认证问题</span></span>' +
@@ -4571,6 +5365,18 @@
     } else if (name === 'feedback') {
       closeOverlay('feedback');
       feedbackState.open = false;
+    } else if (name === 'support') {
+      closeSupport();
+    } else if (name === 'mallQr') {
+      closeOverlay('mallQr');
+      revokeMallQr();
+      mallState.qrProduct = null;
+      mallState.qrLoading = false;
+      mallState.qrError = '';
+    } else if (name === 'mallOrder') {
+      closeOverlay('mallOrder');
+      mallState.orderSuccess = null;
+      mallState.orderError = '';
     }
     else closeOverlay(name);
   }
@@ -4591,6 +5397,8 @@
     if (isOpen('forgot')) { handleClose('forgot'); return true; }
     if (isOpen('feedback')) { handleClose('feedback'); return true; }
     if (isOpen('verification')) { handleClose('verification'); return true; }
+    if (isOpen('support')) { handleClose('support'); return true; }
+    if (isOpen('mallQr')) { handleClose('mallQr'); return true; }
     if (isOpen('mallOrder')) { handleClose('mallOrder'); return true; }
     if (isOpen('record')) { requestCloseRecord(); return true; }
     if (isOpen('query')) { closeOverlay('query'); return true; }
@@ -4637,6 +5445,7 @@
     else if (action === 'submit-feedback') submitFeedback();
     else if (action === 'open-verification') openVerification();
     else if (action === 'submit-verification') submitVerification();
+    else if (action === 'remove-verification-proof') removeVerificationProof();
     else if (action === 'open-post') openCommunityPost(trigger && trigger.getAttribute('data-post-id'));
     else if (action === 'community-back') backToCommunityList();
     else if (action === 'create-post') submitCommunityPost();
@@ -4646,8 +5455,19 @@
     else if (action === 'refresh-community') { communityState.loaded = false; communityState.error = ''; loadCommunityPosts(); }
     else if (action === 'toggle-mall-apply') toggleMallApply();
     else if (action === 'submit-mall-apply') submitMallApplication();
-    else if (action === 'mall-order') startMallOrder(trigger && trigger.getAttribute('data-product'));
+    else if (action === 'refresh-mall-catalog') refreshMallCatalog();
+    else if (action === 'refresh-mall-orders') loadMallOrders();
+    else if (action === 'mall-open-url') {
+      var mallUrl = trigger && trigger.getAttribute('data-url');
+      if (mallUrl && /^https:\/\//i.test(mallUrl)) openExternalUrl(mallUrl);
+    }
+    else if (action === 'mall-show-qr') openMallQr(trigger && trigger.getAttribute('data-id'));
+    else if (action === 'mall-order') startMallOrder(trigger && trigger.getAttribute('data-id'));
+    else if (action === 'mall-order-close') handleClose('mallOrder');
     else if (action === 'submit-mall-order') submitMallOrder();
+    else if (action === 'open-support') openSupport();
+    else if (action === 'support-send') sendSupportMessage();
+    else if (action === 'support-human') requestSupportHuman();
     else if (action === 'open-account') { switchTab('me'); var acct = $('#acctUser'); if (acct) { try { acct.focus(); } catch (err) { /* ignore */ } } }
     else if (action === 'switch-me') switchTab('me');
     else if (action === 'open-web') openExternalUrl(meta.webUrl || (PUBLIC_BASE_URL + '/'));
@@ -4791,6 +5611,21 @@
     overlays.feedback = $('#feedbackOverlay');
     overlays.verification = $('#verificationOverlay');
     overlays.mallOrder = $('#mallOrderOverlay');
+    overlays.mallQr = $('#mallQrOverlay');
+    overlays.support = $('#supportOverlay');
+
+    var mallOrderBody = $('#mallOrderBody');
+    if (mallOrderBody) mallOrderBody.addEventListener('input', function (event) {
+      if (event.target && event.target.id === 'mallOrderQty') updateMallOrderTotal();
+    });
+    var supportBody = $('#supportBody');
+    if (supportBody) supportBody.addEventListener('input', function (event) {
+      if (event.target && event.target.id === 'supportInput') supportState.draft = event.target.value;
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) clearSupportPoll();
+      else if (supportState.open && isOpen('support')) scheduleSupportPoll();
+    });
 
     $('#fabAdd').addEventListener('click', function () { openRecord(null); });
     $('#btnGoSettings').addEventListener('click', function () { switchTab('me'); });
@@ -4961,6 +5796,10 @@
         handleProfileAvatarFile(e.target);
         return;
       }
+      if (e.target && e.target.id === 'verifyProof') {
+        handleVerificationProof(e.target);
+        return;
+      }
       if (!e.target || e.target.id !== 'autoUpdateToggle') return;
       safeStorageSet(AUTO_UPDATE_KEY, e.target.checked ? '1' : '0');
       if (e.target.checked) maybeAutoCheckUpdates();
@@ -5073,6 +5912,10 @@
   }
 
   function init() {
+    if (hasNativeAppToken() && !appToken()) {
+      lockNativeApp('当前安装包未能通过官方完整性校验。请从官方渠道下载最新版；校验失败时不能继续使用。');
+      return;
+    }
     restoreAuth();
     state = loadState();
     if (!state.users.some(function (user) { return user.id === ui.lastUser; })) {
@@ -5083,7 +5926,14 @@
     bindEvents();
     window.__onBack = handleBack;
     window.__onUpdateResult = handleNativeUpdateResult;
-    switchTab('ledger');
+    var entryTab = '';
+    try {
+      if (window.URLSearchParams) {
+        var params = new URLSearchParams(window.location.search || '');
+        entryTab = String(params.get('tab') || '');
+      }
+    } catch (err) { entryTab = ''; }
+    switchTab(entryTab === 'mall' ? 'mall' : 'ledger');
     refreshPerformanceState();
     loadMeta();
     loadAnnouncements();

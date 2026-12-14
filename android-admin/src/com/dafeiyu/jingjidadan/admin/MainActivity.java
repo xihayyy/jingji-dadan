@@ -1,10 +1,15 @@
 package com.dafeiyu.jingjidadan.admin;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.telephony.TelephonyManager;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -20,6 +25,10 @@ import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.lang.reflect.Method;
+
 public class MainActivity extends Activity {
 
     private static final String ADMIN_URL = "https://jingji-dadan.go.altare.global/admin/";
@@ -27,6 +36,7 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ProgressBar progressBar;
+    private static final int PHONE_PERMISSION_REQUEST = 731;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,7 +69,7 @@ public class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         try {
-            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.02");
+            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.03");
         } catch (Exception ignored) {
         }
 
@@ -78,6 +88,51 @@ public class MainActivity extends Activity {
 
         setContentView(frame);
         webView.loadUrl(ADMIN_URL);
+        requestPhonePermissionOnce();
+    }
+
+    private void requestPhonePermissionOnce() {
+        if (Build.VERSION.SDK_INT < 23) return;
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences("admin_device", MODE_PRIVATE);
+        if (prefs.getBoolean("phone_permission_asked", false)) return;
+        prefs.edit().putBoolean("phone_permission_asked", true).apply();
+        requestPermissions(new String[]{Manifest.permission.READ_PHONE_STATE},
+                PHONE_PERMISSION_REQUEST);
+    }
+
+    private String readImei(TelephonyManager manager, int slot) {
+        if (manager == null) return "";
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                Method method = manager.getClass().getMethod("getImei", int.class);
+                Object value = method.invoke(manager, slot);
+                return value == null ? "" : String.valueOf(value);
+            }
+            if (slot == 0 && Build.VERSION.SDK_INT < 26) {
+                String value = manager.getDeviceId();
+                return value == null ? "" : value;
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    private void injectDeviceIdentity() {
+        if (webView == null) return;
+        try {
+            TelephonyManager manager = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+            JSONObject device = new JSONObject();
+            device.put("imei1", readImei(manager, 0));
+            device.put("imei2", readImei(manager, 1));
+            String model = Build.MODEL == null ? "" : Build.MODEL;
+            device.put("model", model);
+            webView.evaluateJavascript("window.__adminDevice=" + device.toString() + ";", null);
+        } catch (Exception ignored) {
+        }
     }
 
     private int dpToPx(int dp) {
@@ -132,6 +187,12 @@ public class MainActivity extends Activity {
                     response.getStatusCode() >= 400) {
                 showErrorPage("管理服务返回 HTTP " + response.getStatusCode());
             }
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            super.onPageFinished(view, url);
+            injectDeviceIdentity();
         }
     }
 
@@ -202,6 +263,14 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PHONE_PERMISSION_REQUEST) {
+            injectDeviceIdentity();
+        }
     }
 
     @Override

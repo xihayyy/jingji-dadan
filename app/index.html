@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="鲸记·打单">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="manifest" href="manifest.webmanifest?v=1.6.0">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1.6.0">
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=1.6.0">
+  <link rel="manifest" href="manifest.webmanifest?v=1.6.1">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1.6.1">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=1.6.1">
   <title>鲸记·打单</title>
-  <link rel="stylesheet" href="style.css?v=1.6.0">
+  <link rel="stylesheet" href="style.css?v=1.6.1">
 </head>
 <body>
   <div id="app">
@@ -508,16 +508,42 @@
     </section>
   </div>
 
-  <!-- 商城预约下单 -->
+  <!-- 商城下单 -->
   <div class="overlay" id="mallOrderOverlay" aria-hidden="true">
     <div class="overlay-backdrop" data-close="mallOrder"></div>
     <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="mallOrderTitle">
       <header class="sheet-head">
         <button class="text-btn" type="button" data-close="mallOrder">关闭</button>
-        <h2 id="mallOrderTitle">商城预约下单</h2>
+        <h2 id="mallOrderTitle">确认订单</h2>
         <span class="head-spacer"></span>
       </header>
       <div class="sheet-body" id="mallOrderBody"></div>
+    </section>
+  </div>
+
+  <!-- 商城收款码 -->
+  <div class="overlay" id="mallQrOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="mallQr"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="mallQrTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="mallQr">关闭</button>
+        <h2 id="mallQrTitle">收款码</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="mallQrBody"></div>
+    </section>
+  </div>
+
+  <!-- 在线客服 -->
+  <div class="overlay" id="supportOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="support"></div>
+    <section class="sheet support-sheet" role="dialog" aria-modal="true" aria-labelledby="supportTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="support">关闭</button>
+        <h2 id="supportTitle">在线客服</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="supportBody"></div>
     </section>
   </div>
 
@@ -601,7 +627,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="importFile" accept=".json,application/json" hidden>
 
-  <script src="logic.js?v=1.6.0"></script>
-  <script src="app.js?v=1.6.0"></script>
+  <script src="logic.js?v=1.6.1"></script>
+  <script src="app.js?v=1.6.1"></script>
 </body>
 </html>

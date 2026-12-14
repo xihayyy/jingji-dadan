@@ -89,6 +89,27 @@ function createMock() {
       id: 21, userId: 2, product: '超凡先锋商城预约单', quantity: 2, contact: 'wx-kai-2026',
       note: '晚上联系', status: 'pending', createdAt: now, handledAt: '',
       user: { id: 2, username: '阿凯', role: 'user', badge: 'gold', badgeLabel: '黄金打手' }
+    }],
+    ownerToken: 'B'.repeat(43),
+    supportSettings: {
+      ok: true, aiEnabled: true, aiConfigured: false, humanWaitSeconds: 600,
+      contact: {
+        expedite: '加急处理：企业微信扫码并发送订单号',
+        level2: '二级客服：企业微信扫码并说明二级工单',
+        level2Online: false,
+        qrPath: '/support-contact-qr.png'
+      }
+    },
+    supportThreads: [{
+      id: 41, status: 'level2', statusLabel: '二级处理中', guest: true,
+      clientHash: 'abcdef1234', level2Only: true,
+      createdAt: now, updatedAt: now, humanRequestedAt: now, level2At: now,
+      user: null,
+      lastMessage: { role: 'user', content: '问题一直没解决', createdAt: now },
+      messages: [
+        { id: 1, role: 'user', content: '问题一直没解决', createdAt: now },
+        { id: 2, role: 'system', content: '已升级为二级处理', createdAt: now }
+      ]
     }]
   };
 
@@ -114,6 +135,13 @@ function createMock() {
       }
       if (body && body.username === 'norm' && body.password === 'norm123') {
         return respond(200, { ok: true, token: mock.token, username: 'norm', role: 'user' });
+      }
+      if (body && body.username === 'owner_test' && body.password === 'admin123'
+          && body.wechat === 'owner_wechat_test' && body.qqEmail === 'owner_test@example.com'
+          && body.phoneLast4 === '2468') {
+        return respond(200, {
+          ok: true, token: mock.ownerToken, username: 'owner_test', role: 'admin'
+        });
       }
       return respond(401, { error: '用户名或密码不对' });
     }
@@ -292,11 +320,62 @@ function createMock() {
       const id = Number(pathname.split('/')[4]);
       mock.mallOrders.forEach((item) => {
         if (item.id === id) {
-          item.status = body && body.status === 'handled' ? 'handled' : 'pending';
-          item.handledAt = item.status === 'handled' ? now : '';
+          item.status = body && body.status ? String(body.status) : 'pending';
+          item.statusLabel = {
+            pending: '待处理', paid: '已付款', processing: '处理中',
+            completed: '已完成', canceled: '已取消'
+          }[item.status] || item.status;
+          item.handledAt = item.status === 'completed' ? now : '';
         }
       });
       return respond(200, { ok: true });
+    }
+    if (pathname === '/api/admin/support/settings') {
+      const authHeader = String(
+        (init.headers && (init.headers.Authorization || init.headers.authorization)) || ''
+      );
+      const isOwner = authHeader.indexOf(mock.ownerToken) >= 0;
+      if (method === 'GET') {
+        return respond(200, Object.assign({}, mock.supportSettings, { canManageLevel2: isOwner }));
+      }
+      if (method === 'POST') {
+        const contactKeys = ['expediteContact', 'level2Contact', 'level2Online'];
+        if (contactKeys.some((key) => Object.prototype.hasOwnProperty.call(body || {}, key)) && !isOwner) {
+          return respond(403, { error: '人工客服联系方式与上下线仅限指定负责人账号设置' });
+        }
+        if (body && Object.prototype.hasOwnProperty.call(body, 'expediteContact')) {
+          mock.supportSettings.contact.expedite = String(body.expediteContact || '');
+        }
+        if (body && Object.prototype.hasOwnProperty.call(body, 'level2Contact')) {
+          mock.supportSettings.contact.level2 = String(body.level2Contact || '');
+        }
+        if (body && Object.prototype.hasOwnProperty.call(body, 'level2Online')) {
+          mock.supportSettings.contact.level2Online = !!body.level2Online;
+        }
+        if (body && Object.prototype.hasOwnProperty.call(body, 'aiEnabled')) {
+          mock.supportSettings.aiEnabled = !!body.aiEnabled;
+        }
+        return respond(200, Object.assign({}, mock.supportSettings, { canManageLevel2: isOwner }));
+      }
+    }
+    if (method === 'GET' && pathname === '/api/admin/support/threads') {
+      const authHeader = String(
+        (init.headers && (init.headers.Authorization || init.headers.authorization)) || ''
+      );
+      const isOwner = authHeader.indexOf(mock.ownerToken) >= 0;
+      return respond(200, {
+        ok: true, items: mock.supportThreads, counts: { level2: 1, active: 1 },
+        aiEnabled: true, aiConfigured: false, humanWaitSeconds: 600, canManageLevel2: isOwner
+      });
+    }
+    if (method === 'GET' && pathname === '/api/admin/support/threads/41') {
+      const authHeader = String(
+        (init.headers && (init.headers.Authorization || init.headers.authorization)) || ''
+      );
+      const isOwner = authHeader.indexOf(mock.ownerToken) >= 0;
+      return respond(200, Object.assign({}, mock.supportThreads[0], {
+        level2Only: true, canReply: isOwner
+      }));
     }
     return respond(404, { error: '接口不存在' });
   };
@@ -623,12 +702,80 @@ async function main() {
     assert.match(el(d, '#mallArea').textContent, /数量 2/);
     assert.match(el(d, '#mallArea').textContent, /晚上联系/);
     assert.match(el(d, '#mallArea').textContent, /下单账号：.*@阿凯/);
-    click(d, '#mallArea [data-action="mall-order-handle"][data-id="21"]');
-    await waitFor(() => mock.mallOrders[0].status === 'handled');
-    await waitFor(() => /恢复待处理/.test(el(d, '#mallArea').textContent));
+    const orderSelect = d.querySelector('#mallArea [data-order-status="21"]');
+    assert.ok(orderSelect);
+    orderSelect.value = 'completed';
+    orderSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await waitFor(() => mock.mallOrders[0].status === 'completed');
+    await waitFor(() => /已完成/.test(el(d, '#mallArea').textContent));
     const orderCall = mock.calls.filter((call) => call.method === 'POST' && /mall-orders\/21\/handle$/.test(call.url)).pop();
     assert.ok(orderCall);
-    assert.equal(orderCall.body.status, 'handled');
+    assert.equal(orderCall.body.status, 'completed');
+    dom.window.close();
+  });
+
+  await test('管理端人工客服：其他管理员只读且不能回复二级会话', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-action="switch-view"][data-view="support"]');
+    await waitFor(() => d.querySelector('#supportArea') && /问题一直没解决/.test(el(d, '#supportArea').textContent));
+
+    click(d, '#supportTabs [data-action="support-tab"][data-tab="contacts"]');
+    await waitFor(() => /加快处理问题联系方式/.test(el(d, '#supportArea').textContent));
+    assert.match(el(d, '#supportArea').textContent, /指定负责人账号/);
+    assert.doesNotMatch(el(d, '#supportArea').textContent, /owner_test/);
+    assert.equal(el(d, '#supportExpediteContact').disabled, true);
+    assert.equal(el(d, '#supportLevel2Contact').disabled, true);
+    assert.equal(d.querySelector('[data-action="support-level2-online"]'), null);
+    assert.equal(d.querySelector('[data-action="support-save-contacts"]'), null);
+    assert.match(el(d, '#supportArea').textContent, /不能修改人工客服设置/);
+
+    click(d, '#supportTabs [data-action="support-tab"][data-tab="threads"]');
+    await waitFor(() => d.querySelector('#supportArea [data-action="support-open-thread"]'));
+    click(d, '#supportArea [data-action="support-open-thread"]');
+    await waitFor(() => /仅限指定负责人账号/.test(el(d, '#supportArea').textContent));
+    assert.equal(d.querySelector('#supportReply'), null);
+    assert.match(el(d, '#supportArea').textContent, /不能回复或关闭/);
+    dom.window.close();
+  });
+
+  await test('管理端人工客服：指定账号可上线、下班、保存联系方式并回复二级会话', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'owner_test');
+    setInput(w, '#loginPass', 'admin123');
+    setInput(w, '#loginWechat', 'owner_wechat_test');
+    setInput(w, '#loginEmail', 'owner_test@example.com');
+    setInput(w, '#loginPhone4', '2468');
+    click(d, '#loginBtn');
+    await waitFor(() => !el(d, '#appView').hidden && d.querySelector('#main'));
+    click(d, '[data-action="switch-view"][data-view="support"]');
+    await waitFor(() => d.querySelector('#supportArea'));
+    click(d, '#supportTabs [data-action="support-tab"][data-tab="contacts"]');
+    await waitFor(() => d.querySelector('#supportExpediteContact'));
+    assert.equal(el(d, '#supportExpediteContact').disabled, false);
+    assert.ok(d.querySelector('[data-action="support-level2-online"][data-online="1"]'));
+
+    click(d, '[data-action="support-level2-online"][data-online="1"]');
+    await waitFor(() => mock.supportSettings.contact.level2Online === true);
+    await waitFor(() => /已上线/.test(el(d, '#supportArea').textContent));
+    assert.match(el(d, '#toast').textContent, /已上线/);
+
+    setInput(w, '#supportExpediteContact', '加急处理：请扫码添加企业微信');
+    setInput(w, '#supportLevel2Contact', '二级人工客服：请扫码并说明二级工单');
+    click(d, '[data-action="support-save-contacts"]');
+    await waitFor(() => mock.supportSettings.contact.expedite === '加急处理：请扫码添加企业微信');
+    await waitFor(() => mock.supportSettings.contact.level2 === '二级人工客服：请扫码并说明二级工单');
+
+    click(d, '#supportTabs [data-action="support-tab"][data-tab="threads"]');
+    await waitFor(() => d.querySelector('#supportArea [data-action="support-open-thread"]'));
+    click(d, '#supportArea [data-action="support-open-thread"]');
+    await waitFor(() => d.querySelector('#supportReply'));
+    assert.ok(d.querySelector('[data-action="support-close-thread"]'));
     dom.window.close();
   });
 

@@ -146,7 +146,7 @@ async function main() {
     assert.match(el(d, '#ledgerContent').textContent, /本月还没有打单记录/);
     assert.equal(d.querySelectorAll('#ledgerContent .filter-chip').length, 3);
     click(d, '[data-tab="market"]');
-    assert.equal(d.querySelectorAll('.price-item').length, 17);
+    assert.equal(d.querySelectorAll('.price-item').length, 14);
     assert.match(el(d, '#marketContent').textContent, /万战/);
     assert.match(el(d, '#marketContent').textContent, /标类/);
     click(d, '[data-tab="me"]');
@@ -167,11 +167,11 @@ async function main() {
     click(d, '#recUsers [data-user-id="u2"]');
     click(d, '#recProjectBtn');
     assert.ok(el(d, '#marketPickerOverlay').classList.contains('open'));
-    click(d, '#marketPickerBody [data-pick-price="p_default_4"]');
+    click(d, '#marketPickerBody [data-pick-price="p_std2_4"]');
     assert.equal(el(d, '#recProjectLabel').textContent, '排位上星 · 星耀');
-    assert.match(el(d, '#recRefCard').textContent, /¥10–25 \/星/);
+    assert.match(el(d, '#recRefCard').textContent, /¥1\.5–2 \/星/);
     setInput(w, '#recQty', '5');
-    assert.match(el(d, '#recRefCard').textContent, /¥87\.50/);
+    assert.match(el(d, '#recRefCard').textContent, /¥8\.75/);
 
     click(d, '#recAmountBtn');
     pressCalc(d, ['3', '0', '+', '6']);
@@ -330,7 +330,7 @@ async function main() {
   await test('市场价可自定义添加、修改和删除', () => {
     const { dom, d, w } = createApp(seedState());
     click(d, '[data-tab="market"]');
-    assert.equal(d.querySelectorAll('.price-item').length, 17);
+    assert.equal(d.querySelectorAll('.price-item').length, 14);
     click(d, '#btnAddPrice');
     setInput(w, '#pmService', '自定义项目');
     setInput(w, '#pmRank', '自定义段位');
@@ -346,7 +346,7 @@ async function main() {
     assert.equal(el(d, '#pmMaxResult').textContent, '¥18.00');
     click(d, '#pmSave');
     let state = stored(w);
-    assert.equal(state.prices.length, 18);
+    assert.equal(state.prices.length, 15);
     const added = state.prices[state.prices.length - 1];
     assert.equal(added.service, '自定义项目');
     assert.equal(added.rank, '自定义段位');
@@ -365,7 +365,7 @@ async function main() {
     click(d, '#pmDelete');
     click(d, '#confirmOk');
     state = stored(w);
-    assert.equal(state.prices.length, 17);
+    assert.equal(state.prices.length, 14);
     assert.ok(!state.prices.some((p) => p.id === added.id));
     dom.window.close();
   });
@@ -498,7 +498,7 @@ async function main() {
     click(d, '#confirmOk');
     after = stored(w);
     assert.equal(after.users[0].name, '接单人A');
-    assert.equal(after.prices.length, 17);
+    assert.equal(after.prices.length, 14);
     assert.equal(after.coupons.length, 7);
     assert.equal(after.records.length, 0);
     dom.window.close();
@@ -508,7 +508,7 @@ async function main() {
     const { dom, d, w } = createApp(seedState());
     click(d, '#fabAdd');
     click(d, '#recProjectBtn');
-    click(d, '#marketPickerBody [data-pick-price="p_default_14"]');
+    click(d, '#marketPickerBody [data-pick-price="p_std2_14"]');
     click(d, '#recAmountBtn');
     pressCalc(d, ['1']);
     pressCalc(d, ['ok']);
@@ -603,7 +603,7 @@ async function main() {
 
     const saved = stored(w);
     assert.equal(saved.records.length, 2);
-    assert.equal(saved.prices.length, 18);
+    assert.equal(saved.prices.length, 15);
     const rec = saved.records.find((r) => r.id !== 'old1');
     assert.equal(rec.userId, newUser.id);
     assert.equal(rec.channelType, '公共频道');
@@ -873,7 +873,7 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v1\.6\.0/);
+    assert.match(el(d, '#meContent').textContent, /v1\.6\.1/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
@@ -963,19 +963,35 @@ async function main() {
     dom.window.close();
   });
 
-  await test('六个独立模块：商城在第三位且游客下单会跳转登录', () => {
-    const { dom, d } = createApp(null, (win) => { installFetch(win); });
+  await test('六个独立模块：商城在第三位且游客下单会跳转登录', async () => {
+    const { dom, d } = createApp(null, (win) => {
+      installFetch(win, (call) => {
+        if (call.method === 'GET' && call.url === '/api/mall/catalog') {
+          return {
+            ok: true,
+            service: { status: 'open', label: '正常营业', note: '', acceptOrders: true },
+            items: [{
+              id: 1, name: '测试商品', description: '', priceCents: 100, unit: '件',
+              imagePath: '', orderUrl: '', payUrl: '', qrAvailable: false, active: true,
+              trackStock: false, stock: 0, stockStatus: 'unlimited', category: ''
+            }]
+          };
+        }
+        return {};
+      });
+    });
     const tabs = Array.from(d.querySelectorAll('.tab-btn')).map((node) => node.getAttribute('data-tab'));
     assert.deepEqual(tabs, ['ledger', 'stats', 'mall', 'community', 'market', 'me']);
     click(d, '[data-tab="mall"]');
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
-    assert.match(el(d, '#mallContent').textContent, /商城与代练账本完全分开/);
-    assert.match(el(d, '#mallContent').textContent, /商城下单必须注册账号/);
+    assert.match(el(d, '#mallContent').textContent, /订单和账本分开管理/);
+    assert.match(el(d, '#mallContent').textContent, /登录后才能下单/);
     assert.match(el(d, '#mallContent').textContent, /合作入驻申请/);
     assert.doesNotMatch(el(d, '#ledgerContent').textContent, /预约下单/);
+    await waitFor(() => d.querySelector('#mallContent [data-action="mall-order"]'));
     click(d, '#mallContent [data-action="mall-order"]');
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'me');
-    assert.match(el(d, '#toast').textContent, /商城下单必须注册账号/);
+    assert.match(el(d, '#toast').textContent, /请先登录后下单/);
     click(d, '[data-tab="community"]');
     assert.doesNotMatch(el(d, '#communityContent').textContent, /预约下单/);
     assert.match(el(d, 'header').textContent, /鲸记/);
@@ -1012,15 +1028,58 @@ async function main() {
     dom.window.close();
   });
 
-  await test('游客体验到期后阻止新增记账但现有页面仍可查看', () => {
+  await test('在线客服展示内置加急联系方式，二级处理后展示二级客服联系方式', async () => {
+    const contact = {
+      expedite: '加急处理：请扫码添加企业微信并发送订单号',
+      level2: '二级人工客服：请扫码添加企业微信并说明二级工单',
+      level2Online: true,
+      qrPath: '/support-contact-qr.png'
+    };
+    const { dom, d, w } = createApp(null, (win) => {
+      installFetch(win, (call) => {
+        if (call.url.startsWith('/api/support/thread')) {
+          return {
+            ok: true, threadId: 0, status: 'ai', statusLabel: 'AI 客服',
+            aiEnabled: true, messages: [], contact
+          };
+        }
+        if (call.method === 'POST' && call.url === '/api/support/human') {
+          return {
+            ok: true, threadId: 7, status: 'level2', statusLabel: '二级处理中',
+            aiEnabled: true, messages: [{
+              id: 1, role: 'system', content: '已升级为二级处理', createdAt: '2026-12-15T00:00:00Z'
+            }],
+            level2At: '2026-12-15T00:00:00Z', contact
+          };
+        }
+        return {};
+      });
+    });
+    click(d, '[data-tab="me"]');
+    click(d, '[data-action="open-support"]');
+    await waitFor(() => /加急处理/.test(el(d, '#supportBody').textContent));
+    assert.match(el(d, '#supportContactBox').textContent, /加急处理/);
+    assert.match(el(d, '#supportContactBox').textContent, /二维码|扫码|企业微信/);
+    assert.equal(d.querySelectorAll('#supportContactBox .support-contact-card').length, 1);
+    const qr = el(d, '#supportContactBox .support-contact-qr');
+    assert.match(qr.getAttribute('src'), /support-contact-qr\.png/);
+
+    click(d, '[data-action="support-human"]');
+    await waitFor(() => /二级处理中/.test(el(d, '#supportStatusBox').textContent));
+    await waitFor(() => /二级人工客服/.test(el(d, '#supportContactBox').textContent));
+    assert.equal(d.querySelectorAll('#supportContactBox .support-contact-card').length, 2);
+    assert.match(el(d, '#supportContactBox').textContent, /已上线/);
+    assert.match(el(d, '#supportContactBox').textContent, /二级人工客服/);
+    dom.window.close();
+  });
+
+  await test('游客体验期结束后仍可继续记账', () => {
     const { dom, d, w } = createApp(null, (win) => {
       win.localStorage.setItem('jingji.guest.firstUse.v1', String(Date.now() - 10 * 24 * 60 * 60 * 1000));
     });
-    assert.match(el(d, '#ledgerContent').textContent, /游客体验期已结束/);
+    assert.doesNotMatch(el(d, '#ledgerContent').textContent, /游客体验期已结束/);
     click(d, '#fabAdd');
-    assert.equal(el(d, '#recordOverlay').classList.contains('open'), false);
-    assert.match(el(d, '#toast').textContent, /游客体验期已结束/);
-    assert.equal(d.querySelectorAll('.screen.active').length, 1);
+    assert.equal(el(d, '#recordOverlay').classList.contains('open'), true);
     dom.window.close();
   });
 
@@ -1097,7 +1156,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '1.6.0');
+    assert.equal(posted.body.appVersion, '1.6.1');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
