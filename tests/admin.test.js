@@ -69,8 +69,16 @@ function createMock() {
     recordCount: 0, voidedCount: 0, amountCents: 0, feeCents: 0,
     couponDeductionCents: 0, netCents: 0, couponCount: 0, priceCount: 0, memberCount: 0
   };
+  const guestUser = {
+    id: 3, username: '游客甲', role: 'user', dlId: '', nickname: '游客甲', bio: '',
+    hasAvatar: false, createdAt: now, updatedAt: now, version: 0,
+    isFormal: false, accountClass: 'guest', isBanned: false,
+    recordCount: 0, voidedCount: 0, amountCents: 0, feeCents: 0,
+    couponDeductionCents: 0, netCents: 0, couponCount: 0, priceCount: 0, memberCount: 0,
+    deviceBonus: 0, effectiveDeviceRegistrationLimit: 2
+  };
   const mock = {
-    calls: [], data, profile, users: [adminUser, summary], unread: 1, token: 'A'.repeat(43),
+    calls: [], data, profile, users: [adminUser, summary, guestUser], unread: 1, token: 'A'.repeat(43),
     deviceLimit: 2,
     feedback: [{
       id: 31, userId: 2, category: '功能建议', content: '希望增加批量导出功能',
@@ -152,6 +160,30 @@ function createMock() {
     }],
     merchantToken: 'C'.repeat(43)
   };
+  summary.deviceBonus = 0;
+  summary.effectiveDeviceRegistrationLimit = mock.deviceLimit;
+  mock.guests = [{
+    id: 1, publicId: '12345678', createdAt: now, lastSeenAt: now,
+    feedbackCount: 1, supportCount: 1
+  }];
+  mock.inventory = {
+    products: [{
+      id: 1, name: '王者陪练券', sku: 'INV-001', category: '服务券', unit: '张',
+      costCents: 1000, priceCents: 2000, stock: 5, lowStock: 2, note: '测试库存',
+      createdAt: now, updatedAt: now
+    }],
+    documents: [{
+      id: 1, kind: 'in', docDate: now, partner: '初始库存', note: '', totalCents: 5000,
+      source: 'initial', createdAt: now,
+      items: [{ productId: 1, productName: '王者陪练券', unit: '张', quantity: 5, unitCents: 1000, amountCents: 5000 }]
+    }]
+  };
+  mock.products = [{
+    id: 7, storeId: 5, storeName: '星耀工作室', name: '星耀上分', category: '排位上分',
+    priceCents: 5000, unit: '单', stock: 10, trackStock: true, soldUnits: 1,
+    totalOrders: 1, salesOrders: 1, sortOrder: 1, active: true, description: '测试商品',
+    imageUrl: '', qrAvailable: false
+  }];
 
   mock.fetch = function (url, init) {
     init = init || {};
@@ -240,7 +272,10 @@ function createMock() {
       const q = String(parsed.searchParams.get('q') || '').toLowerCase();
       const offset = Number(parsed.searchParams.get('offset')) || 0;
       const limit = Number(parsed.searchParams.get('limit')) || 50;
-      const allItems = mock.users.slice();
+      const allItems = mock.users.filter((u) => u.role === 'user').map((u) => Object.assign({}, u, {
+        deviceBonus: Number(u.deviceBonus) || 0,
+        effectiveDeviceRegistrationLimit: mock.deviceLimit + (Number(u.deviceBonus) || 0)
+      }));
       const classes = {
         all: allItems.length,
         formal: allItems.filter((u) => u.isFormal).length,
@@ -259,7 +294,106 @@ function createMock() {
       items = items.slice(offset, offset + limit);
       return respond(200, {
         ok: true, total, limit, offset, users: items, viewer: { id: 1, username: 'admin' },
-        classes, class: ['formal', 'guest', 'banned'].includes(accountClass) ? accountClass : 'all'
+        classes, onlyRegularUsers: true,
+        class: ['formal', 'guest', 'banned'].includes(accountClass) ? accountClass : 'all'
+      });
+    }
+    if (method === 'POST' && pathname === '/api/admin/device-registration-grants') {
+      const target = mock.users.find((u) => u.id === Number(body && body.userId));
+      if (!target) return respond(404, { error: '这个用户不存在' });
+      const delta = Number(body && body.delta);
+      if (!Number.isInteger(delta) || delta < 1 || delta > 10) {
+        return respond(400, { error: '增加次数需在 1–10 次之间' });
+      }
+      target.deviceBonus = (Number(target.deviceBonus) || 0) + delta;
+      return respond(200, {
+        ok: true, userId: target.id, username: target.username, delta,
+        deviceBonus: target.deviceBonus, baseLimit: mock.deviceLimit,
+        effectiveDeviceRegistrationLimit: mock.deviceLimit + target.deviceBonus
+      });
+    }
+    if (method === 'GET' && pathname === '/api/admin/guests') {
+      const q = String(parsed.searchParams.get('q') || '').toLowerCase();
+      const items = mock.guests.filter((g) => !q || g.publicId.includes(q));
+      return respond(200, {
+        ok: true, guests: items, total: items.length, guestTotal: mock.guests.length,
+        feedbackTotal: mock.guests.reduce((sum, g) => sum + (Number(g.feedbackCount) || 0), 0),
+        supportTotal: mock.guests.reduce((sum, g) => sum + (Number(g.supportCount) || 0), 0)
+      });
+    }
+    if (method === 'GET' && pathname === '/api/admin/inventory') {
+      const products = mock.inventory.products.filter((p) => p.active !== false);
+      const documents = mock.inventory.documents;
+      const lowStockProducts = products.filter((p) => p.lowStock > 0 && p.stock <= p.lowStock);
+      const month = now.slice(0, 7);
+      const monthlyIn = documents.filter((d) => d.kind === 'in' && String(d.docDate).slice(0, 7) === month);
+      const monthlyOut = documents.filter((d) => d.kind === 'out' && String(d.docDate).slice(0, 7) === month);
+      return respond(200, {
+        ok: true, ownerOnly: true, products, documents,
+        stats: {
+          productCount: products.length,
+          totalStock: products.reduce((sum, p) => sum + p.stock, 0),
+          costValueCents: products.reduce((sum, p) => sum + p.stock * p.costCents, 0),
+          priceValueCents: products.reduce((sum, p) => sum + p.stock * p.priceCents, 0),
+          lowStockCount: lowStockProducts.length,
+          monthInboundCents: monthlyIn.reduce((sum, d) => sum + d.totalCents, 0),
+          monthInboundDocs: monthlyIn.length,
+          monthOutboundCents: monthlyOut.reduce((sum, d) => sum + d.totalCents, 0),
+          monthOutboundDocs: monthlyOut.length
+        },
+        reports: {
+          categories: [{ name: '服务券', productCount: products.length, stock: 5, costValueCents: 5000, priceValueCents: 10000 }],
+          topProducts: products.slice().sort((a, b) => b.stock * b.priceCents - a.stock * a.priceCents),
+          monthly: [{ label: month, inboundCents: 5000, outboundCents: 0, inboundDocs: 1, outboundDocs: 0 }]
+        },
+        lowStockProducts, recentDocuments: documents.slice(0, 6)
+      });
+    }
+    if (method === 'GET' && pathname === '/api/admin/inventory/export') {
+      return respond(200, {
+        ok: true, format: 'jingji-inventory', version: 1, exportedAt: now,
+        products: mock.inventory.products, documents: mock.inventory.documents
+      });
+    }
+    if (method === 'POST' && pathname === '/api/admin/inventory/products') {
+      const product = {
+        id: 100 + mock.inventory.products.length, name: body.name, sku: body.sku || '',
+        category: body.category || '默认', unit: body.unit || '件',
+        costCents: Number(body.costCents) || 0, priceCents: Number(body.priceCents) || 0,
+        stock: Number(body.initialStock) || 0, lowStock: Number(body.lowStock) || 0,
+        note: body.note || '', createdAt: now, updatedAt: now
+      };
+      mock.inventory.products.push(product);
+      return respond(200, { ok: true, product });
+    }
+    if (method === 'POST' && pathname === '/api/admin/inventory/documents') {
+      const items = (body.items || []).map((line) => {
+        const product = mock.inventory.products.find((p) => p.id === Number(line.productId));
+        const quantity = Number(line.quantity);
+        const unitCents = Number(line.unitCents) || (product ? product.costCents : 0);
+        if (product && body.kind === 'in') product.stock += quantity;
+        if (product && body.kind === 'out') product.stock -= quantity;
+        return {
+          productId: Number(line.productId), productName: product ? product.name : '',
+          unit: product ? product.unit : '', quantity, unitCents, amountCents: quantity * unitCents
+        };
+      });
+      const doc = {
+        id: 100 + mock.inventory.documents.length, kind: body.kind, docDate: body.date || now,
+        partner: body.partner || '', note: body.note || '',
+        totalCents: items.reduce((sum, item) => sum + item.amountCents, 0),
+        source: 'manual', createdAt: now, items
+      };
+      mock.inventory.documents.push(doc);
+      return respond(200, { ok: true, document: doc });
+    }
+    if (method === 'POST' && pathname === '/api/admin/inventory/import') {
+      return respond(200, { ok: true, productCount: 1, documentCount: 1, replaced: !!body.replace });
+    }
+    if (method === 'GET' && pathname === '/api/admin/mall-products') {
+      return respond(200, {
+        ok: true, items: mock.products, accounts: [], totals: {},
+        service: { status: 'open', label: '正常营业', note: '' }
       });
     }
     if (method === 'GET' && (/^\/api\/admin\/users\/\d+$/).test(pathname)) {
@@ -328,13 +462,12 @@ function createMock() {
       mock.welfareLog.push({
         id: 101 + mock.welfareLog.length, userId: Number(body.userId), username: target ? target.username : '',
         title: body.title, content: body.content, vipDays: Number(body.vipDays) || 0,
-        createdAt: now, read: false, emailTo: 'kai@example.com',
-        emailStatus: body.sendEmail ? 'unconfigured' : 'none'
+        createdAt: now, read: false, emailTo: '', emailStatus: 'none'
       });
       return respond(200, {
         ok: true, broadcast: false, recipientCount: 1, vipDays: Number(body.vipDays) || 0,
-        sendEmail: !!body.sendEmail, mailConfigured: false,
-        emailCounts: { queued: 0, unconfigured: body.sendEmail ? 1 : 0, skipped: 0, none: 0 }
+        delivery: 'inApp', sendEmail: false, mailConfigured: false,
+        emailCounts: { queued: 0, unconfigured: 0, skipped: 0, none: 1 }
       });
     }
     if (method === 'POST' && (/^\/api\/admin\/users\/\d+\/ban$/).test(pathname)) {
@@ -635,14 +768,21 @@ async function main() {
     assert.match(el(d, '#statsArea').textContent, /综合负荷/);
     assert.match(el(d, '#statsArea').textContent, /CPU/);
     assert.match(el(d, '#statsArea').textContent, /采样时间/);
-    assert.match(el(d, '#dataArea').textContent, /设备注册限制/);
-    assert.equal(el(d, '#deviceLimitInput').value, '2');
+    assert.match(el(d, '#dataArea').textContent, /按用户增加设备次数/);
+    assert.match(el(d, '#dataArea').textContent, /默认每台手机允许注册 2 次/);
+    assert.equal(d.querySelector('#deviceLimitInput'), null);
+    assert.ok(el(d, '#deviceGrantUser'));
+    assert.ok(el(d, '#deviceGrantDelta'));
     assert.match(el(d, '#dataArea').textContent, /168 小时后自动清除/);
 
     const cards = d.querySelectorAll('#usersArea details.user-card.compact');
     assert.equal(cards.length, 2);
     assert.equal(cards[0].open, false);
-    assert.equal(d.querySelectorAll('#usersArea .class-tab').length, 4);
+    const classTabs = Array.from(d.querySelectorAll('#usersArea .class-tab')).map((node) => node.textContent);
+    assert.equal(classTabs.length, 4);
+    assert.ok(classTabs.some((text) => /全部普通用户/.test(text)));
+    assert.ok(classTabs.some((text) => /已绑邮箱/.test(text)));
+    assert.ok(classTabs.some((text) => /未绑定邮箱/.test(text)));
 
     click(d, '#usersArea [data-action="user-class"][data-class="formal"]');
     await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 1 &&
@@ -654,16 +794,22 @@ async function main() {
 
     click(d, '#usersArea [data-action="user-class"][data-class="guest"]');
     await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 1 &&
-      /@admin/.test(el(d, '#usersArea').textContent));
-    assert.match(el(d, '#usersArea').textContent, /游客未绑定/);
+      /@游客甲/.test(el(d, '#usersArea').textContent));
+    assert.match(el(d, '#usersArea').textContent, /未绑定邮箱/);
+    assert.doesNotMatch(el(d, '#usersArea').textContent, /@admin/);
 
-    setInput(w, '#deviceLimitInput', '3');
-    click(d, '[data-action="save-device-limit"]');
-    await waitFor(() => mock.deviceLimit === 3);
-    const saveCall = mock.calls.filter((call) => call.method === 'PUT' &&
-      call.url === '/api/admin/settings').pop();
-    assert.ok(saveCall);
-    assert.equal(saveCall.body.deviceRegistrationLimit, 3);
+    setInput(w, '#deviceGrantUser', '2');
+    el(d, '#deviceGrantDelta').value = '3';
+    click(d, '[data-action="grant-device-registration"]');
+    await waitFor(() => mock.users.find((user) => user.id === 2).deviceBonus === 3);
+    const grantCall = mock.calls.filter((call) => call.method === 'POST' &&
+      call.url === '/api/admin/device-registration-grants').pop();
+    assert.ok(grantCall);
+    assert.equal(grantCall.body.userId, 2);
+    assert.equal(grantCall.body.delta, 3);
+    await waitFor(() => /增加 3 次注册额度/.test(el(d, '#dataArea').textContent));
+    assert.match(el(d, '#dataArea').textContent, /总共可注册 5 次/);
+    assert.match(el(d, '#toast').textContent, /已增加该设备的注册次数/);
     dom.window.close();
   });
 
@@ -744,7 +890,7 @@ async function main() {
     dom.window.close();
   });
 
-  await test('管理端可发送站内福利并明确提示邮件未配置', async () => {
+  await test('管理端可发送站内福利且不再发送邮件', async () => {
     const mock = createMock();
     const { dom, w, d } = createApp(mock);
     setInput(w, '#loginUser', 'admin');
@@ -754,29 +900,29 @@ async function main() {
 
     click(d, '[data-action="switch-view"][data-view="welfare"]');
     await waitFor(() => d.querySelectorAll('#welfareUsersArea .user-pick').length === 2);
-    assert.match(el(d, '#welfareMailNote').textContent, /尚未配置 SMTP/);
-    assert.match(el(d, '#welfareMailNote').textContent, /站内消息和 VIP 福利会正常到账/);
-    assert.equal(el(d, '#welfareSendEmail').checked, false);
+    assert.match(el(d, '#welfareMailNote').textContent, /只发送到用户 App 内的「消息通知」/);
+    assert.match(el(d, '#welfareMailNote').textContent, /不会发送 QQ、163 或其他邮件/);
+    assert.equal(d.querySelector('#welfareSendEmail'), null);
     click(d, '#welfareUsersArea [data-action="pick-welfare-user"][data-user-id="2"]');
     await waitFor(() => /阿凯/.test(el(d, '#welfareSelected').textContent));
 
     setInput(w, '#welfareTitle', '版本福利');
     setInput(w, '#welfareContent', '感谢使用，赠送 7 天 VIP');
     setInput(w, '#welfareVipDays', '7');
-    click(d, '#welfareSendEmail');
     click(d, '[data-action="send-welfare"]');
     await waitFor(() => mock.welfareLog.length === 1);
-    await waitFor(() => /已发送给 1 个账号/.test(el(d, '#toast').textContent));
+    await waitFor(() => /已发送站内消息给 1 个账号/.test(el(d, '#toast').textContent));
     const call = mock.calls.filter((entry) => entry.method === 'POST' &&
       entry.url === '/api/admin/welfare').pop();
     assert.ok(call);
     assert.equal(call.body.userId, 2);
     assert.equal(call.body.title, '版本福利');
     assert.equal(call.body.vipDays, 7);
-    assert.equal(call.body.sendEmail, true);
-    assert.match(el(d, '#toast').textContent, /邮件未配置 SMTP，未发出/);
+    assert.equal(call.body.sendEmail, undefined);
+    assert.match(el(d, '#toast').textContent, /不发邮件/);
     await waitFor(() => /版本福利/.test(el(d, '#welfareLogArea').textContent));
-    assert.match(el(d, '#welfareLogArea').textContent, /未配置 SMTP/);
+    assert.match(el(d, '#welfareLogArea').textContent, /站内消息/);
+    assert.match(el(d, '#welfareLogArea').textContent, /未读/);
     dom.window.close();
   });
 
@@ -1010,7 +1156,7 @@ async function main() {
     const visibleNav = Array.from(d.querySelectorAll('#adminNav [data-view]'))
       .filter((button) => !button.hidden)
       .map((button) => button.getAttribute('data-view'));
-    assert.deepEqual(visibleNav, ['orders', 'products', 'support']);
+    assert.deepEqual(visibleNav, ['orders', 'support', 'products']);
     assert.equal(d.querySelector('#adminNav [data-view="disputes"]').hidden, true);
     assert.equal(d.querySelector('#adminNav [data-view="risk"]').hidden, true);
     assert.match(el(d, '#ordersArea').textContent, /未付款/);
@@ -1184,6 +1330,105 @@ async function main() {
       call.method === 'POST' && call.url === '/api/admin/support/settings');
     assert.ok(calls.some((call) => call.body.humanOnline === false));
     assert.ok(calls.some((call) => call.body.humanOnline === true));
+    dom.window.close();
+  });
+
+  await test('管理端折叠导航可展开并进入游客独立页面', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    assert.ok(el(d, '#navToggle'));
+    assert.equal(el(d, '#adminNav').hidden, true);
+    click(d, '#navToggle');
+    assert.equal(el(d, '#adminNav').hidden, false);
+    assert.ok(d.querySelector('#adminNav [data-view="guests"]'));
+    assert.ok(d.querySelector('#adminNav [data-view="inventory"]'));
+    click(d, '#adminNav [data-view="guests"]');
+    await waitFor(() => d.querySelector('#guestsArea') && /游客 12345678/.test(el(d, '#guestsArea').textContent));
+    assert.equal(el(d, '#adminNav').hidden, true);
+    assert.match(el(d, '#guestsSummary').textContent, /游客身份/);
+    assert.match(el(d, '#guestsArea').textContent, /反馈 1/);
+    assert.match(el(d, '#guestsArea').textContent, /客服会话 1/);
+    setInput(w, '#guestsSearch', '99999999');
+    await waitFor(() => mock.calls.filter((call) => call.method === 'GET' &&
+      /\/api\/admin\/guests\?limit=200&q=99999999/.test(call.url)).length === 1);
+    await waitFor(() => /没有找到匹配的游客 ID/.test(el(d, '#guestsArea').textContent));
+    dom.window.close();
+  });
+
+  await test('管理端库存本支持添加商品、导入与导出', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="inventory"]');
+    await waitFor(() => d.querySelector('#inventoryArea'));
+    await waitFor(() => /初始库存/.test(el(d, '#inventoryArea').textContent));
+
+    click(d, '#inventoryTabs [data-action="inventory-tab"][data-tab="products"]');
+    await waitFor(() => /王者陪练券/.test(el(d, '#inventoryArea').textContent));
+
+    click(d, '[data-action="inventory-product-add"]');
+    await waitFor(() => d.querySelector('#invProductName'));
+    setInput(w, '#invProductName', '测试新商品');
+    setInput(w, '#invProductUnit', '个');
+    setInput(w, '#invProductCost', '3.50');
+    setInput(w, '#invProductPrice', '8.00');
+    setInput(w, '#invProductLowStock', '2');
+    setInput(w, '#invProductInitialStock', '4');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.inventory.products.length === 2);
+    const addCall = mock.calls.filter((call) => call.method === 'POST' &&
+      call.url === '/api/admin/inventory/products').pop();
+    assert.ok(addCall);
+    assert.equal(addCall.body.name, '测试新商品');
+    assert.equal(addCall.body.costCents, 350);
+    assert.equal(addCall.body.priceCents, 800);
+    assert.equal(addCall.body.initialStock, 4);
+    await waitFor(() => /测试新商品/.test(el(d, '#inventoryArea').textContent));
+
+    click(d, '[data-action="inventory-import"]');
+    await waitFor(() => d.querySelector('#inventoryImportText'));
+    setInput(w, '#inventoryImportText', '{"products":[{"name":"A"}]}');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.calls.some((call) => call.method === 'POST' &&
+      call.url === '/api/admin/inventory/import'));
+    const importCall = mock.calls.filter((call) => call.method === 'POST' &&
+      call.url === '/api/admin/inventory/import').pop();
+    assert.equal(importCall.body.replace, true);
+    assert.match(importCall.body.data, /"products"/);
+    await waitFor(() => /已导入 1 个商品、1 张单据/.test(el(d, '#toast').textContent));
+
+    click(d, '[data-action="inventory-export"]');
+    await waitFor(() => d.querySelector('#inventoryExportText'));
+    assert.match(el(d, '#inventoryExportText').value, /jingji-inventory/);
+    assert.ok(mock.calls.some((call) => call.method === 'GET' &&
+      call.url === '/api/admin/inventory/export'));
+    dom.window.close();
+  });
+
+  await test('管理端商品列表可生成 0% 手续费站内下单链接', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="products"]');
+    await waitFor(() => d.querySelector('#productsArea'));
+    await waitFor(() => /星耀上分/.test(el(d, '#productsArea').textContent));
+    click(d, '#productsArea [data-action="product-order-link"]');
+    await waitFor(() => d.querySelector('#productOrderLinkInput'));
+    const link = el(d, '#productOrderLinkInput').value;
+    assert.match(link, /\/\?tab=mall&product=7&store=5$/);
+    assert.match(el(d, '#modalBody').textContent, /站内下单链接/);
+    assert.match(el(d, '#modalBody').textContent, /手续费 0%/);
+    assert.match(el(d, '#modalBody').textContent, /支付仍由商家收款码或付款链接完成/);
     dom.window.close();
   });
 

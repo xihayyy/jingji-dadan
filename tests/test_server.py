@@ -1187,7 +1187,12 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
 
         status, _headers, body = self.request("GET", "/api/admin/users", token=admin)
-        admin_id = next(u["id"] for u in body["users"] if u["username"] == self.admin_username)
+        self.assertTrue(body.get("onlyRegularUsers"))
+        self.assertNotIn(self.admin_username, [u["username"] for u in body["users"]])
+        with sqlite3.connect(self.db_path) as conn:
+            admin_id = conn.execute(
+                "SELECT id FROM users WHERE username = ?", (self.admin_username,)
+            ).fetchone()[0]
         status, _headers, body = self.request("DELETE", "/api/admin/users/%d" % admin_id, token=admin)
         self.assertEqual(status, 400, "管理员账号不能被删除")
         status, _headers, body = self.request("DELETE", "/api/admin/users/%d" % user_id, token=admin)
@@ -1268,6 +1273,277 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(status, 400, (invalid, status))
         finally:
             self.request("PUT", "/api/admin/settings", {"deviceRegistrationLimit": 2}, token=admin)
+
+    def test_admin_can_grant_device_registration_to_one_user_device(self):
+        admin = self.admin_login()
+        status, _headers, _body = self.request(
+            "PUT", "/api/admin/settings", {"deviceRegistrationLimit": 2}, token=admin,
+        )
+        self.assertEqual(status, 200)
+        device_a = "grant-device-a-" + secrets.token_hex(8)
+        device_b = "grant-device-b-" + secrets.token_hex(8)
+        try:
+            usernames = []
+            for _index in range(2):
+                suffix = secrets.token_hex(4)
+                username = "GrantUser_" + suffix
+                status, _headers, body = self.request("POST", "/api/register", {
+                    "username": username,
+                    "password": "secret123",
+                    "email": "grant_" + suffix + "@example.com",
+                    "deviceId": device_a,
+                })
+                self.assertEqual(status, 200, body)
+                usernames.append(username)
+            suffix = secrets.token_hex(4)
+            status, _headers, body = self.request("POST", "/api/register", {
+                "username": "GrantOver_" + suffix,
+                "password": "secret123",
+                "email": "grant_over_" + suffix + "@example.com",
+                "deviceId": device_a,
+            })
+            self.assertEqual(status, 409, body)
+            self.assertEqual(body.get("code"), "device_limit")
+            self.assertEqual(body.get("deviceRegistrationBonus"), 0)
+
+            user_id = self.admin_user_id(admin, usernames[0])
+            status, _headers, body = self.request(
+                "POST", "/api/admin/device-registration-grants",
+                {"userId": user_id, "delta": 1}, token=admin,
+            )
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["delta"], 1)
+            self.assertEqual(body["deviceBonus"], 1)
+            self.assertEqual(body["baseLimit"], 2)
+            self.assertEqual(body["effectiveDeviceRegistrationLimit"], 3)
+
+            suffix = secrets.token_hex(4)
+            status, _headers, body = self.request("POST", "/api/register", {
+                "username": "GrantExtra_" + suffix,
+                "password": "secret123",
+                "email": "grant_extra_" + suffix + "@example.com",
+                "deviceId": device_a,
+            })
+            self.assertEqual(status, 200, body)
+
+            status, _headers, _body = self.request("POST", "/api/register", {
+                "username": "GrantOver2_" + secrets.token_hex(4),
+                "password": "secret123",
+                "email": "grant_over2_" + secrets.token_hex(6) + "@example.com",
+                "deviceId": device_a,
+            })
+            self.assertEqual(status, 409)
+
+            # 另一台设备不受该用户额外额度影响，仍按默认 2 次限制。
+            for _index in range(2):
+                suffix = secrets.token_hex(4)
+                status, _headers, body = self.request("POST", "/api/register", {
+                    "username": "GrantOther_" + suffix,
+                    "password": "secret123",
+                    "email": "grant_other_" + suffix + "@example.com",
+                    "deviceId": device_b,
+                })
+                self.assertEqual(status, 200, body)
+            status, _headers, body = self.request("POST", "/api/register", {
+                "username": "GrantOtherOver_" + secrets.token_hex(4),
+                "password": "secret123",
+                "email": "grant_other_over_" + secrets.token_hex(6) + "@example.com",
+                "deviceId": device_b,
+            })
+            self.assertEqual(status, 409, body)
+            self.assertEqual(body.get("deviceRegistrationBonus"), 0)
+
+            for invalid in (0, 11, "abc", 1.5):
+                status, _headers, _body = self.request(
+                    "POST", "/api/admin/device-registration-grants",
+                    {"userId": user_id, "delta": invalid}, token=admin,
+                )
+                self.assertEqual(status, 400, (invalid, status))
+            status, _headers, _body = self.request(
+                "POST", "/api/admin/device-registration-grants",
+                {"userId": 999999, "delta": 1}, token=admin,
+            )
+            self.assertEqual(status, 404)
+        finally:
+            self.request("PUT", "/api/admin/settings", {"deviceRegistrationLimit": 2}, token=admin)
+
+    def test_admin_guests_list_is_separate_and_searchable(self):
+        device_id = "guest-list-" + secrets.token_hex(8)
+        status, _headers, body = self.request("POST", "/api/guest/id", {"deviceId": device_id})
+        self.assertEqual(status, 200, body)
+        guest_id = str(body.get("guestId"))
+        admin = self.admin_login()
+        status, _headers, body = self.request(
+            "GET", "/api/admin/guests?q=" + urllib.parse.quote(guest_id), token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIn("guests", body)
+        self.assertGreaterEqual(body["guestTotal"], 1)
+        item = next((row for row in body["guests"] if row["publicId"] == guest_id), None)
+        self.assertIsNotNone(item, body)
+        for key in ("publicId", "createdAt", "lastSeenAt", "feedbackCount", "supportCount"):
+            self.assertIn(key, item)
+        self.assertIsInstance(body["feedbackTotal"], int)
+        self.assertIsInstance(body["supportTotal"], int)
+        status, _headers, body = self.request(
+            "GET", "/api/admin/guests?q=no-such-guest-" + secrets.token_hex(8), token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["guests"], [])
+        self.assertGreater(body["guestTotal"], 0)
+        status, _headers, _body = self.request("GET", "/api/admin/guests")
+        self.assertEqual(status, 401)
+
+    def test_admin_inventory_book_crud_stock_import_and_isolation(self):
+        admin = self.admin_login()
+        status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("ownerOnly"))
+        for key in ("products", "documents", "stats", "reports", "lowStockProducts", "recentDocuments"):
+            self.assertIn(key, body)
+
+        status, _headers, body = self.request("POST", "/api/admin/inventory/products", {
+            "name": "测试库存商品-" + secrets.token_hex(3),
+            "sku": "INV-" + secrets.token_hex(3),
+            "category": "测试分类",
+            "unit": "个",
+            "costCents": 1000,
+            "priceCents": 2000,
+            "lowStock": 2,
+            "initialStock": 5,
+            "note": "库存本测试",
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        product = body["product"]
+        product_id = product["id"]
+        self.assertEqual(product["stock"], 5)
+        self.assertEqual(product["costCents"], 1000)
+        self.assertEqual(product["priceCents"], 2000)
+        self.assertEqual(product["lowStock"], 2)
+
+        status, _headers, body = self.request("POST", "/api/admin/inventory/documents", {
+            "kind": "out",
+            "date": "2026-12-15",
+            "partner": "测试客户",
+            "items": [{"productId": product_id, "quantity": 2, "unitCents": 2500}],
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        out_doc_id = body["document"]["id"]
+        self.assertEqual(body["document"]["totalCents"], 5000)
+        self.assertEqual(body["document"]["items"][0]["productName"], product["name"])
+
+        status, _headers, body = self.request("POST", "/api/admin/inventory/documents", {
+            "kind": "out", "items": [{"productId": product_id, "quantity": 4}],
+        }, token=admin)
+        self.assertEqual(status, 400, body)
+        self.assertIn("库存不足", body.get("error", ""))
+
+        status, _headers, body = self.request("POST", "/api/admin/inventory/documents", {
+            "kind": "in",
+            "date": "2026-12-15",
+            "partner": "测试供应商",
+            "items": [{"productId": product_id, "quantity": 10, "unitCents": 1500}],
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        in_doc_id = body["document"]["id"]
+        self.assertEqual(body["document"]["totalCents"], 15000)
+
+        status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+        self.assertEqual(status, 200, body)
+        current = next(item for item in body["products"] if item["id"] == product_id)
+        self.assertEqual(current["stock"], 13, "5 − 2 + 10 = 13")
+        self.assertEqual(current["costCents"], 1385, "加权成本应更新")
+        self.assertEqual(body["stats"]["productCount"], 1)
+        self.assertEqual(body["stats"]["lowStockCount"], 0)
+        self.assertEqual(body["stats"]["monthOutboundCents"], 5000)
+
+        status, _headers, body = self.request(
+            "DELETE", "/api/admin/inventory/documents/%d" % out_doc_id, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+        current = next(item for item in body["products"] if item["id"] == product_id)
+        self.assertEqual(current["stock"], 15)
+        status, _headers, body = self.request(
+            "DELETE", "/api/admin/inventory/documents/%d" % in_doc_id, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+        current = next(item for item in body["products"] if item["id"] == product_id)
+        self.assertEqual(current["stock"], 5)
+
+        status, _headers, body = self.request(
+            "PUT", "/api/admin/inventory/products/%d" % product_id,
+            {"name": product["name"], "priceCents": 2200, "lowStock": 10}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["product"]["priceCents"], 2200)
+        status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+        self.assertEqual(body["stats"]["lowStockCount"], 1)
+
+        status, _headers, body = self.request("GET", "/api/admin/inventory/export", token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["format"], "jingji-inventory")
+        self.assertGreaterEqual(len(body["products"]), 1)
+
+        import_name = "导入库存商品-" + secrets.token_hex(3)
+        import_payload = {
+            "商品": [{
+                "名称": import_name, "库存": 7, "成本价": 3.5, "售价": 5,
+                "分类": "导入分类", "单位": "件", "低库存": 2, "编号": "IMP-1",
+            }],
+            "单据": [{
+                "类型": "出库", "日期": "2026-12-14", "客户": "导入客户",
+                "明细": [{"商品": import_name, "数量": 1, "单价": 8}],
+            }],
+        }
+        status, _headers, body = self.request("POST", "/api/admin/inventory/import", {
+            "data": json.dumps(import_payload, ensure_ascii=False),
+            "replace": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["productCount"], 1)
+        self.assertEqual(body["documentCount"], 1)
+        self.assertTrue(body["replaced"])
+        status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+        self.assertEqual(len(body["products"]), 1)
+        imported = body["products"][0]
+        self.assertEqual(imported["name"], import_name)
+        self.assertEqual(imported["stock"], 7)
+        self.assertEqual(imported["costCents"], 350)
+        self.assertEqual(imported["priceCents"], 500)
+        self.assertEqual(imported["category"], "导入分类")
+        self.assertEqual(imported["unit"], "件")
+        self.assertEqual(imported["lowStock"], 2)
+        self.assertEqual(body["documents"][0]["source"], "import")
+
+        status, _headers, _body = self.request("DELETE", "/api/admin/inventory/products/%d" % product_id, token=admin)
+        self.assertEqual(status, 404, "替换导入后旧商品应已被清除")
+
+        other_admin = "admin_inv_" + secrets.token_hex(4)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO users (username, pass_hash, salt, created_at, updated_at, role) "
+                "SELECT ?, pass_hash, salt, created_at, updated_at, 'admin' FROM users WHERE username = ?",
+                (other_admin, self.admin_username),
+            )
+            conn.commit()
+        try:
+            status, _headers, body = self.request("POST", "/api/login", {
+                "username": other_admin, "password": self.admin_password,
+            })
+            self.assertEqual(status, 200, body)
+            other_token = body["token"]
+            status, _headers, body = self.request("GET", "/api/admin/inventory", token=other_token)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["products"], [], "其他管理员库存本应为空")
+            self.assertEqual(body["documents"], [])
+            status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+            self.assertEqual(len(body["products"]), 1, "原管理员数据不应被影响")
+        finally:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.execute("DELETE FROM users WHERE username = ?", (other_admin,))
+                conn.commit()
 
     def test_register_reports_duplicate_email_and_wechat(self):
         suffix = secrets.token_hex(4)
@@ -1456,10 +1732,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(body["recipientCount"], 1)
         self.assertEqual(body["vipDays"], 7)
-        if body["mailConfigured"]:
-            self.assertEqual(body["emailCounts"].get("queued"), 1)
-        else:
-            self.assertEqual(body["emailCounts"].get("unconfigured"), 1)
+        self.assertEqual(body["delivery"], "inApp")
+        self.assertFalse(body["sendEmail"])
+        self.assertEqual(body["emailCounts"].get("none"), 1)
+        self.assertEqual(body["emailCounts"].get("queued"), 0)
+        self.assertEqual(body["emailCounts"].get("unconfigured"), 0)
 
         status, _headers, body = self.request("GET", "/api/messages", token=user_token)
         self.assertEqual(status, 200, body)
@@ -1467,7 +1744,13 @@ class ServerTest(unittest.TestCase):
         self.assertIsNotNone(message)
         self.assertEqual(message["kind"], "welfare")
         self.assertEqual(message["vipDays"], 7)
-        self.assertIn(message["emailStatus"], ("unconfigured", "queued", "sent"))
+        self.assertEqual(message["emailStatus"], "none")
+        with sqlite3.connect(self.db_path) as conn:
+            outbox_count = conn.execute(
+                "SELECT COUNT(*) FROM mail_outbox WHERE user_id = ? AND subject = ?",
+                (user_id, "测试福利"),
+            ).fetchone()[0]
+        self.assertEqual(outbox_count, 0)
 
         status, _headers, body = self.request("GET", "/api/me", token=user_token)
         self.assertEqual(status, 200, body)
@@ -1479,7 +1762,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         logged = next((item for item in body["items"] if item["userId"] == user_id and item["title"] == "测试福利"), None)
         self.assertIsNotNone(logged)
-        self.assertEqual(logged["emailTo"], email)
+        self.assertEqual(logged["emailTo"], "")
+        self.assertEqual(body["delivery"], "inApp")
 
     def test_admin_unknown_request_alert(self):
         admin = self.admin_login()

@@ -254,6 +254,24 @@ def device_registration_limit():
     return max(1, min(MAX_DEVICE_LIMIT, value))
 
 
+def device_registration_bonus(device_hash):
+    if not device_hash:
+        return 0
+    with DB_LOCK:
+        row = DB.execute(
+            "SELECT bonus FROM device_registration_grants WHERE device_hash = ?",
+            (str(device_hash),),
+        ).fetchone()
+    try:
+        return max(0, int(row["bonus"])) if row is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def device_effective_limit(device_hash):
+    return device_registration_limit() + device_registration_bonus(device_hash)
+
+
 def email_owner_id(conn, email, exclude_user_id=None):
     email = normalize_email(email)
     if not email:
@@ -559,6 +577,77 @@ def open_db():
     conn.execute(
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('device_registration_limit', ?)",
         (str(DEFAULT_DEVICE_LIMIT),),
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS device_registration_grants (
+            device_hash TEXT PRIMARY KEY,
+            bonus INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            updated_by INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS inventory_products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_user_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            sku TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT '默认',
+            unit TEXT NOT NULL DEFAULT '件',
+            cost_cents INTEGER NOT NULL DEFAULT 0,
+            price_cents INTEGER NOT NULL DEFAULT 0,
+            stock INTEGER NOT NULL DEFAULT 0,
+            low_stock INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS inventory_documents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_user_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            doc_date INTEGER NOT NULL,
+            partner TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            total_cents INTEGER NOT NULL DEFAULT 0,
+            source TEXT NOT NULL DEFAULT 'manual',
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS inventory_document_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id INTEGER NOT NULL,
+            product_id INTEGER NOT NULL DEFAULT 0,
+            product_name TEXT NOT NULL DEFAULT '',
+            unit TEXT NOT NULL DEFAULT '',
+            quantity INTEGER NOT NULL DEFAULT 0,
+            unit_cents INTEGER NOT NULL DEFAULT 0,
+            amount_cents INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_inventory_products_owner "
+        "ON inventory_products(owner_user_id, active)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_inventory_documents_owner "
+        "ON inventory_documents(owner_user_id, doc_date)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_inventory_items_doc "
+        "ON inventory_document_items(document_id)"
     )
     conn.execute(
         """
@@ -1571,31 +1660,17 @@ def deliver_user_message(
     email_subject=None,
     email_body=None,
 ):
-    """写一条站内消息，并在需要且配置了 SMTP 时排入真实邮件发件箱。"""
+    """写一条 App 站内消息。福利与公告只走站内，不发送任何邮件。"""
     created = now or now_ts()
-    email_status = "none"
-    email_to = ""
-    if send_email and email:
-        subject = email_subject or ("[鲸记·打单] " + title)
-        body = email_body or (
-            content
-            + "\n\n"
-            + ("本次福利包含 VIP " + str(vip_days) + " 天。\n" if vip_days else "")
-            + "打开鲸记·打单：" + PUBLIC_BASE_URL + "/\n"
-            + "本邮件由鲸记·打单系统发送，请勿直接回复。"
-        )
-        result = queue_mail(conn, user_id, email, subject, body, created)
-        email_to = result["to"]
-        email_status = result["status"]
     conn.execute(
         """
         INSERT INTO user_messages
             (user_id, title, content, kind, vip_days, created_at, email_to, email_status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, '', 'none')
         """,
-        (user_id, title, content, kind, max(0, int(vip_days)), created, email_to, email_status),
+        (user_id, title, content, kind, max(0, int(vip_days)), created),
     )
-    return {"email": email_to, "status": email_status}
+    return {"email": "", "status": "none", "delivery": "inApp"}
 
 
 def _cpu_times():
@@ -2570,7 +2645,419 @@ def deepseek_answer(user_text, history):
     except Exception:
         # 不记录响应正文或请求头，避免把密钥写入日志。
         traceback.print_exc(limit=1)
-        return ""
+    return ""
+
+
+INV_PRODUCT_NAME_KEYS = (
+    "name", "productname", "product_name", "title", "goodsname", "goods_name",
+    "商品名称", "名称", "品名",
+)
+INV_PRODUCT_SKU_KEYS = (
+    "sku", "code", "barcode", "bar_code", "goodsno", "goods_no", "编号",
+    "条形码", "条码", "货号",
+)
+INV_PRODUCT_CATEGORY_KEYS = (
+    "category", "categoryname", "category_name", "categoryid", "category_id",
+    "type", "分类", "类别",
+)
+INV_PRODUCT_UNIT_KEYS = ("unit", "unitname", "unit_name", "单位")
+INV_PRODUCT_COST_CENTS_KEYS = (
+    "costcents", "cost_cents", "costpricecents", "cost_price_cents",
+    "purchasepricecents", "purchase_price_cents",
+)
+INV_PRODUCT_COST_KEYS = (
+    "cost", "costprice", "cost_price", "purchaseprice", "purchase_price",
+    "进价", "成本", "成本价", "采购价",
+)
+INV_PRODUCT_PRICE_CENTS_KEYS = (
+    "pricecents", "price_cents", "salepricecents", "sale_price_cents",
+    "sellpricecents", "sell_price_cents",
+)
+INV_PRODUCT_PRICE_KEYS = (
+    "price", "saleprice", "sale_price", "sellprice", "sell_price",
+    "售价", "销售价", "价格", "零售价",
+)
+INV_PRODUCT_STOCK_KEYS = (
+    "stock", "quantity", "qty", "count", "currentstock", "current_stock",
+    "库存", "库存数量", "数量",
+)
+INV_PRODUCT_LOW_KEYS = (
+    "lowstock", "low_stock", "lowstockthreshold", "low_stock_threshold",
+    "minstock", "min_stock", "warnstock", "warn_stock", "threshold",
+    "低库存", "库存预警", "预警值", "最低库存",
+)
+INV_PRODUCT_NOTE_KEYS = ("note", "remark", "memo", "备注", "说明")
+INV_PRODUCT_REF_KEYS = (
+    "id", "_id", "uuid", "productid", "product_id", "goodsid", "goods_id",
+    "sku", "code", "barcode", "goodsno", "goods_no", "编号", "条形码", "条码",
+)
+INV_DOC_KIND_KEYS = (
+    "kind", "type", "doctype", "doc_type", "direction", "mode", "recordtype",
+    "record_type", "类型", "单据类型", "方向", "出入库类型",
+)
+INV_DOC_DATE_KEYS = (
+    "date", "docdate", "doc_date", "createdat", "created_at", "time", "timestamp",
+    "recorddate", "record_date", "日期", "时间", "单据日期",
+)
+INV_DOC_PARTNER_KEYS = (
+    "partner", "customer", "supplier", "channel", "contact", "person", "unit",
+    "target", "往来单位", "客户", "供应商", "渠道", "对方", "单位",
+)
+INV_DOC_NOTE_KEYS = ("note", "remark", "memo", "description", "备注", "说明")
+INV_DOC_TOTAL_CENTS_KEYS = (
+    "totalcents", "total_cents", "amountcents", "amount_cents", "sumcents", "sum_cents",
+)
+INV_DOC_TOTAL_KEYS = (
+    "total", "amount", "sum", "totalamount", "total_amount", "合计", "总金额", "金额",
+)
+INV_DOC_ITEMS_KEYS = (
+    "items", "lines", "details", "entries", "linesitems", "products", "goods",
+    "detail", "明细", "商品明细", "商品", "项目",
+)
+INV_ITEM_QTY_KEYS = (
+    "quantity", "qty", "count", "num", "number", "数量", "件数",
+)
+INV_ITEM_UNIT_KEYS = ("unit", "unitname", "单位")
+INV_ITEM_NAME_KEYS = (
+    "productname", "product_name", "goodsname", "goods_name", "name", "title",
+    "商品名称", "名称", "品名", "商品", "货品",
+)
+INV_ITEM_REF_KEYS = (
+    "productid", "product_id", "goodsid", "goods_id", "itemid", "item_id",
+    "sku", "code", "barcode", "bar_code", "goodsid", "goodsno", "id",
+    "编号", "条形码", "条码", "货号",
+)
+INV_ITEM_UNIT_CENTS_KEYS = (
+    "unitpricecents", "unit_price_cents", "pricecents", "price_cents",
+    "unitcostcents", "unit_cost_cents", "costcents", "cost_cents",
+)
+INV_ITEM_UNIT_KEYS_PRICE = (
+    "unitprice", "unit_price", "price", "unitcost", "unit_cost", "cost",
+    "saleprice", "sale_price", "单价", "价格", "进价", "成本", "售价",
+)
+INV_ITEM_AMOUNT_CENTS_KEYS = (
+    "amountcents", "amount_cents", "totalcents", "total_cents", "subtotalcents", "subtotal_cents",
+)
+INV_ITEM_AMOUNT_KEYS = (
+    "amount", "total", "subtotal", "小计", "金额", "合计",
+)
+
+
+def inv_key_map(obj):
+    if not isinstance(obj, dict):
+        return {}
+    return {str(key).strip().lower(): value for key, value in obj.items()}
+
+
+def inv_pick(data, keys):
+    for key in keys:
+        value = data.get(key)
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def inv_number(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    text = text.replace(",", "").replace("¥", "").replace("￥", "").replace("元", "").strip()
+    match = re.search(r"-?\d+(?:\.\d+)?", text)
+    if not match:
+        return None
+    try:
+        return float(match.group(0))
+    except ValueError:
+        return None
+
+
+def inv_money_cents(value, cents_field=False):
+    number = inv_number(value)
+    if number is None:
+        return None
+    if not cents_field:
+        number *= 100.0
+    cents = int(round(number))
+    return max(0, min(100000000000, cents))
+
+
+def inv_int(value, minimum=0, maximum=1000000):
+    number = inv_number(value)
+    if number is None:
+        return None
+    return max(minimum, min(maximum, int(round(number))))
+
+
+def inv_date_ts(value, default=None):
+    if value is None or value == "":
+        return default
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+        if number > 100000000000:
+            number = number / 1000.0
+        if number > 1000000000:
+            return int(number)
+    text = str(value).strip()
+    if not text:
+        return default
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return inv_date_ts(float(text), default)
+    normalized = text.replace("/", "-").replace("年", "-").replace("月", "-").replace("日", " ")
+    normalized = normalized.strip()
+    if " " in normalized and "T" not in normalized:
+        normalized = normalized.replace(" ", "T", 1)
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp())
+    except ValueError:
+        pass
+    for pattern in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            parsed = datetime.strptime(normalized, pattern)
+            return int(parsed.replace(tzinfo=timezone.utc).timestamp())
+        except ValueError:
+            continue
+    return default
+
+
+def inv_kind(value, default="in"):
+    text = str(value or "").strip().lower()
+    if not text:
+        return default
+    if any(token in text for token in ("出", "out", "销售", "售出", "领用", "发货", "消耗", "sale")):
+        return "out"
+    if any(token in text for token in ("入", "in", "采购", "进货", "入库", "收货", "purchase")):
+        return "in"
+    return default
+
+
+def normalize_inventory_product(raw):
+    data = inv_key_map(raw)
+    name = inv_pick(data, INV_PRODUCT_NAME_KEYS)
+    name = str(name).strip() if name is not None else ""
+    if not name:
+        return None
+    sku = inv_pick(data, INV_PRODUCT_SKU_KEYS)
+    category = inv_pick(data, INV_PRODUCT_CATEGORY_KEYS)
+    unit = inv_pick(data, INV_PRODUCT_UNIT_KEYS)
+    cost = inv_pick(data, INV_PRODUCT_COST_CENTS_KEYS)
+    if cost is not None:
+        cost_cents = inv_money_cents(cost, cents_field=True)
+    else:
+        cost_cents = inv_money_cents(inv_pick(data, INV_PRODUCT_COST_KEYS))
+    price = inv_pick(data, INV_PRODUCT_PRICE_CENTS_KEYS)
+    if price is not None:
+        price_cents = inv_money_cents(price, cents_field=True)
+    else:
+        price_cents = inv_money_cents(inv_pick(data, INV_PRODUCT_PRICE_KEYS))
+    stock = inv_int(inv_pick(data, INV_PRODUCT_STOCK_KEYS), -1000000, 1000000)
+    low = inv_int(inv_pick(data, INV_PRODUCT_LOW_KEYS), 0, 1000000)
+    note = inv_pick(data, INV_PRODUCT_NOTE_KEYS)
+    refs = []
+    for key in INV_PRODUCT_REF_KEYS:
+        value = data.get(key)
+        if value is not None and value != "":
+            refs.append(str(value).strip())
+    return {
+        "name": name[:120],
+        "sku": str(sku).strip()[:80] if sku is not None else "",
+        "category": str(category).strip()[:60] if category is not None and str(category).strip() else "默认",
+        "unit": str(unit).strip()[:20] if unit is not None and str(unit).strip() else "件",
+        "cost_cents": cost_cents if cost_cents is not None else 0,
+        "price_cents": price_cents if price_cents is not None else 0,
+        "stock": stock,
+        "low_stock": low if low is not None else 0,
+        "note": str(note).strip()[:300] if note is not None else "",
+        "refs": refs,
+    }
+
+
+def normalize_inventory_document(raw):
+    data = inv_key_map(raw)
+    kind = inv_kind(inv_pick(data, INV_DOC_KIND_KEYS), "in")
+    raw_items = inv_pick(data, INV_DOC_ITEMS_KEYS)
+    if isinstance(raw_items, dict):
+        raw_items = [raw_items]
+    if not isinstance(raw_items, list):
+        raw_items = []
+    single_row = False
+    if not raw_items:
+        if inv_pick(data, INV_ITEM_NAME_KEYS + INV_ITEM_REF_KEYS) is not None:
+            raw_items = [raw]
+            single_row = True
+    items = []
+    for raw_item in raw_items:
+        item = inv_key_map(raw_item)
+        if single_row:
+            item.pop("id", None)
+            item.pop("_id", None)
+        if not item:
+            continue
+        name = inv_pick(item, INV_ITEM_NAME_KEYS)
+        if name is None:
+            name = inv_pick(data, INV_ITEM_NAME_KEYS)
+        refs = []
+        for key in INV_ITEM_REF_KEYS:
+            value = item.get(key)
+            if value is not None and value != "":
+                refs.append(str(value).strip())
+        quantity = inv_int(inv_pick(item, INV_ITEM_QTY_KEYS), 1, 1000000)
+        if quantity is None:
+            quantity = inv_int(inv_pick(data, INV_ITEM_QTY_KEYS), 1, 1000000)
+        if quantity is None or quantity <= 0:
+            continue
+        unit_value = inv_pick(item, INV_ITEM_UNIT_CENTS_KEYS)
+        if unit_value is not None:
+            unit_cents = inv_money_cents(unit_value, cents_field=True)
+        else:
+            unit_cents = inv_money_cents(inv_pick(item, INV_ITEM_UNIT_KEYS_PRICE))
+        if unit_cents is None:
+            unit_value = inv_pick(data, INV_ITEM_UNIT_CENTS_KEYS)
+            if unit_value is not None:
+                unit_cents = inv_money_cents(unit_value, cents_field=True)
+            else:
+                unit_cents = inv_money_cents(inv_pick(data, INV_ITEM_UNIT_KEYS_PRICE))
+        if unit_cents is None:
+            unit_cents = 0
+        amount_value = inv_pick(item, INV_ITEM_AMOUNT_CENTS_KEYS)
+        if amount_value is not None:
+            amount_cents = inv_money_cents(amount_value, cents_field=True)
+        else:
+            amount_cents = inv_money_cents(inv_pick(item, INV_ITEM_AMOUNT_KEYS))
+        if amount_cents is None:
+            amount_cents = quantity * unit_cents
+        unit = inv_pick(item, INV_ITEM_UNIT_KEYS)
+        if unit is None:
+            unit = inv_pick(data, INV_ITEM_UNIT_KEYS)
+        items.append({
+            "name": str(name).strip()[:120] if name is not None else "",
+            "refs": refs,
+            "quantity": quantity,
+            "unit": str(unit).strip()[:20] if unit is not None else "",
+            "unit_cents": unit_cents,
+            "amount_cents": amount_cents,
+        })
+    if not items:
+        return None
+    total_value = inv_pick(data, INV_DOC_TOTAL_CENTS_KEYS)
+    if total_value is not None:
+        total_cents = inv_money_cents(total_value, cents_field=True)
+    else:
+        total_cents = inv_money_cents(inv_pick(data, INV_DOC_TOTAL_KEYS))
+    if total_cents is None:
+        total_cents = sum(item["amount_cents"] for item in items)
+    partner = inv_pick(data, INV_DOC_PARTNER_KEYS)
+    note = inv_pick(data, INV_DOC_NOTE_KEYS)
+    return {
+        "kind": kind,
+        "doc_date": inv_date_ts(inv_pick(data, INV_DOC_DATE_KEYS), now_ts()),
+        "partner": str(partner).strip()[:80] if partner is not None else "",
+        "note": str(note).strip()[:300] if note is not None else "",
+        "total_cents": total_cents,
+        "items": items,
+    }
+
+
+def normalize_inventory_payload(payload):
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            raise ValueError("导入文件不是有效的 JSON")
+    for _ in range(3):
+        if isinstance(payload, dict) and "data" in payload and isinstance(payload.get("data"), (dict, str, list)):
+            inner = payload.get("data")
+            if isinstance(inner, str):
+                try:
+                    payload = json.loads(inner)
+                    continue
+                except ValueError:
+                    break
+            keys = set(inv_key_map(payload).keys())
+            if not any(key in keys for key in (
+                "products", "items", "goods", "documents", "docs", "records",
+                "商品", "库存", "单据",
+            )):
+                payload = inner
+                continue
+        break
+    raw_products = []
+    raw_documents = []
+    if isinstance(payload, list):
+        if payload and all(
+            isinstance(item, dict) and inv_pick(inv_key_map(item), INV_DOC_ITEMS_KEYS) is not None
+            for item in payload
+        ):
+            raw_documents = payload
+        else:
+            raw_products = payload
+    elif isinstance(payload, dict):
+        data = inv_key_map(payload)
+        product_keys = (
+            "products", "goods", "items", "stocks", "inventory", "商品", "库存",
+            "goodslist", "productlist", "商品列表", "库存列表",
+        )
+        doc_keys = (
+            "documents", "docs", "records", "bills", "orders", "transactions",
+            "history", "logs", "stockrecords", "stock_records", "stocklogs",
+            "stock_logs", "单据", "出入库", "记录", "单据记录", "出入库记录",
+        )
+        for key in product_keys:
+            value = data.get(key)
+            if isinstance(value, list):
+                raw_products = value
+                break
+        for key in doc_keys:
+            value = data.get(key)
+            if isinstance(value, list):
+                raw_documents = value
+                break
+        for key in ("inrecords", "in_records", "inbound", "inbounds", "入库", "入库记录", "入库单"):
+            value = data.get(key)
+            if isinstance(value, list):
+                for row in value:
+                    if isinstance(row, dict):
+                        row = dict(row)
+                        row.setdefault("kind", "in")
+                    raw_documents.append(row)
+        for key in ("outrecords", "out_records", "outbound", "outbounds", "出库", "出库记录", "出库单"):
+            value = data.get(key)
+            if isinstance(value, list):
+                for row in value:
+                    if isinstance(row, dict):
+                        row = dict(row)
+                        row.setdefault("kind", "out")
+                    raw_documents.append(row)
+        if not raw_products and not raw_documents:
+            if inv_pick(data, INV_DOC_ITEMS_KEYS) is not None:
+                raw_documents = [payload]
+            elif inv_pick(data, INV_PRODUCT_NAME_KEYS) is not None:
+                raw_products = [payload]
+    else:
+        raise ValueError("导入文件格式无法识别")
+    products = []
+    for row in raw_products:
+        if isinstance(row, dict):
+            product = normalize_inventory_product(row)
+            if product:
+                products.append(product)
+    documents = []
+    for row in raw_documents:
+        if isinstance(row, dict):
+            document = normalize_inventory_document(row)
+            if document:
+                documents.append(document)
+    if not products and not documents:
+        raise ValueError("没有识别到商品或单据数据")
+    return {"products": products, "documents": documents}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3105,13 +3592,21 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT COUNT(*) AS count FROM users WHERE device_hash = ?",
                     (device_hash,),
                 ).fetchone()
-                limit = device_registration_limit()
+                grant_row = DB.execute(
+                    "SELECT bonus FROM device_registration_grants WHERE device_hash = ?",
+                    (device_hash,),
+                ).fetchone()
+                bonus = max(0, int(grant_row["bonus"] or 0)) if grant_row is not None else 0
+                limit = device_registration_limit() + bonus
                 if int(device_count["count"] or 0) >= limit:
                     raise ApiError(
                         409,
                         "注册失败：当前设备注册次数已达上限（" + str(limit) + " 次），请登录已有账号",
                         code="device_limit",
-                        extra={"deviceRegistrationLimit": limit},
+                        extra={
+                            "deviceRegistrationLimit": limit,
+                            "deviceRegistrationBonus": bonus,
+                        },
                     )
                 vip_until = now + 7 * 24 * 3600
                 public_id = generate_numeric_id(DB, "users")
@@ -3145,8 +3640,6 @@ class Handler(BaseHTTPRequestHandler):
                     + "。在「我的 → 消息通知」可以查看福利与系统通知。",
                     kind="system",
                     vip_days=7,
-                    email=email,
-                    send_email=True,
                     now=now,
                 )
                 token = create_session(user_id)
@@ -3658,10 +4151,26 @@ class Handler(BaseHTTPRequestHandler):
                        wechat_id, emails_json, created_at, badge, vip_until,
                        banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash,
                        public_id, merchant_store_id
-                FROM users ORDER BY updated_at DESC, id DESC
+                FROM users WHERE COALESCE(role, 'user') = 'user'
+                ORDER BY updated_at DESC, id DESC
                 """
             ).fetchall()
-        summaries = [user_summary(row) for row in rows]
+            grant_rows = DB.execute(
+                "SELECT device_hash, bonus FROM device_registration_grants"
+            ).fetchall()
+        grants = {
+            str(row["device_hash"]): max(0, safe_int(row["bonus"]))
+            for row in grant_rows
+            if row["device_hash"]
+        }
+        base_limit = device_registration_limit()
+        summaries = []
+        for row in rows:
+            item = user_summary(row)
+            bonus = grants.get(str(row["device_hash"] or ""), 0)
+            item["deviceBonus"] = bonus
+            item["effectiveDeviceRegistrationLimit"] = base_limit + bonus
+            summaries.append(item)
         owner_config = admin_owner_guard()
         if owner_config is not None:
             summaries = [
@@ -3702,10 +4211,66 @@ class Handler(BaseHTTPRequestHandler):
             "users": page,
             "classes": class_counts,
             "class": account_class if account_class in ("formal", "guest", "banned") else "all",
+            "onlyRegularUsers": True,
             "viewer": {
                 "id": admin["id"],
                 "username": admin_owner_display_name(owner_config, admin["username"]),
             },
+        })
+
+    def _api_admin_guests(self, query):
+        """游客身份独立列表：只展示服务器保存的游客 ID 与反馈/客服计数。"""
+        self._require_admin()
+        keyword = str((query.get("q") or [""])[0] or "").strip().lower()
+        try:
+            limit = int((query.get("limit") or ["100"])[0])
+        except (TypeError, ValueError):
+            limit = 100
+        try:
+            offset = int((query.get("offset") or ["0"])[0])
+        except (TypeError, ValueError):
+            offset = 0
+        limit = max(1, min(limit, 500))
+        offset = max(0, offset)
+        with DB_LOCK:
+            rows = DB.execute(
+                """
+                SELECT g.id, g.public_id, g.created_at, g.last_seen_at,
+                       (SELECT COUNT(*) FROM feedback f WHERE f.guest_public_id = g.public_id) AS feedback_count,
+                       (SELECT COUNT(*) FROM support_threads s WHERE s.guest_public_id = g.public_id) AS support_count
+                FROM guest_identities g
+                ORDER BY g.last_seen_at DESC, g.id DESC
+                """
+            ).fetchall()
+            feedback_total = int(DB.execute(
+                "SELECT COUNT(*) AS count FROM feedback WHERE guest_public_id <> ''"
+            ).fetchone()["count"] or 0)
+            support_total = int(DB.execute(
+                "SELECT COUNT(*) AS count FROM support_threads WHERE guest_public_id <> ''"
+            ).fetchone()["count"] or 0)
+        guests = []
+        for row in rows:
+            public_id = str(row["public_id"] or "")
+            if keyword and keyword not in public_id.lower():
+                continue
+            guests.append({
+                "id": row["id"],
+                "publicId": public_id,
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "lastSeenAt": iso_utc(safe_int(row["last_seen_at"])),
+                "feedbackCount": safe_int(row["feedback_count"]),
+                "supportCount": safe_int(row["support_count"]),
+            })
+        self._send_json(200, {
+            "ok": True,
+            "total": len(guests),
+            "guestTotal": len(rows),
+            "feedbackTotal": feedback_total,
+            "supportTotal": support_total,
+            "limit": limit,
+            "offset": offset,
+            "guests": guests[offset:offset + limit],
+            "note": "游客不创建正式账号，服务器只保存游客 ID、反馈与客服记录；本机账单数据不会上传。",
         })
 
     def _api_admin_user_detail(self, user_id):
@@ -3716,9 +4281,13 @@ class Handler(BaseHTTPRequestHandler):
         data = parse_user_data(row)
         if data is None:
             data = {"version": 0, "users": [], "coupons": [], "prices": [], "records": []}
+        summary = user_summary(row)
+        bonus = device_registration_bonus(row["device_hash"])
+        summary["deviceBonus"] = bonus
+        summary["effectiveDeviceRegistrationLimit"] = device_registration_limit() + bonus
         self._send_json(200, {
             "ok": True,
-            "user": user_summary(row),
+            "user": summary,
             "data": data,
         })
 
@@ -3934,6 +4503,7 @@ class Handler(BaseHTTPRequestHandler):
             "ok": True,
             "items": items,
             "unreadCount": sum(1 for item in items if not item["read"]),
+            "delivery": "inApp",
             "mailConfigured": mail_configured(),
         })
 
@@ -7716,6 +8286,77 @@ class Handler(BaseHTTPRequestHandler):
             "feedbackRetentionHours": FEEDBACK_RETENTION_HOURS,
         })
 
+    def _api_admin_device_registration_grant(self):
+        admin = self._require_admin()
+        body = self._read_json()
+        raw_user = body.get("userId")
+        user_id = safe_int(raw_user)
+        if user_id <= 0 or str(raw_user).strip() != str(user_id):
+            raise ApiError(400, "请输入正确的用户 ID（用户列表里的数字 ID）")
+        raw_delta = body.get("delta")
+        if isinstance(raw_delta, bool):
+            delta = 0
+        elif isinstance(raw_delta, float):
+            delta = int(raw_delta) if raw_delta.is_integer() else 0
+        elif isinstance(raw_delta, str) and not re.fullmatch(r"\d+", raw_delta.strip()):
+            delta = 0
+        else:
+            delta = safe_int(raw_delta)
+        if delta < 1 or delta > 10:
+            raise ApiError(400, "增加次数需在 1–10 次之间")
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT id, username, role, device_hash FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "这个用户不存在")
+            if (row["role"] or "user") != "user":
+                raise ApiError(400, "只能给普通用户增加设备注册次数")
+            device_hash = str(row["device_hash"] or "").strip()
+            if not device_hash:
+                raise ApiError(400, "该用户没有绑定手机设备，无法增加注册次数")
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                current = DB.execute(
+                    "SELECT bonus FROM device_registration_grants WHERE device_hash = ?",
+                    (device_hash,),
+                ).fetchone()
+                current_bonus = max(0, safe_int(current["bonus"])) if current is not None else 0
+                if current_bonus + delta > 50:
+                    raise ApiError(400, "该设备额外注册次数最多增加 50 次")
+                new_bonus = current_bonus + delta
+                DB.execute(
+                    """
+                    INSERT INTO device_registration_grants (device_hash, bonus, updated_at, updated_by)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(device_hash) DO UPDATE SET
+                        bonus = excluded.bonus,
+                        updated_at = excluded.updated_at,
+                        updated_by = excluded.updated_by
+                    """,
+                    (device_hash, new_bonus, now_ts(), admin["id"]),
+                )
+                DB.execute("COMMIT")
+            except ApiError:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        base_limit = device_registration_limit()
+        self._send_json(200, {
+            "ok": True,
+            "userId": user_id,
+            "username": row["username"],
+            "deviceSuffix": device_hash[-8:],
+            "delta": delta,
+            "deviceBonus": new_bonus,
+            "baseLimit": base_limit,
+            "effectiveDeviceRegistrationLimit": base_limit + new_bonus,
+            "note": "仅增加该用户当前绑定手机的注册次数，其他用户和其他设备不受影响。",
+        })
+
     # ---------- 管理员：App 设备封禁与解除申请 ----------
     def _app_ban_admin_item(self, row):
         device_hash = str(row["device_hash"] or "")
@@ -8100,7 +8741,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "福利标题需为 1–80 个字")
         if not content or len(content) > 2000:
             raise ApiError(400, "福利内容需为 1–2000 个字")
-        send_email = bool(body.get("sendEmail"))
         now = now_ts()
         if broadcast:
             with DB_LOCK:
@@ -8118,16 +8758,11 @@ class Handler(BaseHTTPRequestHandler):
             targets = [target]
         if not targets:
             raise ApiError(400, "没有可接收福利的账号")
-        email_counts = {"queued": 0, "unconfigured": 0, "skipped": 0, "none": 0}
         with DB_LOCK:
             try:
                 DB.execute("BEGIN IMMEDIATE")
                 for target in targets:
                     target_id = target["id"]
-                    primary_email = ""
-                    emails = parse_stored_emails(target["emails_json"])
-                    if emails:
-                        primary_email = emails[0]
                     if vip_days > 0:
                         current_until = safe_int(target["vip_until"])
                         new_until = max(now, current_until) + vip_days * 86400
@@ -8135,31 +8770,15 @@ class Handler(BaseHTTPRequestHandler):
                             "UPDATE users SET vip_until = ? WHERE id = ?",
                             (new_until, target_id),
                         )
-                    email_line = (
-                        "本次福利额外赠送 VIP " + str(vip_days) + " 天。"
-                        if vip_days > 0
-                        else ""
-                    )
-                    email_body = (
-                        content
-                        + ("\n\n" + email_line if email_line else "")
-                        + "\n\n打开鲸记·打单：" + PUBLIC_BASE_URL + "/\n"
-                        + "本邮件由鲸记·打单系统发送，请勿直接回复。"
-                    )
-                    result = deliver_user_message(
+                    deliver_user_message(
                         DB,
                         target_id,
                         title,
                         content + ("（赠送 VIP " + str(vip_days) + " 天）" if vip_days > 0 else ""),
                         kind="welfare",
                         vip_days=vip_days,
-                        email=primary_email,
-                        send_email=send_email,
                         now=now,
-                        email_subject="[鲸记·打单] 福利：" + title,
-                        email_body=email_body,
                     )
-                    email_counts[result["status"]] = email_counts.get(result["status"], 0) + 1
                 DB.execute("COMMIT")
             except Exception:
                 try:
@@ -8172,8 +8791,9 @@ class Handler(BaseHTTPRequestHandler):
             "broadcast": broadcast,
             "recipientCount": len(targets),
             "vipDays": vip_days,
-            "sendEmail": send_email,
-            "emailCounts": email_counts,
+            "delivery": "inApp",
+            "sendEmail": False,
+            "emailCounts": {"queued": 0, "unconfigured": 0, "skipped": 0, "none": len(targets)},
             "mailConfigured": mail_configured(),
         })
 
@@ -8212,6 +8832,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {
             "ok": True,
             "items": items,
+            "delivery": "inApp",
             "mailConfigured": mail_configured(),
         })
 
@@ -8285,6 +8906,731 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "公告不存在")
             DB.execute("DELETE FROM announcements WHERE id = ?", (announcement_id,))
         self._send_json(200, {"ok": True})
+
+    # ---------- 管理员：个人库存本（按管理员隔离） ----------
+    @staticmethod
+    def _inventory_product_json(row):
+        return {
+            "id": row["id"],
+            "name": row["name"] or "",
+            "sku": row["sku"] or "",
+            "category": row["category"] or "默认",
+            "unit": row["unit"] or "件",
+            "costCents": safe_int(row["cost_cents"]),
+            "priceCents": safe_int(row["price_cents"]),
+            "stock": safe_int(row["stock"]),
+            "lowStock": safe_int(row["low_stock"]),
+            "note": row["note"] or "",
+            "createdAt": iso_utc(safe_int(row["created_at"])),
+            "updatedAt": iso_utc(safe_int(row["updated_at"])),
+        }
+
+    @staticmethod
+    def _inventory_document_json(row, items):
+        return {
+            "id": row["id"],
+            "kind": row["kind"] or "in",
+            "docDate": iso_utc(safe_int(row["doc_date"])),
+            "partner": row["partner"] or "",
+            "note": row["note"] or "",
+            "totalCents": safe_int(row["total_cents"]),
+            "source": row["source"] or "manual",
+            "createdAt": iso_utc(safe_int(row["created_at"])),
+            "items": [
+                {
+                    "productId": item["product_id"],
+                    "productName": item["product_name"] or "",
+                    "unit": item["unit"] or "",
+                    "quantity": safe_int(item["quantity"]),
+                    "unitCents": safe_int(item["unit_cents"]),
+                    "amountCents": safe_int(item["amount_cents"]),
+                }
+                for item in items
+            ],
+        }
+
+    def _inventory_snapshot(self, owner_id):
+        with DB_LOCK:
+            product_rows = DB.execute(
+                "SELECT * FROM inventory_products WHERE owner_user_id = ? AND active = 1 "
+                "ORDER BY category COLLATE NOCASE, name COLLATE NOCASE, id",
+                (owner_id,),
+            ).fetchall()
+            document_rows = DB.execute(
+                "SELECT * FROM inventory_documents WHERE owner_user_id = ? "
+                "ORDER BY doc_date DESC, id DESC LIMIT 5000",
+                (owner_id,),
+            ).fetchall()
+            item_rows = DB.execute(
+                "SELECT i.* FROM inventory_document_items i "
+                "JOIN inventory_documents d ON d.id = i.document_id "
+                "WHERE d.owner_user_id = ? ORDER BY i.id",
+                (owner_id,),
+            ).fetchall()
+        products = [self._inventory_product_json(row) for row in product_rows]
+        item_map = {}
+        for row in item_rows:
+            item_map.setdefault(row["document_id"], []).append(row)
+        documents = [
+            self._inventory_document_json(row, item_map.get(row["id"], []))
+            for row in document_rows
+        ]
+        now = now_ts()
+        current = datetime.fromtimestamp(now, timezone.utc)
+        month_start = int(datetime(current.year, current.month, 1, tzinfo=timezone.utc).timestamp())
+        stats = {
+            "productCount": len(products),
+            "totalStock": sum(item["stock"] for item in products),
+            "costValueCents": sum(item["stock"] * item["costCents"] for item in products),
+            "priceValueCents": sum(item["stock"] * item["priceCents"] for item in products),
+            "lowStockCount": sum(
+                1 for item in products if item["lowStock"] > 0 and item["stock"] <= item["lowStock"]
+            ),
+            "inboundCount": 0,
+            "outboundCount": 0,
+            "monthInboundCents": 0,
+            "monthOutboundCents": 0,
+            "monthInboundDocs": 0,
+            "monthOutboundDocs": 0,
+        }
+        months = []
+        for offset in range(5, -1, -1):
+            year = current.year
+            month = current.month - offset
+            while month <= 0:
+                month += 12
+                year -= 1
+            start = datetime(year, month, 1, tzinfo=timezone.utc)
+            if month == 12:
+                end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+            else:
+                end = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+            months.append({
+                "year": year,
+                "month": month,
+                "label": "%04d-%02d" % (year, month),
+                "start": int(start.timestamp()),
+                "end": int(end.timestamp()),
+                "inboundCents": 0,
+                "outboundCents": 0,
+                "inboundDocs": 0,
+                "outboundDocs": 0,
+            })
+        for document in documents:
+            if document["kind"] == "out":
+                stats["outboundCount"] += 1
+                if safe_int(inv_date_ts(document["docDate"], 0)) >= month_start:
+                    stats["monthOutboundCents"] += document["totalCents"]
+                    stats["monthOutboundDocs"] += 1
+            else:
+                stats["inboundCount"] += 1
+                if safe_int(inv_date_ts(document["docDate"], 0)) >= month_start:
+                    stats["monthInboundCents"] += document["totalCents"]
+                    stats["monthInboundDocs"] += 1
+            for bucket in months:
+                doc_ts = safe_int(inv_date_ts(document["docDate"], 0))
+                if bucket["start"] <= doc_ts < bucket["end"]:
+                    if document["kind"] == "out":
+                        bucket["outboundCents"] += document["totalCents"]
+                        bucket["outboundDocs"] += 1
+                    else:
+                        bucket["inboundCents"] += document["totalCents"]
+                        bucket["inboundDocs"] += 1
+                    break
+        categories = {}
+        for item in products:
+            name = item["category"] or "默认"
+            bucket = categories.setdefault(name, {
+                "name": name, "productCount": 0, "stock": 0,
+                "costValueCents": 0, "priceValueCents": 0,
+            })
+            bucket["productCount"] += 1
+            bucket["stock"] += item["stock"]
+            bucket["costValueCents"] += item["stock"] * item["costCents"]
+            bucket["priceValueCents"] += item["stock"] * item["priceCents"]
+        top_products = sorted(
+            products,
+            key=lambda item: (item["stock"] * item["priceCents"], item["stock"]),
+            reverse=True,
+        )[:8]
+        low_stock = [
+            item for item in products
+            if item["lowStock"] > 0 and item["stock"] <= item["lowStock"]
+        ]
+        return {
+            "ok": True,
+            "products": products,
+            "documents": documents,
+            "stats": stats,
+            "reports": {
+                "categories": sorted(
+                    categories.values(), key=lambda item: item["priceValueCents"], reverse=True
+                ),
+                "topProducts": top_products,
+                "monthly": [
+                    {
+                        "label": bucket["label"],
+                        "inboundCents": bucket["inboundCents"],
+                        "outboundCents": bucket["outboundCents"],
+                        "inboundDocs": bucket["inboundDocs"],
+                        "outboundDocs": bucket["outboundDocs"],
+                    }
+                    for bucket in months
+                ],
+            },
+            "lowStockProducts": low_stock,
+            "recentDocuments": documents[:6],
+            "ownerOnly": True,
+            "generatedAt": iso_utc(now),
+        }
+
+    def _inventory_fetch_product(self, owner_id, product_id, conn=None):
+        target = conn or DB
+        return target.execute(
+            "SELECT * FROM inventory_products WHERE id = ? AND owner_user_id = ? AND active = 1",
+            (product_id, owner_id),
+        ).fetchone()
+
+    @staticmethod
+    def _inventory_body_money(body, cents_key, yuan_key):
+        if cents_key in body:
+            value = inv_money_cents(body.get(cents_key), cents_field=True)
+        else:
+            value = inv_money_cents(body.get(yuan_key))
+        return value
+
+    def _api_admin_inventory(self, query):
+        admin = self._require_admin()
+        snapshot = self._inventory_snapshot(admin["id"])
+        snapshot["note"] = (
+            "库存本按当前管理员账号隔离保存，所有管理员初始为空；"
+            "不会向其他用户或其他管理员展示这里的个人数据。"
+        )
+        self._send_json(200, snapshot)
+
+    def _api_admin_inventory_export(self):
+        admin = self._require_admin()
+        snapshot = self._inventory_snapshot(admin["id"])
+        self._send_json(200, {
+            "ok": True,
+            "format": "jingji-inventory",
+            "version": 1,
+            "exportedAt": iso_utc(now_ts()),
+            "products": snapshot["products"],
+            "documents": snapshot["documents"],
+        })
+
+    def _inventory_parse_product_body(self, body, existing=None):
+        name = str(body.get("name") or "").strip()
+        if not name or len(name) > 120:
+            raise ApiError(400, "商品名称需为 1–120 个字")
+        sku = str(body.get("sku") or "").strip()[:80]
+        category = str(body.get("category") or "").strip()[:60] or "默认"
+        unit = str(body.get("unit") or "").strip()[:20] or "件"
+        if "costCents" in body or "cost" in body:
+            cost_cents = self._inventory_body_money(body, "costCents", "cost")
+            if cost_cents is None:
+                raise ApiError(400, "成本价格式不正确")
+        else:
+            cost_cents = safe_int(existing["cost_cents"]) if existing is not None else 0
+        if "priceCents" in body or "price" in body:
+            price_cents = self._inventory_body_money(body, "priceCents", "price")
+            if price_cents is None:
+                raise ApiError(400, "售价格式不正确")
+        else:
+            price_cents = safe_int(existing["price_cents"]) if existing is not None else 0
+        if "lowStock" in body:
+            low_stock = inv_int(body.get("lowStock"), 0, 1000000)
+            if low_stock is None:
+                raise ApiError(400, "库存预警值格式不正确")
+        else:
+            low_stock = safe_int(existing["low_stock"]) if existing is not None else 0
+        note = str(body.get("note") or "").strip()[:300]
+        initial_stock = None
+        if existing is None and "initialStock" in body:
+            initial_stock = inv_int(body.get("initialStock"), 0, 1000000)
+            if initial_stock is None:
+                raise ApiError(400, "初始库存格式不正确")
+        return {
+            "name": name,
+            "sku": sku,
+            "category": category,
+            "unit": unit,
+            "cost_cents": cost_cents,
+            "price_cents": price_cents,
+            "low_stock": low_stock,
+            "note": note,
+            "initial_stock": initial_stock or 0,
+        }
+
+    def _api_admin_inventory_product_create(self):
+        admin = self._require_admin()
+        body = self._read_json()
+        parsed = self._inventory_parse_product_body(body)
+        now = now_ts()
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                cursor = DB.execute(
+                    """
+                    INSERT INTO inventory_products
+                        (owner_user_id, name, sku, category, unit, cost_cents, price_cents,
+                         stock, low_stock, note, active, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    """,
+                    (
+                        admin["id"], parsed["name"], parsed["sku"], parsed["category"],
+                        parsed["unit"], parsed["cost_cents"], parsed["price_cents"],
+                        parsed["initial_stock"], parsed["low_stock"], parsed["note"], now, now,
+                    ),
+                )
+                product_id = cursor.lastrowid
+                if parsed["initial_stock"] > 0:
+                    total = parsed["initial_stock"] * parsed["cost_cents"]
+                    doc_cursor = DB.execute(
+                        """
+                        INSERT INTO inventory_documents
+                            (owner_user_id, kind, doc_date, partner, note, total_cents, source, created_at)
+                        VALUES (?, 'in', ?, '初始库存', '', ?, 'initial', ?)
+                        """,
+                        (admin["id"], now, total, now),
+                    )
+                    DB.execute(
+                        """
+                        INSERT INTO inventory_document_items
+                            (document_id, product_id, product_name, unit, quantity, unit_cents, amount_cents)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            doc_cursor.lastrowid, product_id, parsed["name"], parsed["unit"],
+                            parsed["initial_stock"], parsed["cost_cents"], total,
+                        ),
+                    )
+                DB.execute("COMMIT")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            row = self._inventory_fetch_product(admin["id"], product_id)
+        self._send_json(200, {"ok": True, "product": self._inventory_product_json(row)})
+
+    def _api_admin_inventory_product_update(self, product_id):
+        admin = self._require_admin()
+        body = self._read_json()
+        existing = self._inventory_fetch_product(admin["id"], product_id)
+        if existing is None:
+            raise ApiError(404, "商品不存在")
+        parsed = self._inventory_parse_product_body(body, existing)
+        with DB_LOCK:
+            DB.execute(
+                """
+                UPDATE inventory_products
+                SET name = ?, sku = ?, category = ?, unit = ?, cost_cents = ?,
+                    price_cents = ?, low_stock = ?, note = ?, updated_at = ?
+                WHERE id = ? AND owner_user_id = ?
+                """,
+                (
+                    parsed["name"], parsed["sku"], parsed["category"], parsed["unit"],
+                    parsed["cost_cents"], parsed["price_cents"], parsed["low_stock"],
+                    parsed["note"], now_ts(), product_id, admin["id"],
+                ),
+            )
+        row = self._inventory_fetch_product(admin["id"], product_id)
+        self._send_json(200, {"ok": True, "product": self._inventory_product_json(row)})
+
+    def _api_admin_inventory_product_delete(self, product_id):
+        admin = self._require_admin()
+        existing = self._inventory_fetch_product(admin["id"], product_id)
+        if existing is None:
+            raise ApiError(404, "商品不存在")
+        with DB_LOCK:
+            DB.execute(
+                "UPDATE inventory_products SET active = 0, updated_at = ? "
+                "WHERE id = ? AND owner_user_id = ?",
+                (now_ts(), product_id, admin["id"]),
+            )
+        self._send_json(200, {"ok": True, "id": product_id})
+
+    def _api_admin_inventory_document_create(self):
+        admin = self._require_admin()
+        body = self._read_json()
+        kind = str(body.get("kind") or "").strip().lower()
+        if kind not in ("in", "out"):
+            raise ApiError(400, "单据类型只能是入库或出库")
+        raw_items = body.get("items")
+        if not isinstance(raw_items, list) or not raw_items:
+            raise ApiError(400, "请至少添加一个商品明细")
+        if len(raw_items) > 100:
+            raise ApiError(400, "一张单据最多添加 100 个商品明细")
+        partner = str(body.get("partner") or "").strip()[:80]
+        note = str(body.get("note") or "").strip()[:300]
+        doc_date = inv_date_ts(body.get("date") or body.get("docDate"), now_ts())
+        now = now_ts()
+        prepared = []
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                for raw_item in raw_items:
+                    if not isinstance(raw_item, dict):
+                        raise ApiError(400, "商品明细格式不正确")
+                    product_id = safe_int(raw_item.get("productId"))
+                    if product_id <= 0:
+                        raise ApiError(400, "请选择商品")
+                    row = self._inventory_fetch_product(admin["id"], product_id, DB)
+                    if row is None:
+                        raise ApiError(404, "商品不存在或已被删除")
+                    quantity = inv_int(raw_item.get("quantity"), 1, 1000000)
+                    if quantity is None:
+                        raise ApiError(400, "数量需为 1–1000000 的整数")
+                    if "unitCents" in raw_item:
+                        unit_cents = inv_money_cents(raw_item.get("unitCents"), cents_field=True)
+                    elif "unitPrice" in raw_item:
+                        unit_cents = inv_money_cents(raw_item.get("unitPrice"))
+                    else:
+                        unit_cents = None
+                    if unit_cents is None:
+                        unit_cents = (
+                            safe_int(row["cost_cents"]) if kind == "in"
+                            else safe_int(row["price_cents"])
+                        )
+                    amount_cents = quantity * unit_cents
+                    old_stock = safe_int(row["stock"])
+                    if kind == "in":
+                        new_stock = old_stock + quantity
+                        old_cost = safe_int(row["cost_cents"])
+                        new_cost = (
+                            int(round((old_stock * old_cost + quantity * unit_cents) / new_stock))
+                            if new_stock > 0
+                            else unit_cents
+                        )
+                        DB.execute(
+                            "UPDATE inventory_products SET stock = ?, cost_cents = ?, updated_at = ? "
+                            "WHERE id = ? AND owner_user_id = ?",
+                            (new_stock, new_cost, now, product_id, admin["id"]),
+                        )
+                    else:
+                        if old_stock < quantity:
+                            raise ApiError(
+                                400,
+                                "库存不足：" + str(row["name"]) + " 当前库存 " + str(old_stock),
+                            )
+                        DB.execute(
+                            "UPDATE inventory_products SET stock = ?, updated_at = ? "
+                            "WHERE id = ? AND owner_user_id = ?",
+                            (old_stock - quantity, now, product_id, admin["id"]),
+                        )
+                    prepared.append({
+                        "product_id": product_id,
+                        "product_name": row["name"],
+                        "unit": row["unit"] or "",
+                        "quantity": quantity,
+                        "unit_cents": unit_cents,
+                        "amount_cents": amount_cents,
+                    })
+                total_cents = sum(item["amount_cents"] for item in prepared)
+                cursor = DB.execute(
+                    """
+                    INSERT INTO inventory_documents
+                        (owner_user_id, kind, doc_date, partner, note, total_cents, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)
+                    """,
+                    (admin["id"], kind, doc_date, partner, note, total_cents, now),
+                )
+                document_id = cursor.lastrowid
+                for item in prepared:
+                    DB.execute(
+                        """
+                        INSERT INTO inventory_document_items
+                            (document_id, product_id, product_name, unit, quantity, unit_cents, amount_cents)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            document_id, item["product_id"], item["product_name"], item["unit"],
+                            item["quantity"], item["unit_cents"], item["amount_cents"],
+                        ),
+                    )
+                DB.execute("COMMIT")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            row = DB.execute(
+                "SELECT * FROM inventory_documents WHERE id = ? AND owner_user_id = ?",
+                (document_id, admin["id"]),
+            ).fetchone()
+            items = DB.execute(
+                "SELECT * FROM inventory_document_items WHERE document_id = ? ORDER BY id",
+                (document_id,),
+            ).fetchall()
+        self._send_json(200, {
+            "ok": True,
+            "document": self._inventory_document_json(row, items),
+        })
+
+    def _api_admin_inventory_document_delete(self, document_id):
+        admin = self._require_admin()
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                row = DB.execute(
+                    "SELECT * FROM inventory_documents WHERE id = ? AND owner_user_id = ?",
+                    (document_id, admin["id"]),
+                ).fetchone()
+                if row is None:
+                    raise ApiError(404, "单据不存在")
+                items = DB.execute(
+                    "SELECT * FROM inventory_document_items WHERE document_id = ? ORDER BY id",
+                    (document_id,),
+                ).fetchall()
+                kind = row["kind"] or "in"
+                for item in items:
+                    product = self._inventory_fetch_product(
+                        admin["id"], item["product_id"], DB
+                    )
+                    if product is None:
+                        continue
+                    old_stock = safe_int(product["stock"])
+                    quantity = safe_int(item["quantity"])
+                    if kind == "in":
+                        if old_stock < quantity:
+                            raise ApiError(
+                                400,
+                                "无法删除这张入库单：" + str(item["product_name"])
+                                + " 当前库存不足 " + str(quantity),
+                            )
+                        new_stock = old_stock - quantity
+                    else:
+                        new_stock = old_stock + quantity
+                    DB.execute(
+                        "UPDATE inventory_products SET stock = ?, updated_at = ? "
+                        "WHERE id = ? AND owner_user_id = ?",
+                        (new_stock, now_ts(), product["id"], admin["id"]),
+                    )
+                DB.execute(
+                    "DELETE FROM inventory_document_items WHERE document_id = ?", (document_id,)
+                )
+                DB.execute(
+                    "DELETE FROM inventory_documents WHERE id = ? AND owner_user_id = ?",
+                    (document_id, admin["id"]),
+                )
+                DB.execute("COMMIT")
+            except ApiError:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        self._send_json(200, {"ok": True, "id": document_id})
+
+    def _api_admin_inventory_import(self):
+        admin = self._require_admin()
+        body = self._read_json()
+        replace = bool(body.get("replace"))
+        payload = body.get("data") if "data" in body else body
+        try:
+            normalized = normalize_inventory_payload(payload)
+        except ValueError as err:
+            raise ApiError(400, str(err))
+        now = now_ts()
+        work = []
+        id_map = {}
+        sku_map = {}
+        name_map = {}
+        for product in normalized["products"]:
+            work.append(dict(product))
+            index = len(work) - 1
+            name_key = product["name"].strip().lower()
+            if name_key:
+                name_map.setdefault(name_key, index)
+            if product["sku"]:
+                sku_map.setdefault(product["sku"].strip().lower(), index)
+            for ref in product["refs"]:
+                key = str(ref).strip().lower()
+                if key:
+                    id_map.setdefault(key, index)
+
+        def lookup_product(item):
+            for ref in item.get("refs", []):
+                key = str(ref).strip().lower()
+                if not key:
+                    continue
+                for mapping in (id_map, sku_map, name_map):
+                    if key in mapping:
+                        return mapping[key]
+            name_key = str(item.get("name") or "").strip().lower()
+            if name_key and name_key in name_map:
+                return name_map[name_key]
+            return None
+
+        mapped_documents = []
+        for document in normalized["documents"]:
+            mapped_items = []
+            for item in document["items"]:
+                index = lookup_product(item)
+                if index is None:
+                    product_name = str(item.get("name") or "").strip() or "导入商品"
+                    work.append({
+                        "name": product_name[:120],
+                        "sku": "",
+                        "category": "默认",
+                        "unit": item.get("unit") or "件",
+                        "cost_cents": item["unit_cents"] if document["kind"] == "in" else 0,
+                        "price_cents": item["unit_cents"] if document["kind"] == "out" else 0,
+                        "stock": None,
+                        "low_stock": 0,
+                        "note": "",
+                        "refs": [],
+                    })
+                    index = len(work) - 1
+                    name_key = product_name.strip().lower()
+                    if name_key:
+                        name_map.setdefault(name_key, index)
+                product = work[index]
+                if not product.get("refs"):
+                    product["refs"] = []
+                mapped_items.append({
+                    "index": index,
+                    "product_name": str(item.get("name") or product["name"])[:120],
+                    "unit": item.get("unit") or product["unit"],
+                    "quantity": item["quantity"],
+                    "unit_cents": item["unit_cents"],
+                    "amount_cents": item["amount_cents"],
+                })
+            if mapped_items:
+                mapped_documents.append({
+                    "kind": document["kind"],
+                    "doc_date": document["doc_date"],
+                    "partner": document["partner"],
+                    "note": document["note"],
+                    "total_cents": document["total_cents"],
+                    "items": mapped_items,
+                })
+
+        explicit_names = {
+            item["name"].strip().lower()
+            for item in normalized["products"] if item.get("stock") is not None
+        }
+        for item in work:
+            if item.get("stock") is None:
+                item["stock"] = 0
+        for document in sorted(mapped_documents, key=lambda item: item["doc_date"]):
+            for item in document["items"]:
+                product = work[item["index"]]
+                key = product["name"].strip().lower()
+                if key in explicit_names:
+                    continue
+                if document["kind"] == "out":
+                    product["stock"] = max(0, safe_int(product["stock"]) - item["quantity"])
+                else:
+                    product["stock"] = safe_int(product["stock"]) + item["quantity"]
+
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                existing_products = {
+                    row["name"].strip().lower(): row["id"]
+                    for row in DB.execute(
+                        "SELECT id, name FROM inventory_products "
+                        "WHERE owner_user_id = ? AND active = 1",
+                        (admin["id"],),
+                    ).fetchall()
+                }
+                if replace:
+                    DB.execute(
+                        "DELETE FROM inventory_document_items WHERE document_id IN "
+                        "(SELECT id FROM inventory_documents WHERE owner_user_id = ?)",
+                        (admin["id"],),
+                    )
+                    DB.execute(
+                        "DELETE FROM inventory_documents WHERE owner_user_id = ?",
+                        (admin["id"],),
+                    )
+                    DB.execute(
+                        "DELETE FROM inventory_products WHERE owner_user_id = ?",
+                        (admin["id"],),
+                    )
+                    existing_products = {}
+                new_ids = []
+                for product in work:
+                    key = product["name"].strip().lower()
+                    if not replace and key in existing_products:
+                        product_id = existing_products[key]
+                        DB.execute(
+                            "UPDATE inventory_products SET sku = ?, category = ?, unit = ?, "
+                            "cost_cents = ?, price_cents = ?, stock = ?, low_stock = ?, note = ?, "
+                            "updated_at = ? WHERE id = ? AND owner_user_id = ?",
+                            (
+                                product["sku"], product["category"], product["unit"],
+                                product["cost_cents"], product["price_cents"], product["stock"],
+                                product["low_stock"], product["note"], now, product_id, admin["id"],
+                            ),
+                        )
+                    else:
+                        cursor = DB.execute(
+                            """
+                            INSERT INTO inventory_products
+                                (owner_user_id, name, sku, category, unit, cost_cents, price_cents,
+                                 stock, low_stock, note, active, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                            """,
+                            (
+                                admin["id"], product["name"], product["sku"], product["category"],
+                                product["unit"], product["cost_cents"], product["price_cents"],
+                                product["stock"], product["low_stock"], product["note"], now, now,
+                            ),
+                        )
+                        product_id = cursor.lastrowid
+                        existing_products[key] = product_id
+                    new_ids.append(product_id)
+                for document in mapped_documents:
+                    cursor = DB.execute(
+                        """
+                        INSERT INTO inventory_documents
+                            (owner_user_id, kind, doc_date, partner, note, total_cents, source, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 'import', ?)
+                        """,
+                        (
+                            admin["id"], document["kind"], document["doc_date"],
+                            document["partner"], document["note"], document["total_cents"], now,
+                        ),
+                    )
+                    document_id = cursor.lastrowid
+                    for item in document["items"]:
+                        DB.execute(
+                            """
+                            INSERT INTO inventory_document_items
+                                (document_id, product_id, product_name, unit, quantity, unit_cents, amount_cents)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                document_id, new_ids[item["index"]], item["product_name"],
+                                item["unit"], item["quantity"], item["unit_cents"], item["amount_cents"],
+                            ),
+                        )
+                DB.execute("COMMIT")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        self._send_json(200, {
+            "ok": True,
+            "productCount": len(work),
+            "documentCount": len(mapped_documents),
+            "replaced": replace,
+            "note": "库存本数据已导入当前管理员账号；其他管理员和普通用户的数据不受影响。",
+        })
 
     # ---------- HTTP 方法 ----------
     def do_GET(self):
@@ -8372,8 +9718,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_admin_announcements()
             elif path == "/api/admin/users":
                 self._api_admin_users(query, self._require_admin())
+            elif path == "/api/admin/guests":
+                self._api_admin_guests(query)
             elif re.fullmatch(r"/api/admin/users/\d+", path):
                 self._api_admin_user_detail(int(path.rsplit("/", 1)[1]))
+            elif path == "/api/admin/inventory":
+                self._api_admin_inventory(query)
+            elif path == "/api/admin/inventory/export":
+                self._api_admin_inventory_export()
             elif path.startswith("/api/"):
                 raise ApiError(404, "接口不存在")
             else:
@@ -8467,6 +9819,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_admin_alerts_read()
             elif path == "/api/admin/welfare":
                 self._api_admin_welfare()
+            elif path == "/api/admin/device-registration-grants":
+                self._api_admin_device_registration_grant()
+            elif path == "/api/admin/inventory/products":
+                self._api_admin_inventory_product_create()
+            elif path == "/api/admin/inventory/documents":
+                self._api_admin_inventory_document_create()
+            elif path == "/api/admin/inventory/import":
+                self._api_admin_inventory_import()
             elif path == "/api/admin/users":
                 self._api_admin_user_create()
             elif path == "/api/admin/announcements":
@@ -8506,6 +9866,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_save()
             elif path == "/api/admin/settings":
                 self._api_admin_save_settings()
+            elif re.fullmatch(r"/api/admin/inventory/products/\d+", path):
+                self._api_admin_inventory_product_update(int(path.rsplit("/", 1)[1]))
             elif re.fullmatch(r"/api/admin/mall-products/\d+", path):
                 self._api_admin_mall_product_update(int(path.split("/")[4]))
             elif re.fullmatch(r"/api/admin/mall-stock/accounts/\d+", path):
@@ -8523,6 +9885,12 @@ class Handler(BaseHTTPRequestHandler):
             path, _query = self._url()
             if re.fullmatch(r"/api/admin/users/\d+", path):
                 self._api_admin_delete_user(int(path.rsplit("/", 1)[1]))
+                return
+            if re.fullmatch(r"/api/admin/inventory/products/\d+", path):
+                self._api_admin_inventory_product_delete(int(path.rsplit("/", 1)[1]))
+                return
+            if re.fullmatch(r"/api/admin/inventory/documents/\d+", path):
+                self._api_admin_inventory_document_delete(int(path.rsplit("/", 1)[1]))
                 return
             if re.fullmatch(r"/api/admin/announcements/\d+", path):
                 self._api_admin_announcement_delete(int(path.rsplit("/", 1)[1]))

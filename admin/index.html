@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0a3d33">
   <title>鲸记·打单 管理端</title>
-  <link rel="stylesheet" href="admin.css?v=1.06.0">
+  <link rel="stylesheet" href="admin.css?v=1.07.0">
 </head>
 <body>
   <div class="login-view" id="loginView">
@@ -14,7 +14,7 @@
         <span class="brand-mark" aria-hidden="true">王</span>
         <span class="brand-text">
           <strong>鲸记·打单</strong>
-          <small>管理端 v1.06</small>
+          <small>管理端 v1.07</small>
         </span>
       </div>
       <div class="role-tabs login-role-tabs" id="loginRoleTabs">
@@ -59,29 +59,57 @@
         <span class="brand-mark" aria-hidden="true">王</span>
         <span class="brand-text">
           <strong>鲸记·打单 管理端</strong>
-          <small>管理员系统 v1.06</small>
+          <small>管理员系统 v1.07</small>
         </span>
       </div>
       <div class="top-actions">
+        <button class="ghost-btn sm menu-toggle" id="navToggle" type="button" data-action="toggle-nav" aria-label="打开功能菜单">☰ 功能</button>
         <span class="live-status" id="liveStatus"></span>
         <span class="who" id="whoami"></span>
         <button class="ghost-btn sm" type="button" data-action="change-my-password">修改密码</button>
         <button class="ghost-btn sm" type="button" data-action="logout">退出</button>
       </div>
     </header>
-    <nav class="admin-nav" id="adminNav" aria-label="管理端功能">
-      <button type="button" class="nav-btn active" data-action="switch-view" data-view="dashboard">概览</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="orders">订单</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="disputes">争议处理</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="feedback">反馈</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="verifications">认证</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="welfare">福利</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="announcements">公告</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="mall">商城</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="products">商品管理</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="risk">风险预警</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="bans">设备封禁</button>
-      <button type="button" class="nav-btn" data-action="switch-view" data-view="support">客服</button>
+    <nav class="admin-nav" id="adminNav" aria-label="管理端功能" hidden>
+      <div class="nav-group" data-nav-group="overview">
+        <span class="nav-group-title">开始</span>
+        <div class="nav-group-items">
+          <button type="button" class="nav-btn active" data-action="switch-view" data-view="dashboard">概览</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="guests">游客</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="inventory">库存本</button>
+        </div>
+      </div>
+      <div class="nav-group" data-nav-group="orders">
+        <span class="nav-group-title">订单与客服</span>
+        <div class="nav-group-items">
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="orders">订单</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="disputes">争议处理</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="feedback">反馈</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="support">客服</button>
+        </div>
+      </div>
+      <div class="nav-group" data-nav-group="mall">
+        <span class="nav-group-title">商城</span>
+        <div class="nav-group-items">
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="mall">商城</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="products">商品管理</button>
+        </div>
+      </div>
+      <div class="nav-group" data-nav-group="content">
+        <span class="nav-group-title">用户与内容</span>
+        <div class="nav-group-items">
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="verifications">认证</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="welfare">福利</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="announcements">公告</button>
+        </div>
+      </div>
+      <div class="nav-group" data-nav-group="system">
+        <span class="nav-group-title">系统安全</span>
+        <div class="nav-group-items">
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="risk">风险预警</button>
+          <button type="button" class="nav-btn" data-action="switch-view" data-view="bans">设备封禁</button>
+        </div>
+      </div>
     </nav>
     <main class="main" id="main">
       <div class="loading-card">正在加载管理数据…</div>
@@ -103,7 +131,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/logic.js?v=1.8.0"></script>
-  <script src="admin.js?v=1.06.0"></script>
+  <script src="/logic.js?v=1.8.1"></script>
+  <script src="admin.js?v=1.07.0"></script>
 </body>
 </html>

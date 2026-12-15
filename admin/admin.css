@@ -3057,3 +3057,233 @@ select.field-input {
     align-items: flex-start;
   }
 }
+
+/* ---------- 游客用户（独立页面） ---------- */
+.guest-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.guest-list {
+  display: grid;
+  gap: 10px;
+}
+
+.guest-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.guest-main {
+  min-width: 0;
+}
+
+.guest-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* ---------- 库存本（按管理员独立） ---------- */
+.inventory-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.inventory-tabs {
+  margin-bottom: 14px;
+}
+
+.inventory-kind-tabs {
+  margin-bottom: 12px;
+}
+
+.inventory-product-list,
+.inventory-doc-list {
+  display: grid;
+  gap: 10px;
+}
+
+.inventory-product-card,
+.inventory-doc-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.inventory-doc-card {
+  border-left: 3px solid rgba(15, 107, 90, 0.45);
+}
+
+.inventory-doc-card.out {
+  border-left-color: rgba(191, 145, 45, 0.65);
+}
+
+.inventory-product-main,
+.inventory-doc-main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.inventory-product-card .product-actions,
+.inventory-doc-card .product-actions {
+  flex-shrink: 0;
+}
+
+.inventory-low-list,
+.inventory-simple-list,
+.inventory-month-list {
+  display: grid;
+  gap: 8px;
+}
+
+.inventory-low-row,
+.inventory-simple-row,
+.inventory-month-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.inventory-low-row strong,
+.inventory-simple-row strong,
+.inventory-month-row strong {
+  color: var(--ink);
+}
+
+.inventory-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.inventory-report-bars {
+  display: grid;
+  gap: 10px;
+}
+
+.inventory-report-row {
+  display: grid;
+  grid-template-columns: 96px minmax(80px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.inventory-report-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inventory-report-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.inventory-report-track i {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 999px;
+  background: var(--brand);
+}
+
+.inventory-report-value {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.inventory-doc-add-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.inventory-doc-add-row .grow {
+  flex: 1 1 160px;
+  min-width: 140px;
+}
+
+.inventory-doc-lines {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 10px;
+}
+
+.inventory-line-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.inventory-line-row .link-btn {
+  margin-left: auto;
+}
+
+@media (max-width: 720px) {
+  .guest-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .guest-card,
+  .inventory-product-card,
+  .inventory-doc-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .guest-metrics {
+    justify-content: flex-start;
+  }
+
+  .inventory-report-row {
+    grid-template-columns: 80px minmax(60px, 1fr);
+  }
+
+  .inventory-report-value {
+    grid-column: 1 / -1;
+    padding-left: 90px;
+  }
+}

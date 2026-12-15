@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '1.8.0';
+  var APP_VERSION = '1.8.1';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -228,6 +228,7 @@
   var mallState = {
     applyOpen: false, applying: false, notice: '', error: '',
     catalog: [], service: null, catalogLoaded: false, catalogLoading: false, catalogError: '', catalogSeq: 0,
+    pendingOrderId: '', pendingStoreId: '', pendingOrderBusy: false,
     orderProductId: null, orderProduct: null, orderBusy: false, orderError: '', orderSuccess: null,
     myOrders: [], ordersLoaded: false, loading: false, ordersError: '',
     orderActionBusy: '',
@@ -1265,6 +1266,11 @@
       accountBusy = false;
       setAuthButtonsDisabled(false);
       updateSyncUi();
+      if (isLoggedIn() && mallState.pendingOrderId) {
+        switchTab('mall');
+        if (!mallState.catalogLoaded) loadMallCatalog();
+        consumePendingMallOrder();
+      }
     });
   }
 
@@ -2787,6 +2793,7 @@
       return html + '</section>';
     }
     html += '<div class="card messages-card">';
+      html += '<p class="hint-text">消息通知和福利只在本 App 内展示，不发送 QQ、163 邮件或短信。</p>';
     if (messagesState.error) {
       html += '<div class="mini-empty">' + esc(messagesState.error) +
         ' <button class="text-btn brand" type="button" data-action="refresh-messages">重试</button></div>';
@@ -2803,7 +2810,6 @@
             '<span>' + esc(shortDateTime(item.createdAt)) + '</span></div>' +
             '<p>' + esc(item.content || '').replace(/\n/g, '<br>') + '</p>' +
             (item.vipDays ? '<span class="message-tag">VIP +' + esc(item.vipDays) + ' 天</span>' : '') +
-            (item.emailStatus === 'sent' ? '<span class="message-tag good">已发送邮件</span>' : '') +
             '</div>';
         }).join('') + '</div>';
     }
@@ -3769,6 +3775,7 @@
       }
       if (res && res.service) mallState.service = res.service;
       if (ui.tab === 'mall') renderMall();
+      consumePendingMallOrder();
     }).catch(function (err) {
       if (seq !== mallState.catalogSeq) return;
       mallState.catalogLoading = false;
@@ -4089,6 +4096,46 @@
     renderMallOrderOverlay();
   }
 
+  function consumePendingMallOrder() {
+    if (!mallState.pendingOrderId) return;
+    if (!mallState.catalogLoaded) {
+      if (!mallState.catalogLoading) loadMallCatalog();
+      return;
+    }
+    if (mallState.pendingOrderBusy) return;
+    mallState.pendingOrderBusy = true;
+    var pendingId = mallState.pendingOrderId;
+    var pendingStore = mallState.pendingStoreId;
+    var product = mallProductById(pendingId);
+    mallState.pendingOrderBusy = false;
+    if (!product) {
+      mallState.pendingOrderId = '';
+      mallState.pendingStoreId = '';
+      showToast('下单链接里的商品不存在或已下架');
+      if (ui.tab === 'mall') renderMall();
+      return;
+    }
+    if (!isLoggedIn()) {
+      if (ui.tab !== 'me') switchTab('me');
+      var input = $('#acctUser');
+      if (input) { try { input.focus(); } catch (err) { /* ignore */ } }
+      return;
+    }
+    var store = pendingStore ? mallStoreById(pendingStore) : null;
+    if (!store && product.storeId) store = mallStoreById(product.storeId);
+    if (store) {
+      mallState.activeStoreId = store.id;
+      mallState.activeCategory = '';
+    } else if (product.category) {
+      mallState.activeCategory = product.category;
+    }
+    mallState.pendingOrderId = '';
+    mallState.pendingStoreId = '';
+    if (ui.tab !== 'mall') switchTab('mall');
+    else renderMall();
+    startMallOrder(product.id);
+  }
+
   function mallOrderSheetTitle(text) {
     var title = $('#mallOrderTitle');
     if (title) title.textContent = text;
@@ -4131,6 +4178,7 @@
       : 1;
     var contact = mallState.orderContact || '';
     body.innerHTML = '<p class="field-hint">下单账号 @' + esc(auth.username) + ' · 订单不会写入代练账本。</p>' +
+      '<div class="notice-inline good mall-order-fee-note">站内下单链接 · <strong>手续费 0%</strong> · 支付由商家收款码/付款链接完成</div>' +
       '<div class="card mall-order-item"><strong>' + esc(product.name) + '</strong>' +
         '<span class="field-hint">' + L.money(product.priceCents) + ' / ' + esc(product.unit || '件') + '</span></div>' +
       (product.trackStock
@@ -4344,7 +4392,7 @@
     }
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
-    if (qr.indexOf('?') < 0) qr += '?v=1.8.0';
+    if (qr.indexOf('?') < 0) qr += '?v=1.8.1';
     var humanContact = String(contact.humanContact || contact.expedite || '');
     var online = contact.humanOnline !== false && supportState.humanOnline !== false;
     var html = '';
@@ -6744,13 +6792,23 @@
     window.__onBack = handleBack;
     window.__onUpdateResult = handleNativeUpdateResult;
     var entryTab = '';
+    var pendingProduct = '';
+    var pendingStore = '';
     try {
       if (window.URLSearchParams) {
         var params = new URLSearchParams(window.location.search || '');
         entryTab = String(params.get('tab') || '');
+        pendingProduct = String(params.get('product') || '').trim();
+        pendingStore = String(params.get('store') || '').trim();
       }
-    } catch (err) { entryTab = ''; }
+    } catch (err) { entryTab = ''; pendingProduct = ''; pendingStore = ''; }
+    if (pendingProduct) {
+      mallState.pendingOrderId = pendingProduct;
+      mallState.pendingStoreId = pendingStore;
+      entryTab = 'mall';
+    }
     switchTab(entryTab === 'ledger' ? 'ledger' : 'mall');
+    consumePendingMallOrder();
     refreshPerformanceState();
     if (window.__native && typeof window.__native.requestNotificationPermission === 'function') {
       window.setTimeout(ensureOrderNotificationPermission, 600);

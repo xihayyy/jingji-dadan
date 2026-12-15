@@ -139,6 +139,42 @@ function installFetch(w, handler) {
   return calls;
 }
 
+function mallDeepLinkHandler(username) {
+  return function (call) {
+    if (call.method === 'GET' && call.url === '/api/mall/catalog') {
+      return {
+        ok: true,
+        service: { status: 'open', label: '正常营业', note: '', acceptOrders: true },
+        stores: [],
+        items: [{
+          id: 7, name: '星耀上分', description: '', priceCents: 5000, unit: '单',
+          imagePath: '', orderUrl: '', payUrl: '', qrAvailable: false, active: true,
+          trackStock: false, stock: 0, stockStatus: 'unlimited', category: '', storeId: 5
+        }]
+      };
+    }
+    if (call.method === 'POST' && call.url === '/api/login') {
+      return { ok: true, token: 'T'.repeat(43), username: username || '深链用户' };
+    }
+    if (call.method === 'GET' && call.url.indexOf('/api/me') === 0) {
+      return {
+        ok: true, username: username || '深链用户', version: 0,
+        updatedAt: '2026-12-14T00:00:00Z', data: null
+      };
+    }
+    if (call.method === 'GET' && call.url === '/api/mall/orders/mine') {
+      return { ok: true, items: [], service: { status: 'open', label: '正常营业', note: '', acceptOrders: true } };
+    }
+    if (call.method === 'GET' && call.url === '/api/mall/disputes/mine') {
+      return { ok: true, items: [] };
+    }
+    if (call.method === 'PUT' && call.url === '/api/data') {
+      return { ok: true, version: 1, updatedAt: '2026-12-14T00:00:00Z' };
+    }
+    return {};
+  };
+}
+
 async function main() {
   await test('默认首页是商城，商城位于主导航第一位', () => {
     const { dom, d } = createApp(null, (win) => {
@@ -893,28 +929,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v1\.8\.0/);
+    assert.match(el(d, '#meContent').textContent, /v1\.8\.1/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v1.8.1',
-      name: 'v1.8.1',
+      tag_name: 'v1.8.2',
+      name: 'v1.8.2',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-1.8.1.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.8.1/jingji-dadan-1.8.1.apk'
+        name: 'jingji-dadan-1.8.2.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.8.2/jingji-dadan-1.8.2.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.8\.1/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.8\.2/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.8.1.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.8.2.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -1201,7 +1237,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '1.8.0');
+    assert.equal(posted.body.appVersion, '1.8.1');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
@@ -1216,7 +1252,7 @@ async function main() {
         if (call.url === '/api/guest/id') return { ok: true, publicId: '12345678' };
         if (call.url === '/api/risk/events') return { ok: true };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
-        if (call.url === '/api/version') return { version: '1.8.0', versionCode: 11 };
+        if (call.url === '/api/version') return { version: '1.8.1', versionCode: 12 };
         if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
         return {};
       });
@@ -1232,7 +1268,7 @@ async function main() {
     const reported = calls.find((call) => call.url === '/api/risk/events');
     assert.ok(reported.body.clientId);
     assert.match(reported.body.events[0].message, /测试脚本异常/);
-    assert.equal(reported.body.events[0].appVersion, '1.8.0');
+    assert.equal(reported.body.events[0].appVersion, '1.8.1');
     dom.window.close();
   });
 
@@ -1270,7 +1306,7 @@ async function main() {
       }));
       installFetch(win, (call) => {
         calls.push(call);
-        if (call.url === '/api/version') return { version: '1.8.0', versionCode: 11 };
+        if (call.url === '/api/version') return { version: '1.8.1', versionCode: 12 };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
         if (call.url.startsWith('/api/me')) {
           return { version: 0, unchanged: true, username: 'tester', publicId: '87654321' };
@@ -1387,7 +1423,7 @@ async function main() {
         requestNotificationPermission: function () { nativeCalls.push({ permission: true }); }
       };
       installFetch(win, (call) => {
-        if (call.url === '/api/version') return { version: '1.8.0', versionCode: 11 };
+        if (call.url === '/api/version') return { version: '1.8.1', versionCode: 12 };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
         if (call.url.startsWith('/api/me')) {
           return { version: 0, unchanged: true, username: 'tester', publicId: '87654321' };
@@ -1445,7 +1481,7 @@ async function main() {
       win.localStorage.setItem('jingji.guest.id.v1', '87654321');
       installFetch(win, (call) => {
         calls.push(call);
-        if (call.url === '/api/version') return { version: '1.8.0', versionCode: 11 };
+        if (call.url === '/api/version') return { version: '1.8.1', versionCode: 12 };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
         if (call.url === '/api/guest/id') return { ok: true, publicId: '87654321' };
         if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
@@ -1470,6 +1506,59 @@ async function main() {
     click(d, '#supportBody [data-action="support-choose-ai"]');
     assert.equal(d.querySelector('#supportOfflineChoice'), null);
     assert.match(el(d, '#supportBody').textContent, /AI 客服/);
+    dom.window.close();
+  });
+
+  await test('站内下单深链：已登录用户自动进入商品下单弹层并显示 0% 手续费', async () => {
+    const { dom, d, w } = createApp(seedState(), (win) => {
+      win.localStorage.setItem('jingji.auth.v1', JSON.stringify({
+        token: 'T'.repeat(43), username: '深链用户', role: 'user',
+        badge: 'user', badgeLabel: '普通用户'
+      }));
+      win.localStorage.setItem('jingji.autoUpdate', '0');
+      installFetch(win, mallDeepLinkHandler('深链用户'));
+    }, 'https://dadan.local/index.html?tab=mall&product=7&store=5');
+    await waitFor(() => d.querySelector('#mallOrderBody') &&
+      el(d, '#mallOrderOverlay').classList.contains('open'));
+    await waitFor(() => /星耀上分/.test(el(d, '#mallOrderBody').textContent));
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
+    assert.match(el(d, '#mallOrderBody').textContent, /站内下单链接/);
+    assert.match(el(d, '#mallOrderBody').textContent, /手续费 0%/);
+    assert.match(el(d, '#mallOrderBody').textContent, /支付由商家收款码\/付款链接完成/);
+    assert.match(el(d, '#mallOrderBody').textContent, /50\.00|￥50|¥50/);
+    dom.window.close();
+  });
+
+  await test('站内下单深链：未登录先跳登录，登录成功后继续打开下单弹层', async () => {
+    const { dom, d, w } = createApp(seedState(), (win) => {
+      win.localStorage.setItem('jingji.autoUpdate', '0');
+      installFetch(win, mallDeepLinkHandler('深链用户'));
+    }, 'https://dadan.local/index.html?tab=mall&product=7&store=5');
+    await waitFor(() => d.querySelector('#acctUser'));
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'me');
+    assert.equal(el(d, '#mallOrderOverlay').classList.contains('open'), false);
+    setInput(w, '#acctUser', '深链用户');
+    setInput(w, '#acctPass', '123456');
+    click(d, '[data-action="account-login"]');
+    await waitFor(() => el(d, '#mallOrderOverlay').classList.contains('open'));
+    await waitFor(() => /星耀上分/.test(el(d, '#mallOrderBody').textContent));
+    assert.match(el(d, '#mallOrderBody').textContent, /手续费 0%/);
+    assert.match(el(d, '#mallOrderBody').textContent, /下单账号 @深链用户/);
+    dom.window.close();
+  });
+
+  await test('站内下单深链：商品不存在时提示且不打开下单弹层', async () => {
+    const { dom, d, w } = createApp(seedState(), (win) => {
+      win.localStorage.setItem('jingji.auth.v1', JSON.stringify({
+        token: 'T'.repeat(43), username: '深链用户', role: 'user',
+        badge: 'user', badgeLabel: '普通用户'
+      }));
+      win.localStorage.setItem('jingji.autoUpdate', '0');
+      installFetch(win, mallDeepLinkHandler('深链用户'));
+    }, 'https://dadan.local/index.html?tab=mall&product=999&store=5');
+    await waitFor(() => /下单链接里的商品不存在或已下架/.test(el(d, '#toast').textContent));
+    assert.equal(el(d, '#mallOrderOverlay').classList.contains('open'), false);
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
     dom.window.close();
   });
 
