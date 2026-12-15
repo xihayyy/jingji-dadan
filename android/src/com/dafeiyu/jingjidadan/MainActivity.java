@@ -82,7 +82,7 @@ public class MainActivity extends Activity {
     private static final String APP_VERIFY_API = API_BASE_URL + "/api/app/verify";
     private static final String APP_APPEAL_API = API_BASE_URL + "/api/app/appeal";
     private static final String OFFICIAL_OPEN_URL = API_BASE_URL + "/open";
-    private static final String USER_AGENT = "JingjiDadan/2.4";
+    private static final String USER_AGENT = "JingjiDadan/2.5";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;

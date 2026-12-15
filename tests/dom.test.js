@@ -977,28 +977,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v2\.4/);
+    assert.match(el(d, '#meContent').textContent, /v2\.5/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v2.5',
-      name: 'v2.5',
+      tag_name: 'v2.6',
+      name: 'v2.6',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-2.5.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.5/jingji-dadan-2.5.apk'
+        name: 'jingji-dadan-2.6.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.6/jingji-dadan-2.6.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.5/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.6/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.5.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.6.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -1306,7 +1306,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '2.4');
+    assert.equal(posted.body.appVersion, '2.5');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
@@ -1337,7 +1337,7 @@ async function main() {
     const reported = calls.find((call) => call.url === '/api/risk/events');
     assert.ok(reported.body.clientId);
     assert.match(reported.body.events[0].message, /测试脚本异常/);
-    assert.equal(reported.body.events[0].appVersion, '2.4');
+    assert.equal(reported.body.events[0].appVersion, '2.5');
     dom.window.close();
   });
 
@@ -1349,7 +1349,7 @@ async function main() {
         if (call.url === '/api/guest/id') return { ok: true, publicId: '99887766' };
         if (call.url === '/api/risk/events') return { ok: true };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
-        if (call.url === '/api/version') return { version: '2.4', versionCode: 18 };
+        if (call.url === '/api/version') return { version: '2.5', versionCode: 19 };
         if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
         return {};
       });
@@ -1690,6 +1690,7 @@ async function main() {
 
     click(d, '[data-action="orders-open"][data-filter="all"]');
     await waitFor(() => el(d, '.screen.active').getAttribute('data-screen') === 'orders');
+    assert.equal(d.querySelector('.screen[data-screen="orders"]').hidden, false);
     await waitFor(() => /星耀上分/.test(el(d, '#ordersContent').textContent));
     assert.match(el(d, '#ordersContent').textContent, /陪练上分/);
     assert.match(el(d, '#ordersContent').textContent, /全部订单|我的订单/);
@@ -1701,13 +1702,14 @@ async function main() {
 
     click(d, '[data-action="orders-back"]');
     await waitFor(() => el(d, '.screen.active').getAttribute('data-screen') === 'me');
+    assert.equal(d.querySelector('.screen[data-screen="orders"]').hidden, true);
     dom.window.close();
   });
 
   await test('微信分享元信息覆盖首页、下载页和商城入口，且都带分享封面', async () => {
     ['index.html', 'open.html', 'mall.html'].forEach((name) => {
       const html = fs.readFileSync(path.join(ROOT, 'app', name), 'utf8');
-      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.png\?v=2\.4"/, name);
+      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.png\?v=2\.5"/, name);
       assert.match(html, /property="og:image:width" content="600"/, name);
       assert.match(html, /property="og:image:height" content="600"/, name);
       assert.match(html, /property="og:title" content="玉城/, name);

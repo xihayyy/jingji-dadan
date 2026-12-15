@@ -43,15 +43,17 @@
 - 微信扫码进入商城：<https://jingji-dadan.go.altare.global/mall>（二维码图片：<https://jingji-dadan.go.altare.global/mall-qr.png>）
 - 管理员页面：<https://jingji-dadan.go.altare.global/admin>
 
-**当前版本：v2.4（玉城）**
+**当前版本：v2.5（玉城）**
 
-- 主 App 安装包：[`jingji-dadan-2.4.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-2.4.apk?v=2.4)
-  - SHA256：`9b592591ab271563a3128f457936107db29e0e9d6dbe26481768884ca5819dc4`
+- 主 App 安装包：[`jingji-dadan-2.5.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-2.5.apk?v=2.5)
+  - SHA256：`5a47d87f8fc15eea5104ea725f09d23b7abf1bac980727d91f8696773da84038`
 - 管理端安装包：`jingji-dadan-admin-1.43.apk`（单独交付）
   - 版本号 v1.43，versionCode 143，包名 `com.dafeiyu.jingjidadan.admin`
   - SHA256：`8f0a6fa737859db37c17ff8011a69bf6207f0f5c77c7fb07ac983db44bfacb3a`（不公开放到下载目录）
 
-主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 18，versionName 2.4，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 19，versionName 2.5，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+
+2.5 更新：修复从“我的 → 订单中心”进入独立订单页面后白屏、不显示订单的问题，页面切换时同步更新屏幕的 hidden 属性；订单中心继续支持按状态筛选。
 
 2.4 更新：20 元及以上订单同一时间只允许 1 笔未结束（按含 20 元处理）；库存只在管理端确认收款成功时扣减，用户下单和点击“我已付款”都不改库存，未扣库存的取消不回补；订单中心独立 UI，与账单、商城分开；“我的”页新增订单小格子；管理端拆成概览 / 订单 / 商城 / 用户 / 系统 5 栏底部导航，商品排版可设置展示数量并输入数字直达靠前位置；微信分享增加封面图与 OG 标签。
 

@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '2.4';
+  var APP_VERSION = '2.5';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -526,9 +526,7 @@
     if (fab) fab.hidden = !allowed || ui.tab === 'mall' || ui.tab === 'community';
     if (!allowed && (ui.tab === 'ledger' || ui.tab === 'stats')) {
       ui.tab = 'mall';
-      $$('.screen').forEach(function (screen) {
-        screen.classList.toggle('active', screen.getAttribute('data-screen') === 'mall');
-      });
+      setActiveScreen('mall');
       $$('.tab-btn').forEach(function (button) {
         var active = button.getAttribute('data-tab') === 'mall';
         button.classList.toggle('active', active);
@@ -4957,7 +4955,7 @@
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
     qr = publicAssetUrl(qr);
-    if (qr.indexOf('?') < 0) qr += '?v=2.4';
+    if (qr.indexOf('?') < 0) qr += '?v=2.5';
     var humanContact = String(contact.humanContact || contact.expedite || '');
     var online = contact.humanOnline !== false && supportState.humanOnline !== false;
     var html = '';
@@ -5572,6 +5570,14 @@
   }
 
   /* ---------- 页面切换 ---------- */
+  function setActiveScreen(tab) {
+    $$('.screen').forEach(function (screen) {
+      var active = screen.getAttribute('data-screen') === tab;
+      screen.classList.toggle('active', active);
+      screen.hidden = !active;
+    });
+  }
+
   function renderTab(tab) {
     if ((tab === 'ledger' || tab === 'stats') && !hasBookkeepingAccess()) {
       if (ui.tab !== 'mall') switchTab('mall');
@@ -5592,9 +5598,7 @@
     ui.tab = tab;
     var fab = $('#fabAdd');
     if (fab) fab.hidden = !hasBookkeepingAccess() || tab === 'mall' || tab === 'community' || tab === 'orders';
-    $$('.screen').forEach(function (screen) {
-      screen.classList.toggle('active', screen.getAttribute('data-screen') === tab);
-    });
+    setActiveScreen(tab);
     $$('.tab-btn').forEach(function (button) {
       var active = button.getAttribute('data-tab') === tab;
       button.classList.toggle('active', active);
