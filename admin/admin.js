@@ -1,4 +1,4 @@
-/* 玉城 管理端 v1.09 */
+/* 玉城 管理端 v1.40 */
 (function () {
   'use strict';
 
@@ -23,11 +23,13 @@
   var alertExpanded = false;
   var disputeState = { status: 'open', items: [], seq: 0 };
   var storeState = { stores: [], merchants: [], seq: 0 };
+  var storeRenameState = { data: null, seq: 0 };
   var loginRole = 'admin';
   var productState = {
     items: [], accounts: [], totals: {}, tab: 'products',
     service: { status: 'open', label: '正常营业', note: '', acceptOrders: true }, seq: 0
   };
+  var productLayoutState = { items: [], previewed: false };
   var productEditor = { id: null, imageData: '', qrData: '', removeImage: false, removeQr: false, busy: false };
   var banState = { status: 'active', items: [], counts: {}, seq: 0 };
   var supportAdminState = {
@@ -180,6 +182,21 @@
     }
   }
 
+  function formatDuration(seconds) {
+    var total = Math.max(0, Math.floor(Number(seconds) || 0));
+    if (total <= 0) return '0 分钟';
+    var days = Math.floor(total / 86400);
+    var hours = Math.floor((total % 86400) / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var secs = total % 60;
+    var parts = [];
+    if (days) parts.push(days + ' 天');
+    if (hours) parts.push(hours + ' 小时');
+    if (minutes) parts.push(minutes + ' 分钟');
+    if (!days && !hours && !minutes) parts.push(secs + ' 秒');
+    return parts.slice(0, 2).join(' ');
+  }
+
   function formatBytes(bytes) {
     var n = Number(bytes) || 0;
     if (n < 1024) return n + ' B';
@@ -273,6 +290,7 @@
     if (next === 'announcements') { showAnnouncements(); return; }
     if (next === 'mall') { showMall(); return; }
     if (next === 'products') { showProducts(); return; }
+    if (next === 'store-settings') { showStoreSettings(); return; }
     if (next === 'bans') { showBans(); return; }
     if (next === 'support') { showSupport(); return; }
     if (next === 'orders') { showOrders(); return; }
@@ -323,14 +341,32 @@
     try { window.localStorage.removeItem(AUTH_KEY); } catch (err) { /* ignore */ }
   }
 
+  function applyAdminSignature(method, path, bodyText, headers) {
+    if (!window.__native || typeof window.__native.signRequest !== 'function') return;
+    try {
+      var packed = String(window.__native.signRequest(method, path, bodyText || '') || '');
+      if (!packed) return;
+      var parts = packed.split('|');
+      if (parts.length !== 4) return;
+      headers['X-Jingji-Admin-Client'] = 'JingjiDadanAdmin';
+      headers['X-Jingji-Admin'] = parts[0];
+      headers['X-Jingji-Admin-Ts'] = parts[1];
+      headers['X-Jingji-Admin-Nonce'] = parts[2];
+      headers['X-Jingji-Admin-Sign'] = parts[3];
+    } catch (err) { /* 网页版没有原生桥，继续普通请求 */ }
+  }
+
   function api(method, path, body) {
     var headers = { 'Accept': 'application/json' };
     if (auth.token) headers['Authorization'] = 'Bearer ' + auth.token;
     var init = { method: method, headers: headers, cache: 'no-store' };
+    var bodyText = '';
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(body);
+      bodyText = JSON.stringify(body);
+      init.body = bodyText;
     }
+    applyAdminSignature(method, path, bodyText, headers);
     return fetch(path, init).then(function (res) {
       return res.text().then(function (text) {
         var data = null;
@@ -353,6 +389,7 @@
   function apiBlob(path) {
     var headers = { 'Accept': 'image/*' };
     if (auth.token) headers['Authorization'] = 'Bearer ' + auth.token;
+    applyAdminSignature('GET', path, '', headers);
     return fetch(path, { headers: headers, cache: 'no-store' }).then(function (res) {
       if (!res.ok) {
         return res.text().then(function (text) {
@@ -387,6 +424,7 @@
     setError($('#loginError'), message || '');
     var pass = $('#loginPass');
     if (pass) pass.value = '';
+    window.setTimeout(function () { refreshDeviceTrust(false); }, 500);
     window.setTimeout(function () {
       var target = $('#loginUser').value ? $('#loginPass') : $('#loginUser');
       if (target) {
@@ -416,6 +454,61 @@
     if (button && !loginBusy) button.textContent = loginRole === 'merchant' ? '登录商家端' : '登录管理端';
   }
 
+  function adminDevicePayload() {
+    if (!window.__adminDevice || typeof window.__adminDevice !== 'object') return null;
+    return {
+      imei1: String(window.__adminDevice.imei1 || ''),
+      imei2: String(window.__adminDevice.imei2 || ''),
+      deviceId: String(window.__adminDevice.deviceId || ''),
+      model: String(window.__adminDevice.model || '')
+    };
+  }
+
+  var deviceTrustKey = '';
+  var deviceTrustRequest = 0;
+
+  function showDeviceTrust(trusted) {
+    var hint = $('#loginTrust');
+    var guard = $('#loginGuard');
+    if (hint) {
+      hint.hidden = false;
+      hint.textContent = trusted
+        ? '本机设备已受服务器信任，无需填写安全验证。'
+        : '未识别到本机的免验证设备，请填写下方安全验证；也可允许电话权限后重新打开管理端。';
+    }
+    if (guard) {
+      guard.hidden = trusted;
+      if (trusted) guard.open = false;
+    }
+    if (trusted) {
+      ['#loginWechat', '#loginEmail', '#loginPhone4'].forEach(function (selector) {
+        var field = $(selector);
+        if (field) field.value = '';
+      });
+    }
+  }
+
+  function refreshDeviceTrust(force) {
+    var device = adminDevicePayload();
+    if (!device || !device.deviceId) return;
+    var key = [device.deviceId, device.imei1, device.imei2, device.model].join('|');
+    if (!force && key === deviceTrustKey) return;
+    deviceTrustKey = key;
+    deviceTrustRequest += 1;
+    var requestId = deviceTrustRequest;
+    api('POST', '/api/admin/owner-device-check', { device: device }).then(function (res) {
+      if (requestId !== deviceTrustRequest) return;
+      showDeviceTrust(!!(res && res.trusted));
+    }).catch(function () {
+      if (requestId !== deviceTrustRequest) return;
+      /* 网页版或网络异常时保持验证资料可见，避免误跳过。 */
+    });
+  }
+
+  window.__adminDeviceReady = function () {
+    refreshDeviceTrust(true);
+  };
+
   function showApp() {
     $('#loginView').hidden = true;
     $('#appView').hidden = false;
@@ -436,10 +529,13 @@
   function applyNavForRole() {
     var nav = $('#adminNav');
     if (!nav) return;
-    var merchantAllowed = ['orders', 'products', 'support'];
+    var merchantAllowed = ['orders', 'products', 'support', 'store-settings'];
+    var merchantOnly = ['store-settings'];
     Array.prototype.forEach.call(nav.querySelectorAll('[data-view]'), function (button) {
       var target = button.getAttribute('data-view');
-      var hide = auth.role === 'merchant' && merchantAllowed.indexOf(target) < 0;
+      var hide = auth.role === 'merchant'
+        ? merchantAllowed.indexOf(target) < 0
+        : merchantOnly.indexOf(target) >= 0;
       button.hidden = hide;
       if (hide) button.style.display = 'none';
       else button.style.display = '';
@@ -511,9 +607,11 @@
   function doLogout() {
     var token = auth.token;
     if (token) {
+      var headers = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' };
+      applyAdminSignature('POST', '/api/logout', '', headers);
       fetch('/api/logout', {
         method: 'POST',
-        headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }
+        headers: headers
       }).catch(function () {});
     }
     auth = { token: '', username: '', role: '', publicId: '', storeId: 0, storeName: '' };
@@ -530,9 +628,7 @@
     var wechat = String(($('#loginWechat') || {}).value || '').trim();
     var qqEmail = String(($('#loginEmail') || {}).value || '').trim();
     var phoneLast4 = String(($('#loginPhone4') || {}).value || '').trim();
-    var device = window.__adminDevice && typeof window.__adminDevice === 'object'
-      ? { imei1: String(window.__adminDevice.imei1 || ''), imei2: String(window.__adminDevice.imei2 || ''), model: String(window.__adminDevice.model || '') }
-      : null;
+    var device = adminDevicePayload();
     var errorEl = $('#loginError');
     setError(errorEl, '');
     if (!username || !password) {
@@ -1133,6 +1229,7 @@
       card('订单收入合计', money(totals.amountCents), '所有有效记录', ''),
       card('手续费合计', money(totals.feeCents), '所有有效记录', ''),
       card('优惠券抵扣合计', money(totals.couponDeductionCents), '只抵扣手续费', 'warn'),
+      card('累计使用时长', formatDuration(totals.usageSeconds), '已登录账号的前台活跃时间', ''),
       card('作废记录', String(Number(totals.voidedCount) || 0), '保留展示但不计入合计', '')
     ].join('');
     return loadPanelHtml() + '<section class="stats-grid">' + cards + '</section>' + storagePanelHtml();
@@ -1150,7 +1247,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.40</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、普通用户账号、反馈、认证、福利和公告。游客身份已移到独立的「游客」页面；页面每 20 秒自动刷新预警和概览。</p>' +
       '</section>' +
@@ -1222,11 +1319,13 @@
         '<div class="compact-body">' +
           '<div class="chip-row">' + formalChip(user) + dlChip + wechatChip + emailChip + avatarChip + vipChip(user) + banChip(user) +
             (Number(user.deviceBonus) > 0 ? '<span class="chip brand">本机额外注册 +' + esc(user.deviceBonus) + ' 次</span>' : '') +
+            '<span class="chip">使用 ' + esc(formatDuration(user.usageSeconds)) + '</span>' +
             '<span class="chip">数据版本 ' + esc(user.version) + '</span>' +
           '</div>' +
           '<div class="user-metrics">' +
             '<div class="user-metric"><span>有效记录</span><strong>' + esc(user.recordCount) + ' 笔</strong></div>' +
             '<div class="user-metric"><span>净收入</span><strong>' + esc(money(user.netCents)) + '</strong></div>' +
+            '<div class="user-metric"><span>使用时长</span><strong>' + esc(formatDuration(user.usageSeconds)) + '</strong></div>' +
           '</div>' +
           '<div class="user-card-foot">' +
             '<span>更新 ' + esc(fmtTime(user.updatedAt)) + '</span>' +
@@ -1342,7 +1441,7 @@
   /* ---------- 游客用户（独立 UI） ---------- */
   function guestsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.40</p>' +
         '<h1>游客用户</h1>' +
         '<p>游客不注册正式账号，只生成游客 ID。这里只查看服务器保存的游客身份、反馈次数和客服会话次数；游客本机账单不会上传，也不会显示在普通用户列表中。</p>' +
       '</section>' +
@@ -1451,7 +1550,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.40</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1570,7 +1669,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.40</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1750,7 +1849,7 @@
   function welfareShellHtml() {
     var selected = welfareState.selected;
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.40</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利只进入用户 App 内的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -1824,7 +1923,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.40</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告只在 App 内以顶部横幅和消息中心显示，不发邮件、短信或 QQ；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -1922,16 +2021,22 @@
     var items = mallState.apps || [];
     if (!items.length) return '<div class="empty-card">还没有合作入驻申请。用户可在用户端「商城 → 合作入驻申请」留下联系方式。</div>';
     return '<div class="feedback-list">' + items.map(function (item) {
+      var isRename = item.kind === 'store_rename';
       var user = item.user ? ('@' + esc(item.user.username) + ' ' + badgeHtml(item.user)) : '游客提交';
+      var actions = isRename && item.status !== 'handled'
+        ? '<button class="primary-btn sm" type="button" data-action="mall-rename-approve" data-id="' + esc(item.id) + '">通过改名</button>' +
+          '<button class="ghost-btn sm" type="button" data-action="mall-rename-reject" data-id="' + esc(item.id) + '">驳回</button>'
+        : '<button class="' + (item.status === 'handled' ? 'ghost-btn sm' : 'primary-btn sm') + '" type="button" data-action="mall-apply-handle" data-id="' + esc(item.id) + '" data-status="' + (item.status === 'handled' ? 'pending' : 'handled') + '">' +
+          (item.status === 'handled' ? '恢复待处理' : '标记已处理') + '</button>';
       return '<article class="feedback-card">' +
         '<div class="feedback-head"><div class="feedback-who"><strong>' + esc(item.name || '未填写名称') + '</strong> ' +
-          '<span class="chip gold">' + esc(item.kind || '合作入驻') + '</span> ' +
+          '<span class="chip gold">' + esc(isRename ? '店铺改名' : (item.kind || '合作入驻')) + '</span> ' +
           (item.status === 'handled' ? '<span class="chip brand">已处理</span>' : '<span class="chip danger-chip">待处理</span>') +
         '</div><div class="feedback-actions">' +
-          '<button class="' + (item.status === 'handled' ? 'ghost-btn sm' : 'primary-btn sm') + '" type="button" data-action="mall-apply-handle" data-id="' + esc(item.id) + '" data-status="' + (item.status === 'handled' ? 'pending' : 'handled') + '">' +
-          (item.status === 'handled' ? '恢复待处理' : '标记已处理') + '</button></div></div>' +
-        '<p class="feedback-content"><b>联系方式：</b>' + esc(item.contact || '未填写') + '</p>' +
-        (item.note ? '<p class="feedback-content"><b>合作说明：</b>' + esc(item.note) + '</p>' : '') +
+          actions + '</div></div>' +
+        '<p class="feedback-content"><b>' + (isRename ? '当前店铺名称：' : '联系方式：') + '</b>' + esc(item.contact || '未填写') + '</p>' +
+        (item.note ? '<p class="feedback-content"><b>' + (isRename ? '改名原因：' : '合作说明：') + '</b>' + esc(item.note) + '</p>' : '') +
+        (item.adminNote ? '<p class="feedback-content"><b>管理员备注：</b>' + esc(item.adminNote) + '</p>' : '') +
         '<p class="panel-sub">提交账号：' + (item.user ? user : '游客') + ' · 提交时间：' + esc(fmtTime(item.createdAt)) +
           (item.handledAt ? ' · 处理时间：' + esc(fmtTime(item.handledAt)) : '') + '</p>' +
       '</article>';
@@ -2102,7 +2207,12 @@
     var items = productState.items || [];
     var html = servicePanelHtml();
     html += '<section class="panel"><div class="panel-head"><h2>全部商品（' + items.length + '）</h2>' +
-      '<button class="primary-btn sm-btn" type="button" data-action="add-product">＋ 添加商品</button></div>';
+      '<div class="feedback-actions">' +
+        (auth.role === 'admin'
+          ? '<button class="ghost-btn sm" type="button" data-action="open-product-layout">商品排版</button>'
+          : '') +
+        '<button class="primary-btn sm-btn" type="button" data-action="add-product">＋ 添加商品</button>' +
+      '</div></div>';
     if (!items.length) {
       html += '<div class="empty-card">还没有商品。添加商品、设置分类并录入各库存账号后即可在用户端商城展示。</div>';
     } else {
@@ -2115,7 +2225,11 @@
             stockBadgeHtml(item) +
             (item.qrAvailable ? '<span class="chip gold">有收款码</span>' : '') +
           '</div>' +
-          '<div class="product-meta"><span class="product-price">' + esc(money(item.priceCents)) + ' / ' + esc(item.unit || '件') + '</span>' +
+          '<div class="product-meta">' +
+            '<span class="product-original-price">原价 ' +
+              (Number(item.originalPriceCents) > 0 ? esc(money(item.originalPriceCents)) : '未设置') +
+            '</span>' +
+            '<span class="product-price">折扣价 ' + esc(money(item.priceCents)) + ' / ' + esc(item.unit || '件') + '</span>' +
             '<span>已售 ' + esc(Number(item.soldUnits) || 0) + ' ' + esc(item.unit || '件') + '</span>' +
             '<span>待处理订单 ' + esc(Number(item.totalOrders || 0) - Number(item.salesOrders || 0)) + '</span>' +
             '<span>排序 ' + esc(item.sortOrder) + '</span></div>' +
@@ -2287,6 +2401,124 @@
     if (productState.tab === 'sales') return salesAreaHtml();
     if (productState.tab === 'accounts') return accountsAreaHtml();
     return productsListHtml();
+  }
+
+  function productLayoutSort(items) {
+    return items.slice().sort(function (a, b) {
+      var layoutA = Number(a.layoutOrder) || 0;
+      var layoutB = Number(b.layoutOrder) || 0;
+      if (layoutA !== layoutB) return layoutB - layoutA;
+      var priorityA = Number(a.storePriority) || 0;
+      var priorityB = Number(b.storePriority) || 0;
+      if (priorityA !== priorityB) return priorityB - priorityA;
+      var storeA = Number(a.storeId) || 0;
+      var storeB = Number(b.storeId) || 0;
+      if (storeA !== storeB) return storeA - storeB;
+      var sortA = Number(a.sortOrder) || 0;
+      var sortB = Number(b.sortOrder) || 0;
+      if (sortA !== sortB) return sortB - sortA;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
+  }
+
+  function productLayoutPreviewHtml() {
+    var items = productLayoutState.items.slice(0, 8);
+    if (!items.length) return '';
+    return '<section class="layout-preview"><div class="layout-preview-head"><h3>用户端商城预览</h3>' +
+      '<span class="chip gold">仅预览前 8 个优先商品</span></div>' +
+      '<p class="panel-sub">这是按当前顺序生成的模拟商城列表，商品排版只改变展示优先级，不会修改上架状态、库存或价格。</p>' +
+      '<div class="layout-preview-grid">' + items.map(function (item, index) {
+        var image = item.imagePath
+          ? '<img src="' + esc(item.imagePath) + '" alt="' + esc(item.name) + '">'
+          : '<span class="layout-preview-placeholder">' + esc(initialOf(item.name)) + '</span>';
+        return '<article class="layout-preview-card">' +
+          '<span class="layout-preview-rank">' + esc(index + 1) + '</span>' +
+          '<span class="layout-preview-image">' + image + '</span>' +
+          '<div class="layout-preview-name">' + esc(item.name) + '</div>' +
+          '<div class="layout-preview-store">' + esc(item.storeName || '未设置店铺') + '</div>' +
+          '<div class="layout-preview-price">' + esc(money(item.priceCents)) + ' / ' + esc(item.unit || '件') + '</div>' +
+          (item.active ? '' : '<span class="chip muted">已下架</span>') +
+        '</article>';
+      }).join('') + '</div></section>';
+  }
+
+  function productLayoutBodyHtml() {
+    var items = productLayoutState.items;
+    var html = '<p class="panel-sub">用「上移 / 下移」调整商品在商城的优先展示顺序。调整后先点「预览排版」，确认效果无误再点底部「确认使用此排版」；保存后立即生效。</p>';
+    if (!items.length) {
+      html += '<div class="empty-card">还没有可排版的商品。</div>';
+    } else {
+      html += '<div class="layout-list">' + items.map(function (item, index) {
+        return '<article class="layout-row">' +
+          '<span class="layout-index">' + esc(index + 1) + '</span>' +
+          '<div class="layout-row-main"><strong>' + esc(item.name) + '</strong>' +
+            '<span class="field-hint">' + esc(item.storeName || '未设置店铺') + ' · ' +
+              esc(categoryOf(item)) + ' · ' + esc(money(item.priceCents)) + '</span></div>' +
+          '<div class="layout-row-actions">' +
+            '<button class="ghost-btn sm" type="button" data-action="layout-up" data-id="' + esc(item.id) + '"' +
+              (index === 0 ? ' disabled' : '') + '>↑ 上移</button>' +
+            '<button class="ghost-btn sm" type="button" data-action="layout-down" data-id="' + esc(item.id) + '"' +
+              (index === items.length - 1 ? ' disabled' : '') + '>↓ 下移</button>' +
+          '</div></article>';
+      }).join('') + '</div>';
+    }
+    html += '<div class="layout-preview-actions">' +
+      '<button class="primary-btn sm-btn" type="button" data-action="layout-preview">' +
+        (productLayoutState.previewed ? '重新预览排版' : '预览排版') + '</button>' +
+      '<span class="field-hint">' + (productLayoutState.previewed ? '已生成预览，请查看下方效果后确认。' : '预览后才能确认使用。') + '</span>' +
+    '</div><div id="layoutPreviewArea">' + (productLayoutState.previewed ? productLayoutPreviewHtml() : '') + '</div>';
+    return html;
+  }
+
+  function refreshProductLayoutModal() {
+    var body = $('#modalBody');
+    if (body) body.innerHTML = productLayoutBodyHtml();
+    var confirm = $('#modalConfirm');
+    if (confirm) confirm.disabled = !productLayoutState.previewed;
+  }
+
+  function openProductLayoutModal() {
+    if (!productState.items.length) {
+      toast('还没有商品，无法排版');
+      return;
+    }
+    productLayoutState = { items: productLayoutSort(productState.items), previewed: false };
+    openModal({
+      title: '商品排版',
+      bodyHtml: productLayoutBodyHtml(),
+      confirmLabel: '确认使用此排版',
+      onConfirm: function () {
+        if (!productLayoutState.previewed) {
+          setError($('#modalError'), '请先点击「预览排版」查看效果，再确认使用');
+          return;
+        }
+        setModalBusy(true);
+        setError($('#modalError'), '');
+        var order = productLayoutState.items.map(function (item) { return Number(item.id); });
+        api('POST', '/api/admin/mall-products/layout', { order: order }).then(function () {
+          closeModal(true);
+          toast('商品排版已生效');
+          loadProducts();
+        }).catch(function (err) {
+          setModalBusy(false);
+          setError($('#modalError'), errorText(err));
+        });
+      }
+    });
+    refreshProductLayoutModal();
+  }
+
+  function moveProductLayoutItem(id, direction) {
+    var items = productLayoutState.items;
+    var index = -1;
+    items.forEach(function (item, i) { if (String(item.id) === String(id)) index = i; });
+    var next = index + direction;
+    if (index < 0 || next < 0 || next >= items.length) return;
+    var moved = items[index];
+    items[index] = items[next];
+    items[next] = moved;
+    productLayoutState.previewed = false;
+    refreshProductLayoutModal();
   }
 
   function showProducts() {
@@ -2519,8 +2751,12 @@
         '<label class="field-block compact"><span class="field-label">商品说明（选填）</span>' +
           '<textarea class="field-textarea compact" id="productDescription" rows="2" maxlength="1000" placeholder="服务内容、时长、注意事项">' + esc(item ? item.description || '' : '') + '</textarea></label>' +
         '<div class="field-row">' +
-          '<label class="field-block compact"><span class="field-label">价格（元，自由定价）</span>' +
+          '<label class="field-block compact"><span class="field-label">原价（元，选填，划线价）</span>' +
+            '<input class="field-input" id="productOriginalPrice" type="text" inputmode="decimal" maxlength="16" value="' + esc(item && Number(item.originalPriceCents) > 0 ? (Number(item.originalPriceCents) / 100).toFixed(2) : '') + '" placeholder="例如 20.00"></label>' +
+          '<label class="field-block compact"><span class="field-label">折扣价（现在多少钱，元）</span>' +
             '<input class="field-input" id="productPrice" type="text" inputmode="decimal" maxlength="16" value="' + esc(item && item.priceCents ? (Number(item.priceCents) / 100).toFixed(2) : '0') + '" placeholder="0.00"></label>' +
+        '</div>' +
+        '<div class="field-row">' +
           '<label class="field-block compact"><span class="field-label">单位</span>' +
             '<input class="field-input" id="productUnit" type="text" maxlength="8" value="' + esc(item && item.unit ? item.unit : '件') + '"></label>' +
           '<label class="field-block compact"><span class="field-label">排序（大的在前）</span>' +
@@ -2616,6 +2852,8 @@
     if (categoryEl) categoryEl.value = String(inv.category || '').slice(0, 30);
     if (unitEl) unitEl.value = String(inv.unit || '件').slice(0, 8);
     if (priceEl) priceEl.value = ((Number(inv.priceCents) || 0) / 100).toFixed(2);
+    var originalPriceEl = $('#productOriginalPrice');
+    if (originalPriceEl) originalPriceEl.value = '';
     var track = $('#productTrackStock');
     if (track) track.checked = true;
     if (manual) manual.hidden = true;
@@ -2641,6 +2879,7 @@
     var name = String(($('#productName') || {}).value || '').trim();
     var description = String(($('#productDescription') || {}).value || '').trim();
     var category = String(($('#productCategory') || {}).value || '').trim();
+    var originalPriceText = String(($('#productOriginalPrice') || {}).value || '').trim();
     var priceText = String(($('#productPrice') || {}).value || '').trim();
     var unit = String(($('#productUnit') || {}).value || '件').trim() || '件';
     var sortOrder = Number(($('#productSort') || {}).value || 0);
@@ -2659,9 +2898,20 @@
       setError($('#modalError'), '价格格式不对，最多两位小数');
       return;
     }
+    if (originalPriceText && !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/.test(originalPriceText)) {
+      setError($('#modalError'), '原价格式不对，最多两位小数');
+      return;
+    }
     var priceCents = Math.round(Number(priceText) * 100);
+    var originalPriceCents = originalPriceText ? Math.round(Number(originalPriceText) * 100) : 0;
     if (!isFinite(priceCents) || priceCents < 0 || priceCents > 100000000) {
       setError($('#modalError'), '价格超出允许范围'); return;
+    }
+    if (!isFinite(originalPriceCents) || originalPriceCents < 0 || originalPriceCents > 100000000) {
+      setError($('#modalError'), '原价超出允许范围'); return;
+    }
+    if (originalPriceCents && originalPriceCents < priceCents) {
+      setError($('#modalError'), '原价不能低于折扣价'); return;
     }
     if (!isFinite(sortOrder) || Math.floor(sortOrder) !== sortOrder || sortOrder < 0 || sortOrder > 9999) {
       setError($('#modalError'), '排序需为 0–9999 的整数'); return;
@@ -2678,7 +2928,8 @@
       }
     }
     var payload = {
-      name: name, description: description, priceCents: priceCents, unit: unit,
+      name: name, description: description, priceCents: priceCents,
+      originalPriceCents: originalPriceCents, unit: unit,
       category: category, sortOrder: sortOrder, orderUrl: orderUrl, payUrl: payUrl,
       active: active, trackStock: trackStock
     };
@@ -3034,8 +3285,8 @@
     currentUser = null;
     currentData = null;
     banState = { status: 'active', items: [], counts: {}, seq: banState.seq + 1 };
-    $('#main').innerHTML = '<section class="page-head"><div><h1>设备封禁</h1>' +
-      '<p>安装包校验失败的设备会被封禁 24 小时；用户可在 App 拦截页提交解除申请。</p></div>' +
+    $('#main').innerHTML = '<section class="page-head"><div><h1>服务器黑名单</h1>' +
+      '<p>安装包被篡改、签名错误或版本异常的设备会自动加入服务器黑名单；普通校验失败按 24 小时处理，篡改类封禁 30 天。用户可在 App 拦截页提交解除申请。</p></div>' +
       '<button class="ghost-btn sm" type="button" data-action="refresh-bans">刷新</button></section>' +
       '<section class="panel"><div class="role-tabs" id="banTabs">' + banTabsHtml() + '</div><div id="bansArea"><div class="loading-card">正在加载封禁记录…</div></div></section>';
     try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
@@ -3632,6 +3883,7 @@
       '<div class="metric"><span>券抵扣</span><strong>' + esc(money(user.couponDeductionCents)) + '</strong></div>' +
       '<div class="metric"><span>优惠券</span><strong>' + esc(user.couponCount) + ' 张</strong></div>' +
       '<div class="metric"><span>市场价参考</span><strong>' + esc(user.priceCount) + ' 条</strong></div>' +
+      '<div class="metric"><span>累计使用时长</span><strong>' + esc(formatDuration(user.usageSeconds)) + '</strong></div>' +
     '</div>' +
     '<div class="detail-actions">' + actions + '</div>' +
     '<section class="section-card">' +
@@ -3672,6 +3924,7 @@
         '<div class="info-row"><span>微信号</span><strong>' + esc(wechatId || '未绑定') + '</strong></div>' +
         '<div class="info-row"><span>渠道邮箱</span><strong>' + esc(boundEmails.length ? boundEmails.join('、') : '未绑定') + '</strong></div>' +
         '<div class="info-row"><span>注册时间</span><strong>' + esc(fmtTime(user.createdAt)) + '</strong></div>' +
+        '<div class="info-row"><span>最近活跃</span><strong>' + esc(user.lastActiveAt ? fmtTime(user.lastActiveAt) : '暂无记录') + '</strong></div>' +
         '<div class="info-row"><span>最近更新</span><strong>' + esc(fmtTime(user.updatedAt)) + '</strong></div>' +
       '</div>' +
     '</section>' +
@@ -4266,6 +4519,95 @@
     }).catch(function () {});
   }
 
+  function storeRenameStatusLabel(status) {
+    return ({ pending: '待管理员审批', handled: '已处理' })[status] || status || '待处理';
+  }
+
+  function storeRenameHtml(data) {
+    var store = (data && data.store) || {};
+    var items = (data && data.items) || [];
+    var pending = null;
+    items.forEach(function (item) { if (!pending && item.status === 'pending') pending = item; });
+    var history = items.length ? '<div class="feedback-list">' + items.map(function (item) {
+      return '<article class="feedback-card"><div class="feedback-head"><div class="feedback-who">' +
+        '<strong>' + esc(item.name || '未填写') + '</strong> ' +
+        '<span class="chip gold">' + esc(storeRenameStatusLabel(item.status)) + '</span>' +
+        '</div></div>' +
+        (item.note ? '<p class="feedback-content"><b>申请说明：</b>' + esc(item.note) + '</p>' : '') +
+        (item.adminNote ? '<p class="feedback-content"><b>管理员备注：</b>' + esc(item.adminNote) + '</p>' : '') +
+        '<p class="panel-sub">提交时间：' + esc(fmtTime(item.createdAt)) +
+        (item.handledAt ? ' · 处理时间：' + esc(fmtTime(item.handledAt)) : '') + '</p>' +
+      '</article>';
+    }).join('') + '</div>' : '<div class="empty-card">还没有提交过店铺改名申请。</div>';
+    var form = pending
+      ? '<div class="panel"><p class="panel-sub">当前有待审批的改名申请：</p><p class="feedback-content"><b>' +
+        esc(store.name || '') + ' → ' + esc(pending.name || '') + '</b></p>' +
+        '<p class="panel-sub">审批通过后新名称才会生效，请耐心等待管理员处理。</p></div>'
+      : '<div class="panel"><div class="section-head"><h2>申请修改店铺名称</h2></div>' +
+        '<label class="field-block compact"><span class="field-label">当前店铺名称</span>' +
+        '<input class="field-input" type="text" value="' + esc(store.name || '') + '" disabled></label>' +
+        '<label class="field-block compact"><span class="field-label">新店铺名称（2–30 字）</span>' +
+        '<input class="field-input" id="storeRenewNameInput" type="text" maxlength="30" placeholder="请输入新的店铺名称"></label>' +
+        '<label class="field-block compact"><span class="field-label">申请说明（选填）</span>' +
+        '<textarea class="field-textarea compact" id="storeRenewReasonInput" maxlength="200" rows="2" placeholder="说明改名原因，便于管理员审核"></textarea></label>' +
+        '<button class="primary-btn sm" type="button" data-action="store-rename-submit">提交改名申请</button></div>';
+    return '<div class="panel"><div class="section-head"><h2>当前店铺</h2></div>' +
+      '<p class="feedback-content"><b>' + esc(store.name || '未绑定店铺') + '</b></p>' +
+      '<p class="panel-sub">店铺名称修改需要管理员审批通过后生效。</p></div>' + form +
+      '<div class="panel"><div class="section-head"><h2>申请记录</h2></div>' + history + '</div>';
+  }
+
+  function loadStoreRename() {
+    var seq = ++storeRenameState.seq;
+    return api('GET', '/api/merchant/store-rename').then(function (res) {
+      if (seq !== storeRenameState.seq || view !== 'store-settings') return;
+      storeRenameState.data = res;
+      if (res && res.store && res.store.name && auth.role === 'merchant' && res.store.name !== auth.storeName) {
+        auth.storeName = res.store.name;
+        writeAuth();
+        updateWho();
+      }
+      var area = $('#storeRenameArea');
+      if (area) area.innerHTML = storeRenameHtml(res);
+    }).catch(function (err) {
+      if (seq !== storeRenameState.seq || view !== 'store-settings') return;
+      var area = $('#storeRenameArea');
+      if (area) area.innerHTML = '<div class="error-card">' + esc(errorText(err)) + '</div>';
+    });
+  }
+
+  function showStoreSettings() {
+    if (auth.role !== 'merchant') {
+      showDashboard();
+      return;
+    }
+    view = 'store-settings';
+    setNavActive();
+    currentUserId = null;
+    currentUser = null;
+    currentData = null;
+    storeRenameState.data = null;
+    $('#main').innerHTML = '<section class="page-head"><div><h1>店铺设置</h1>' +
+      '<p>店铺名称修改需要提交申请，管理员审批通过后生效。</p></div>' +
+      '<button class="ghost-btn sm" type="button" data-action="refresh-store-rename">刷新</button></section>' +
+      '<div id="storeRenameArea"><div class="loading-card">正在加载店铺信息…</div></div>';
+    try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+    loadStoreRename();
+  }
+
+  function submitStoreRename() {
+    var name = String(($('#storeRenewNameInput') || {}).value || '').trim();
+    var reason = String(($('#storeRenewReasonInput') || {}).value || '').trim();
+    if (name.length < 2 || name.length > 30) {
+      toast('新店铺名称需为 2–30 个字');
+      return;
+    }
+    api('POST', '/api/merchant/store-rename', { newName: name, reason: reason }).then(function () {
+      toast('改名申请已提交，等待管理员审批');
+      loadStoreRename();
+    }).catch(function (err) { toast(errorText(err)); });
+  }
+
   function openStoreModal(store) {
     var editing = !!store;
     openModal({
@@ -4431,7 +4773,7 @@
 
   function inventoryShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.40</p>' +
         '<h1>库存本</h1>' +
         '<p>个人库存与出入库记录，按管理员账号隔离保存，所有管理员初始为空。支持导入超凡库存/库存本导出的 JSON 数据。</p>' +
         '<div class="form-actions inventory-hero-actions">' +
@@ -5180,6 +5522,21 @@
       toast('正在刷新商城数据');
     } else if (action === 'mall-apply-handle') {
       handleMallItem('application', target.getAttribute('data-id'), target.getAttribute('data-status'));
+    } else if (action === 'mall-rename-approve' || action === 'mall-rename-reject') {
+      var renameId = target.getAttribute('data-id');
+      var renameDecision = action === 'mall-rename-approve' ? 'approve' : 'reject';
+      api('POST', '/api/admin/mall-applications/' + encodeURIComponent(String(renameId)) + '/handle', {
+        status: 'handled', decision: renameDecision
+      }).then(function () {
+        toast(renameDecision === 'approve' ? '已通过店铺改名申请' : '已驳回店铺改名申请');
+        loadMall();
+        loadStoresAdmin();
+      }).catch(function (err) { toast(errorText(err)); });
+    } else if (action === 'refresh-store-rename') {
+      loadStoreRename();
+      toast('正在刷新店铺信息');
+    } else if (action === 'store-rename-submit') {
+      submitStoreRename();
     } else if (action === 'mall-order-handle') {
       handleMallItem('order', target.getAttribute('data-id'), target.getAttribute('data-status'));
     } else if (action === 'store-add') {
@@ -5291,6 +5648,15 @@
     } else if (action === 'refresh-products') {
       loadProducts();
       toast('正在刷新商品');
+    } else if (action === 'open-product-layout') {
+      openProductLayoutModal();
+    } else if (action === 'layout-up') {
+      moveProductLayoutItem(target.getAttribute('data-id'), -1);
+    } else if (action === 'layout-down') {
+      moveProductLayoutItem(target.getAttribute('data-id'), 1);
+    } else if (action === 'layout-preview') {
+      productLayoutState.previewed = true;
+      refreshProductLayoutModal();
     } else if (action === 'save-mall-service') {
       saveMallService();
     } else if (action === 'add-product') {
@@ -5555,6 +5921,7 @@
 
   function init() {
     bind();
+    setNavOpen(window.innerWidth > 760);
     var saved = readAuth();
     if (saved && typeof saved.token === 'string' && saved.token.length >= 20) {
       auth = {

@@ -18,7 +18,8 @@ async function test(name, fn) {
   console.log('  ok  ' + name);
 }
 
-function createApp(seed, beforeApp, url) {
+function createApp(seed, beforeApp, url, options) {
+  const opts = options || {};
   const dom = new JSDOM(HTML, {
     url: url || 'https://dadan.local/index.html?tab=ledger',
     runScripts: 'outside-only',
@@ -28,6 +29,38 @@ function createApp(seed, beforeApp, url) {
   const d = w.document;
   w.HTMLElement.prototype.scrollIntoView = function () {};
   if (seed) w.localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+  // 有账本种子数据的用例默认以管理员身份运行；游客用例显式传入 { guest: true }。
+  if (seed && !opts.guest) {
+    w.localStorage.setItem('jingji.auth.v1', JSON.stringify({
+      token: 'T'.repeat(43), username: '测试管理员', publicId: 'admin',
+      role: 'admin', badge: 'admin', badgeLabel: '管理员'
+    }));
+    w.localStorage.setItem('jingji.autoUpdate', '0');
+  }
+  // jsdom 没有 fetch；默认桩保证游客进入商城、已登录同步、心跳等流程不会抛错。
+  // 需要特定响应的用例可以在 beforeApp 中重新安装 fetch。
+  w.fetch = function (requestUrl) {
+    const u = String(requestUrl || '');
+    if (u.indexOf('/api/me') === 0) {
+      return Promise.resolve(jsonResponse(seed && !opts.guest ? {
+        ok: true, unchanged: true, version: 0, username: '测试管理员',
+        role: 'admin', badge: 'admin', badgeLabel: '管理员'
+      } : { ok: true, version: 0, data: null }));
+    }
+    if (u === '/api/usage/heartbeat') {
+      return Promise.resolve(jsonResponse({ ok: true, usageSeconds: 0 }));
+    }
+    if (u.indexOf('/api/mall/orders/mine') === 0 || u.indexOf('/api/mall/disputes/mine') === 0) {
+      return Promise.resolve(jsonResponse({ ok: true, items: [] }));
+    }
+    if (u.indexOf('/api/mall/catalog') === 0) {
+      return Promise.resolve(jsonResponse({
+        ok: true, service: { status: 'open', label: '正常营业', note: '', acceptOrders: true },
+        stores: [], items: []
+      }));
+    }
+    return Promise.resolve(jsonResponse({ ok: true }));
+  };
   w.eval(LOGIC);
   if (typeof beforeApp === 'function') beforeApp(w);
   w.eval(APP);
@@ -176,26 +209,66 @@ function mallDeepLinkHandler(username) {
 }
 
 async function main() {
-  await test('默认首页是商城，商城位于主导航第一位', () => {
+  await test('游客默认首页是商城，只显示商城/社区/我的三个底部入口', () => {
     const { dom, d } = createApp(null, (win) => {
       installFetch(win, () => ({}));
     }, 'https://dadan.local/index.html');
     const tabs = Array.from(d.querySelectorAll('.tab-btn')).map((node) => node.getAttribute('data-tab'));
     assert.deepEqual(tabs, ['mall', 'ledger', 'stats', 'community', 'me']);
+    const visibleTabs = Array.from(d.querySelectorAll('.tab-btn')).filter((node) => !node.hidden)
+      .map((node) => node.getAttribute('data-tab'));
+    assert.deepEqual(visibleTabs, ['mall', 'community', 'me']);
+    assert.equal(el(d, '[data-tab="ledger"]').hidden, true);
+    assert.equal(el(d, '[data-tab="stats"]').hidden, true);
+    assert.equal(el(d, '#fabAdd').hidden, true);
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
-    assert.match(el(d, '#mallContent').textContent, /订单和账本分开管理/);
-    assert.ok(el(d, '[data-tab="mall"]').classList.contains('active'));
-    assert.equal(el(d, '[data-tab="mall"]').getAttribute('aria-current'), 'page');
     click(d, '[data-tab="ledger"]');
-    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'ledger');
-    assert.equal(dom.window.__onBack(), true);
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
     assert.equal(dom.window.__onBack(), false);
     dom.window.close();
   });
 
+  await test('认证打手登录后可见账单/统计并播放解锁动画，普通用户仍保持隐藏', async () => {
+    function setup(badgeLabel, role) {
+      return createApp(seedState(), (win) => {
+        win.localStorage.removeItem('jingji.auth.v1');
+        installFetch(win, (call) => {
+          if (call.method === 'POST' && call.url === '/api/login') {
+            return { ok: true, token: 'T'.repeat(43), username: '测试用户', role, badge: role === 'admin' ? 'admin' : 'user', badgeLabel };
+          }
+          if (call.method === 'GET' && call.url.indexOf('/api/me') === 0) {
+            return { ok: true, version: 0, data: null, username: '测试用户', role, badge: role === 'admin' ? 'admin' : 'user', badgeLabel };
+          }
+          if (call.url === '/api/usage/heartbeat') return { ok: true, usageSeconds: 0 };
+          return { ok: true };
+        });
+      });
+    }
+    const first = setup('认证打手', 'user');
+    click(first.d, '[data-tab="me"]');
+    setInput(first.w, '#acctUser', '测试用户');
+    setInput(first.w, '#acctPass', '123456');
+    click(first.d, '[data-action="account-login"]');
+    await waitFor(() => !el(first.d, '[data-tab="ledger"]').hidden);
+    assert.equal(el(first.d, '[data-tab="stats"]').hidden, false);
+    assert.equal(el(first.d, '#accessUnlock').classList.contains('show'), true);
+    assert.equal(el(first.d, '#accessUnlock').hidden, false);
+    first.dom.window.close();
+
+    const second = setup('普通用户', 'user');
+    click(second.d, '[data-tab="me"]');
+    setInput(second.w, '#acctUser', '测试用户');
+    setInput(second.w, '#acctPass', '123456');
+    click(second.d, '[data-action="account-login"]');
+    await waitFor(() => !!second.w.localStorage.getItem('jingji.auth.v1'));
+    assert.equal(el(second.d, '[data-tab="ledger"]').hidden, true);
+    assert.equal(el(second.d, '[data-tab="stats"]').hidden, true);
+    assert.equal(el(second.d, '#fabAdd').hidden, true);
+    second.dom.window.close();
+  });
+
   await test('初始首页为空，两位接单人默认可用，市场价入口已折叠隐藏', () => {
-    const { dom, d, w } = createApp();
+    const { dom, d, w } = createApp(seedState());
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'ledger');
     assert.match(el(d, '#ledgerContent').textContent, /本月还没有打单记录/);
     assert.equal(d.querySelectorAll('#ledgerContent .filter-chip').length, 3);
@@ -424,7 +497,9 @@ async function main() {
     const { dom, d, w } = createApp(state);
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /累计已用 1 次/);
+    assert.match(el(d, '#meContent .coupon-heading').textContent, /代练通内部优惠券/);
     click(d, '#meContent [data-coupon-edit="c1"]');
+    assert.match(el(d, '#couponOverlay .coupon-source-line').textContent, /代练通内部优惠券/);
     setInput(w, '#cpName', '新券');
     click(d, '#cpAmountBtn');
     pressCalc(d, ['clear', '6']);
@@ -902,28 +977,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v1\.9\.0/);
+    assert.match(el(d, '#meContent').textContent, /v2\.3/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v1.9.1',
-      name: 'v1.9.1',
+      tag_name: 'v2.4',
+      name: 'v2.4',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-1.9.1.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.9.1/jingji-dadan-1.9.1.apk'
+        name: 'jingji-dadan-2.4.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.4/jingji-dadan-2.4.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.9\.1/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.4/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.9.1.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.4.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -1025,7 +1100,7 @@ async function main() {
             service: { status: 'open', label: '正常营业', note: '', acceptOrders: true },
             items: [{
               id: 1, name: '测试商品', description: '', priceCents: 100, unit: '件',
-              imagePath: '/mall-media/product_test.jpg', orderUrl: '', payUrl: '', qrAvailable: false, active: true,
+              imagePath: '/mall-media/product_test.jpg', orderUrl: 'https://pay.example.com/order', payUrl: 'https://pay.example.com/pay', qrAvailable: true, active: true,
               trackStock: false, stock: 0, stockStatus: 'unlimited', category: ''
             }]
           };
@@ -1042,6 +1117,9 @@ async function main() {
     assert.match(el(d, '#mallContent').textContent, /合作入驻申请/);
     assert.doesNotMatch(el(d, '#ledgerContent').textContent, /预约下单/);
     await waitFor(() => d.querySelector('#mallContent [data-action="mall-order"]'));
+    const cardText = el(d, '#mallContent .mall-product-card').textContent;
+    assert.match(cardText, /立即下单/);
+    assert.doesNotMatch(cardText, /官方下单|复制官方链接|复制付款链接|收款码/);
     assert.equal(el(d, '#mallContent .mall-product-media img').getAttribute('src'),
       'https://jingji-dadan.go.altare.global/mall-media/product_test.jpg');
     click(d, '#mallContent [data-action="mall-order"]');
@@ -1130,13 +1208,28 @@ async function main() {
     dom.window.close();
   });
 
-  await test('游客体验期结束后仍可继续记账', () => {
+  await test('游客体验期结束后仍不能进入记账或统计，只保留三个入口', () => {
     const { dom, d, w } = createApp(null, (win) => {
       win.localStorage.setItem('jingji.guest.firstUse.v1', String(Date.now() - 10 * 24 * 60 * 60 * 1000));
     });
-    assert.doesNotMatch(el(d, '#ledgerContent').textContent, /游客体验期已结束/);
-    click(d, '#fabAdd');
-    assert.equal(el(d, '#recordOverlay').classList.contains('open'), true);
+    assert.equal(el(d, '[data-tab="ledger"]').hidden, true);
+    assert.equal(el(d, '[data-tab="stats"]').hidden, true);
+    assert.equal(el(d, '#fabAdd').hidden, true);
+    assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
+    dom.window.close();
+  });
+
+  await test('游客使用超过 24 小时会提示下载安卓 APK', async () => {
+    const { dom, d, w } = createApp(null, (win) => {
+      win.localStorage.setItem('jingji.guest.firstUse.v1', String(Date.now() - 25 * 60 * 60 * 1000));
+    });
+    await waitFor(() => el(d, '#confirmOverlay').classList.contains('open'), 4000);
+    assert.equal(el(d, '#confirmTitle').textContent, '下载安卓 APK？');
+    assert.match(el(d, '#confirmText').textContent, /超过 24 小时/);
+    assert.equal(el(d, '#confirmOk').textContent, '下载 APK');
+    click(d, '#confirmCancel');
+    assert.equal(el(d, '#confirmOverlay').classList.contains('open'), false);
+    assert.ok(w.localStorage.getItem('jingji.guest.apkPrompt.v1'));
     dom.window.close();
   });
 
@@ -1213,7 +1306,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '1.9.0');
+    assert.equal(posted.body.appVersion, '2.3');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
@@ -1244,7 +1337,7 @@ async function main() {
     const reported = calls.find((call) => call.url === '/api/risk/events');
     assert.ok(reported.body.clientId);
     assert.match(reported.body.events[0].message, /测试脚本异常/);
-    assert.equal(reported.body.events[0].appVersion, '1.9.0');
+    assert.equal(reported.body.events[0].appVersion, '2.3');
     dom.window.close();
   });
 
@@ -1509,7 +1602,7 @@ async function main() {
     const { dom, d, w } = createApp(seedState(), (win) => {
       win.localStorage.setItem('jingji.autoUpdate', '0');
       installFetch(win, mallDeepLinkHandler('深链用户'));
-    }, 'https://dadan.local/index.html?tab=mall&product=7&store=5');
+    }, 'https://dadan.local/index.html?tab=mall&product=7&store=5', { guest: true });
     await waitFor(() => d.querySelector('#acctUser'));
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'me');
     assert.equal(el(d, '#mallOrderOverlay').classList.contains('open'), false);

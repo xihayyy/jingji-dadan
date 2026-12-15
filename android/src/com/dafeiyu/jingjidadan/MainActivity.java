@@ -50,12 +50,16 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.TreeSet;
@@ -78,7 +82,7 @@ public class MainActivity extends Activity {
     private static final String APP_VERIFY_API = API_BASE_URL + "/api/app/verify";
     private static final String APP_APPEAL_API = API_BASE_URL + "/api/app/appeal";
     private static final String OFFICIAL_OPEN_URL = API_BASE_URL + "/open";
-    private static final String USER_AGENT = "JingjiDadan/1.9.0";
+    private static final String USER_AGENT = "JingjiDadan/2.3";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -102,6 +106,7 @@ public class MainActivity extends Activity {
     private Button verifyRetryButton;
     private Button verifyDownloadButton;
     private volatile String appToken = "";
+    private volatile String appRequestKey = "";
     private volatile boolean appVerified = false;
     private volatile boolean verificationRunning = false;
     private String officialDownloadUrl = OFFICIAL_OPEN_URL;
@@ -338,6 +343,7 @@ public class MainActivity extends Activity {
         verificationRunning = true;
         appVerified = false;
         appToken = "";
+        appRequestKey = "";
         officialDownloadUrl = OFFICIAL_OPEN_URL;
         discardWebView();
         appRoot.removeAllViews();
@@ -543,6 +549,7 @@ public class MainActivity extends Activity {
                 throw new GuardFailure("官方校验响应不完整，请稍后重试", "", release);
             }
             appToken = token;
+            appRequestKey = result.optString("requestKey", "");
             appVerified = true;
             verificationRunning = false;
             runOnUiThread(new Runnable() {
@@ -563,6 +570,7 @@ public class MainActivity extends Activity {
         verificationRunning = false;
         appVerified = false;
         appToken = "";
+        appRequestKey = "";
         final String safeMessage = message == null || message.length() == 0
                 ? "官方版本校验失败，请重新安装官方版本" : message;
         final String downloadUrl = releaseDownloadUrl(release);
@@ -602,6 +610,15 @@ public class MainActivity extends Activity {
     private String sha256Hex(byte[] data) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         byte[] raw = digest.digest(data);
+        StringBuilder builder = new StringBuilder();
+        for (byte item : raw) builder.append(String.format("%02x", item & 0xff));
+        return builder.toString();
+    }
+
+    private String hmacHex(String key, String text) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
+        byte[] raw = mac.doFinal(text.getBytes("UTF-8"));
         StringBuilder builder = new StringBuilder();
         for (byte item : raw) builder.append(String.format("%02x", item & 0xff));
         return builder.toString();
@@ -988,6 +1005,30 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String appToken() {
             return appVerified ? appToken : "";
+        }
+
+        @JavascriptInterface
+        public String signRequest(String method, String url, String body) {
+            if (!appVerified || appToken == null || appToken.length() < 32 ||
+                    appRequestKey == null || appRequestKey.length() < 64) {
+                return "";
+            }
+            try {
+                long timestamp = System.currentTimeMillis() / 1000L;
+                byte[] nonceBytes = new byte[16];
+                new SecureRandom().nextBytes(nonceBytes);
+                StringBuilder nonce = new StringBuilder();
+                for (byte item : nonceBytes) nonce.append(String.format("%02x", item & 0xff));
+                String bodyText = body == null ? "" : body;
+                String canonical = String.valueOf(method).toUpperCase(Locale.US) + "\n" +
+                        String.valueOf(url) + "\n" +
+                        sha256Hex(bodyText.getBytes("UTF-8")) + "\n" +
+                        timestamp + "\n" + nonce;
+                return appToken + "|" + timestamp + "|" + nonce + "|" +
+                        hmacHex(appRequestKey, canonical);
+            } catch (Exception err) {
+                return "";
+            }
         }
 
         @JavascriptInterface

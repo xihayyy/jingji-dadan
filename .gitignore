@@ -11,6 +11,7 @@ android/signing/*key.pem
 android/signing/*.jks
 android/signing/*.keystore
 android/signing/app_guard.key
+android-admin/signing/admin_guard.key
 
 # 服务器安全配置，绝不提交
 admin_setup.txt

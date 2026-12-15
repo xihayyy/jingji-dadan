@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="玉城">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="manifest" href="manifest.webmanifest?v=1.9.0">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1.9.0">
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=1.9.0">
+  <link rel="manifest" href="manifest.webmanifest?v=2.3">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2.3">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=2.3">
   <title>玉城</title>
-  <link rel="stylesheet" href="style.css?v=1.9.0">
+  <link rel="stylesheet" href="style.css?v=2.3">
 </head>
 <body>
   <div id="app">
@@ -24,10 +24,10 @@
           <div class="scroll" id="ledgerScroll">
             <header class="topbar">
               <div class="brand">
-                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=1.9.0" alt=""></span>
+                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.3" alt=""></span>
                 <div class="brand-text">
                   <strong>玉城</strong>
-                  <small>王者代练收入账本</small>
+                  <small>游戏在线下单与记账</small>
                 </div>
               </div>
               <button class="icon-btn" id="btnGoSettings" type="button" aria-label="我的与设置">
@@ -48,10 +48,10 @@
           <div class="scroll" id="mallScroll">
             <header class="topbar">
               <div class="brand">
-                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=1.9.0" alt=""></span>
+                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.3" alt=""></span>
                 <div class="brand-text">
                   <h1>玉城</h1>
-                  <small>商城 · 代练服务与好物</small>
+                  <small>目前支持王者 · 超凡</small>
                 </div>
               </div>
             </header>
@@ -387,9 +387,13 @@
         <span class="head-spacer"></span>
       </header>
       <div class="sheet-body">
+        <div class="coupon-source-line">
+          <span class="coupon-source-badge">代练通内部优惠券</span>
+          <span>仅用于抵扣手续费，不找零</span>
+        </div>
         <label class="field-block">
           <span class="field-label">优惠券名称</span>
-          <input class="field-input" id="cpName" type="text" maxlength="24" placeholder="如：平台手续费券" autocomplete="off">
+          <input class="field-input" id="cpName" type="text" maxlength="24" placeholder="如：代练通 50-3 优惠券" autocomplete="off">
         </label>
         <div class="field-block">
           <span class="field-label">可抵扣金额</span>
@@ -531,6 +535,19 @@
     </section>
   </div>
 
+  <!-- 订单评价 -->
+  <div class="overlay" id="mallReviewOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="mallReview"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="mallReviewTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="mallReview">取消</button>
+        <h2 id="mallReviewTitle">评价订单</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="mallReviewBody"></div>
+    </section>
+  </div>
+
   <!-- 在线客服 -->
   <div class="overlay" id="supportOverlay" aria-hidden="true">
     <div class="overlay-backdrop" data-close="support"></div>
@@ -633,10 +650,25 @@
     </section>
   </div>
 
+  <div class="access-unlock" id="accessUnlock" hidden aria-hidden="true">
+    <div class="access-unlock-card">
+      <div class="access-unlock-halo" aria-hidden="true"></div>
+      <div class="access-unlock-lock" aria-hidden="true">
+        <svg viewBox="0 0 48 48">
+          <path class="unlock-shackle" d="M15 21V15a9 9 0 0 1 18 0v6"/>
+          <rect x="10" y="20" width="28" height="21" rx="5"/>
+          <path class="unlock-keyhole" d="M24 28v6"/>
+        </svg>
+      </div>
+      <strong>认证打手权限已解锁</strong>
+      <span>账单 · 统计 · 优惠券已开放</span>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="importFile" accept=".json,application/json" hidden>
 
-  <script src="logic.js?v=1.9.0"></script>
-  <script src="app.js?v=1.9.0"></script>
+  <script src="logic.js?v=2.3"></script>
+  <script src="app.js?v=2.3"></script>
 </body>
 </html>

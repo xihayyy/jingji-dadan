@@ -9,10 +9,13 @@ import android.content.Intent;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.telephony.TelephonyManager;
 import android.view.Gravity;
 import android.view.View;
@@ -32,17 +35,36 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Locale;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 public class MainActivity extends Activity {
 
     private static final String ADMIN_URL = "https://jingji-dadan.go.altare.global/admin/";
     private static final String ADMIN_HOST = "jingji-dadan.go.altare.global";
+    private static final String API_BASE_URL = "https://" + ADMIN_HOST;
+    private static final String ADMIN_APP_CHALLENGE_API = API_BASE_URL + "/api/admin-app/challenge";
+    private static final String ADMIN_APP_VERIFY_API = API_BASE_URL + "/api/admin-app/verify";
+    private static final String ADMIN_USER_AGENT = "JingjiDadanAdmin/1.40";
+    private static final String GUARD_RETRY_URL = "jingjiadmin://retry";
+    private static final String GUARD_RETRY_LINK = "javascript:void(location.href='" + GUARD_RETRY_URL + "')";
 
     private WebView webView;
     private ProgressBar progressBar;
     private ValueCallback<Uri[]> filePathCallback;
     private SharedPreferences prefs;
+    private volatile String adminToken = "";
+    private volatile String adminRequestKey = "";
+    private volatile boolean adminVerified = false;
+    private boolean verificationRunning = false;
     private static final int PHONE_PERMISSION_REQUEST = 731;
     private static final int REQ_PICK_FILE = 1001;
     private static final int REQ_NOTIFICATION = 1004;
@@ -81,7 +103,7 @@ public class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         try {
-            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.09");
+            settings.setUserAgentString(ADMIN_USER_AGENT);
         } catch (Exception ignored) {
         }
 
@@ -100,19 +122,25 @@ public class MainActivity extends Activity {
         frame.addView(progressBar, progressParams);
 
         setContentView(frame);
-        webView.loadUrl(ADMIN_URL);
+        showGuardPage("正在校验管理端…", false);
         requestPhonePermissionOnce();
+        verifyOnServer();
     }
 
     private void requestPhonePermissionOnce() {
         if (Build.VERSION.SDK_INT < 23) return;
+        int currentVersion = 0;
+        try {
+            currentVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception ignored) {
+        }
         if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
                 == PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putInt("phone_permission_version", currentVersion).apply();
             return;
         }
-        SharedPreferences prefs = getSharedPreferences("admin_device", MODE_PRIVATE);
-        if (prefs.getBoolean("phone_permission_asked", false)) return;
-        prefs.edit().putBoolean("phone_permission_asked", true).apply();
+        if (prefs.getInt("phone_permission_version", 0) >= currentVersion) return;
+        prefs.edit().putInt("phone_permission_version", currentVersion).apply();
         requestPermissions(new String[]{Manifest.permission.READ_PHONE_STATE},
                 PHONE_PERMISSION_REQUEST);
     }
@@ -143,8 +171,250 @@ public class MainActivity extends Activity {
             device.put("imei2", readImei(manager, 1));
             String model = Build.MODEL == null ? "" : Build.MODEL;
             device.put("model", model);
+            device.put("deviceId", deviceIdValue());
             webView.evaluateJavascript("window.__adminDevice=" + device.toString() + ";", null);
+            webView.evaluateJavascript(
+                    "(function(){try{if(window.__adminDeviceReady)window.__adminDeviceReady();}catch(e){}})()",
+                    null);
         } catch (Exception ignored) {
+        }
+    }
+
+    private void verifyOnServer() {
+        if (verificationRunning) return;
+        verificationRunning = true;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                showGuardPage("正在校验管理端…", false);
+            }
+        });
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String deviceId = deviceIdValue();
+                    JSONObject challengeBody = new JSONObject();
+                    challengeBody.put("deviceId", deviceId);
+                    HttpResult challengeResponse = httpJson(
+                            ADMIN_APP_CHALLENGE_API, "POST", challengeBody, 15000);
+                    if (challengeResponse.status < 200 || challengeResponse.status >= 300) {
+                        JSONObject payload = parseJsonObject(challengeResponse.body);
+                        throw new GuardFailure(payload.optString(
+                                "error", "管理端安全校验服务暂不可用，请稍后重试"));
+                    }
+                    JSONObject challenge = new JSONObject(challengeResponse.body);
+                    String challengeId = challenge.optString("challengeId", "");
+                    String challengeValue = challenge.optString("challenge", "");
+                    if (challengeId.length() == 0 || challengeValue.length() == 0) {
+                        throw new GuardFailure("管理端安全校验响应不完整，请稍后重试");
+                    }
+                    PackageInfo packageInfo = getPackageManager().getPackageInfo(
+                            getPackageName(), PackageManager.GET_SIGNATURES);
+                    Signature[] signatures = packageInfo.signatures;
+                    if (signatures == null || signatures.length == 0) {
+                        throw new GuardFailure("无法读取安装包签名，请重新安装官方管理端");
+                    }
+                    String certSha256 = sha256Hex(signatures[0].toByteArray());
+                    int versionCode = packageInfo.versionCode;
+                    String nativeResult;
+                    try {
+                        nativeResult = AdminGuard.nativeProof(
+                                getApplicationInfo().sourceDir, challengeId, challengeValue,
+                                deviceId, getPackageName(), versionCode, certSha256);
+                    } catch (Throwable err) {
+                        throw new GuardFailure("管理端原生完整性校验不可用，请重新安装官方管理端");
+                    }
+                    if (nativeResult == null || nativeResult.length() != 129 ||
+                            nativeResult.charAt(64) != '|') {
+                        throw new GuardFailure("管理端安装包完整性校验失败");
+                    }
+                    String apkSha256 = nativeResult.substring(0, 64);
+                    String proof = nativeResult.substring(65);
+                    JSONObject verifyBody = new JSONObject();
+                    verifyBody.put("challengeId", challengeId);
+                    verifyBody.put("challenge", challengeValue);
+                    verifyBody.put("packageName", getPackageName());
+                    verifyBody.put("versionCode", versionCode);
+                    verifyBody.put("apkSha256", apkSha256);
+                    verifyBody.put("certSha256", certSha256);
+                    verifyBody.put("deviceId", deviceId);
+                    verifyBody.put("proof", proof);
+                    HttpResult verifyResponse = httpJson(
+                            ADMIN_APP_VERIFY_API, "POST", verifyBody, 20000);
+                    if (verifyResponse.status < 200 || verifyResponse.status >= 300) {
+                        JSONObject payload = parseJsonObject(verifyResponse.body);
+                        throw new GuardFailure(payload.optString(
+                                "error", "管理端启动校验未通过，请安装官方管理端"));
+                    }
+                    JSONObject result = new JSONObject(verifyResponse.body);
+                    String token = result.optString("token", "");
+                    String requestKey = result.optString("requestKey", "");
+                    if (token.length() < 32 || requestKey.length() < 64) {
+                        throw new GuardFailure("管理端安全校验响应不完整，请稍后重试");
+                    }
+                    adminToken = token;
+                    adminRequestKey = requestKey;
+                    adminVerified = true;
+                    verificationRunning = false;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (webView == null) return;
+                            injectDeviceIdentity();
+                            webView.loadUrl(ADMIN_URL);
+                        }
+                    });
+                } catch (GuardFailure err) {
+                    finishVerificationFailure(err.getMessage());
+                } catch (Throwable err) {
+                    finishVerificationFailure("无法连接管理端安全校验服务器，请检查网络后重试");
+                }
+            }
+        }, "admin-app-verify").start();
+    }
+
+    private void finishVerificationFailure(final String message) {
+        verificationRunning = false;
+        adminVerified = false;
+        adminToken = "";
+        adminRequestKey = "";
+        final String safeMessage = message == null || message.length() == 0
+                ? "管理端启动校验未通过，请安装官方管理端" : message;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                showGuardPage("安全校验未通过\n" + safeMessage, true);
+            }
+        });
+    }
+
+    private String deviceIdValue() {
+        try {
+            String raw = Settings.Secure.getString(
+                    getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (raw == null || raw.length() == 0) {
+                raw = "fallback:" + Build.FINGERPRINT + ":" + Build.MODEL;
+            }
+            return "and-" + sha256Hex(("jingji-dadan:" + raw).getBytes("UTF-8"));
+        } catch (Exception err) {
+            return "and-" + Build.FINGERPRINT.replaceAll("[^A-Za-z0-9_.:-]", "_");
+        }
+    }
+
+    private String sha256Hex(byte[] data) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] raw = digest.digest(data);
+        StringBuilder builder = new StringBuilder();
+        for (byte item : raw) builder.append(String.format("%02x", item & 0xff));
+        return builder.toString();
+    }
+
+    private String hmacHex(String key, String text) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
+        byte[] raw = mac.doFinal(text.getBytes("UTF-8"));
+        StringBuilder builder = new StringBuilder();
+        for (byte item : raw) builder.append(String.format("%02x", item & 0xff));
+        return builder.toString();
+    }
+
+    private String signRequest(String method, String url, String body) {
+        if (!adminVerified || adminToken == null || adminToken.length() < 32 ||
+                adminRequestKey == null || adminRequestKey.length() < 64) {
+            return "";
+        }
+        try {
+            long timestamp = System.currentTimeMillis() / 1000L;
+            byte[] nonceBytes = new byte[16];
+            new SecureRandom().nextBytes(nonceBytes);
+            StringBuilder nonce = new StringBuilder();
+            for (byte item : nonceBytes) nonce.append(String.format("%02x", item & 0xff));
+            String bodyText = body == null ? "" : body;
+            String canonical = String.valueOf(method).toUpperCase(Locale.US) + "\n" +
+                    String.valueOf(url) + "\n" +
+                    sha256Hex(bodyText.getBytes("UTF-8")) + "\n" +
+                    timestamp + "\n" + nonce;
+            return adminToken + "|" + timestamp + "|" + nonce + "|" +
+                    hmacHex(adminRequestKey, canonical);
+        } catch (Exception err) {
+            return "";
+        }
+    }
+
+    private JSONObject parseJsonObject(String text) {
+        try {
+            return new JSONObject(text == null || text.length() == 0 ? "{}" : text);
+        } catch (Exception err) {
+            return new JSONObject();
+        }
+    }
+
+    private HttpResult httpJson(String endpoint, String method, JSONObject body, int readTimeout)
+            throws Exception {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(endpoint);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod(method);
+            connection.setConnectTimeout(12000);
+            connection.setReadTimeout(readTimeout);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("User-Agent", ADMIN_USER_AGENT);
+            connection.setRequestProperty("X-Jingji-Admin-Client", "JingjiDadanAdmin");
+            if (body != null) {
+                byte[] bytes = body.toString().getBytes("UTF-8");
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(bytes.length);
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                OutputStream output = connection.getOutputStream();
+                try {
+                    output.write(bytes);
+                    output.flush();
+                } finally {
+                    output.close();
+                }
+            }
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 200 && status < 300
+                    ? connection.getInputStream() : connection.getErrorStream();
+            return new HttpResult(status, readText(stream));
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private String readText(InputStream stream) throws Exception {
+        if (stream == null) return "";
+        StringBuilder builder = new StringBuilder();
+        byte[] buffer = new byte[4096];
+        int count;
+        int total = 0;
+        while ((count = stream.read(buffer)) > 0 && total < 512 * 1024) {
+            builder.append(new String(buffer, 0, count, "UTF-8"));
+            total += count;
+        }
+        try {
+            stream.close();
+        } catch (Exception ignored) {
+        }
+        return builder.toString();
+    }
+
+    private static class HttpResult {
+        final int status;
+        final String body;
+
+        HttpResult(int status, String body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+
+    private static class GuardFailure extends Exception {
+        GuardFailure(String message) {
+            super(message);
         }
     }
 
@@ -180,7 +450,17 @@ public class MainActivity extends Activity {
         @Override
         @SuppressWarnings("deprecation")
         public boolean shouldOverrideUrlLoading(WebView view, String url) {
-            if (isAllowedUrl(url)) return false;
+            if (url != null && url.startsWith(GUARD_RETRY_URL)) {
+                verifyOnServer();
+                return true;
+            }
+            if (isAllowedUrl(url)) {
+                if (!adminVerified) {
+                    verifyOnServer();
+                    return true;
+                }
+                return false;
+            }
             Toast.makeText(MainActivity.this, "管理端只允许访问管理后台页面", Toast.LENGTH_SHORT).show();
             return true;
         }
@@ -312,6 +592,11 @@ public class MainActivity extends Activity {
 
     private class Bridge {
         @JavascriptInterface
+        public String signRequest(String method, String url, String body) {
+            return MainActivity.this.signRequest(method, url, body);
+        }
+
+        @JavascriptInterface
         public boolean notificationsEnabled() {
             return MainActivity.this.notificationsEnabled();
         }
@@ -360,6 +645,39 @@ public class MainActivity extends Activity {
             filePathCallback.onReceiveValue(results);
             filePathCallback = null;
         }
+    }
+
+    private void showGuardPage(String detail, boolean retry) {
+        if (webView == null) return;
+        if (progressBar != null) progressBar.setVisibility(View.GONE);
+        String title = retry ? "管理端启动校验未通过" : "正在校验管理端";
+        String html = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">" +
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">" +
+                "<title>" + escapeHtml(title) + "</title>" +
+                "<style>" +
+                "html,body{height:100%;margin:0}" +
+                "body{display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;" +
+                "background:#f5f3ec;color:#17211f;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif}" +
+                ".card{width:100%;max-width:420px;padding:28px 22px;border:1px solid #e7e2d5;border-radius:24px;background:#fff;" +
+                "box-shadow:0 18px 48px rgba(10,61,51,.1);text-align:center}" +
+                ".mark{display:inline-grid;place-items:center;width:52px;height:52px;border-radius:17px;" +
+                "background:linear-gradient(145deg,#d69b38,#b9822a);color:#fff;font-size:22px;font-weight:800}" +
+                "h1{margin:16px 0 8px;font-size:21px}" +
+                "p{margin:0 0 8px;color:#56605c;font-size:13px;line-height:1.75;overflow-wrap:anywhere}" +
+                ".tip{color:#8c938d;font-size:11.5px}" +
+                ".btn{display:inline-flex;align-items:center;justify-content:center;min-height:46px;margin-top:14px;padding:0 28px;" +
+                "border-radius:14px;background:linear-gradient(145deg,#137965,#0a3d33);color:#fff;font-size:14px;font-weight:650;" +
+                "text-decoration:none;box-shadow:0 8px 18px rgba(15,107,90,.2)}" +
+                "</style></head><body><div class=\"card\">" +
+                "<div class=\"mark\">玉</div>" +
+                "<h1>" + escapeHtml(title) + "</h1>" +
+                "<p>" + escapeHtml(detail).replace("\n", "<br>") + "</p>" +
+                (retry
+                        ? "<p class=\"tip\">请确认网络正常后重试；仍失败请重新安装官方管理端。</p>" +
+                          "<a class=\"btn\" href=\"" + GUARD_RETRY_URL + "\">重新校验</a>"
+                        : "<p class=\"tip\">正在核对安装包与原始证明，请稍候…</p>") +
+                "</div></body></html>";
+        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
 
     private void showErrorPage(String detail) {

@@ -97,6 +97,9 @@ class ServerTest(unittest.TestCase):
         cls.guard_key_hex = secrets.token_hex(32)
         with open(os.path.join(cls.tmp.name, "app_guard.key"), "w", encoding="ascii") as handle:
             handle.write(cls.guard_key_hex)
+        cls.admin_guard_key_hex = secrets.token_hex(32)
+        with open(os.path.join(cls.tmp.name, "admin_guard.key"), "w", encoding="ascii") as handle:
+            handle.write(cls.admin_guard_key_hex)
         # 负责人登录验证夹具：全部使用一次性假资料，真实配置只存在于线上服务器。
         cls.owner_username = "owner_test"
         cls.owner_wechat = "owner_wechat_test"
@@ -128,6 +131,17 @@ class ServerTest(unittest.TestCase):
             }, handle, ensure_ascii=False)
         cls.release_sha = "a" * 64
         cls.old_release_sha = "b" * 64
+        cls.admin_release_sha = "e" * 64
+        with open(os.path.join(cls.tmp.name, "admin_release.json"), "w", encoding="utf-8") as handle:
+            json.dump({
+                "version": "1.4.0",
+                "versionCode": 14,
+                "sha256": cls.admin_release_sha,
+                "apkUrl": "/downloads/jingji-dadan-admin-1.4.0.apk",
+                "apkName": "jingji-dadan-admin-1.4.0.apk",
+                "notes": "测试管理端",
+                "allowedReleases": [],
+            }, handle, ensure_ascii=False)
         with open(os.path.join(cls.tmp.name, "release.json"), "w", encoding="utf-8") as handle:
             json.dump({
                 "version": "1.6.1",
@@ -1924,6 +1938,35 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(body["unreadAlertCount"], 0)
 
     # ---------- App 启动校验、设备封禁与解除申请 ----------
+    def test_admin_app_challenge_and_verify(self):
+        device = "admin-device-" + secrets.token_hex(8)
+        status, _headers, body = self.request("POST", "/api/admin-app/challenge", {
+            "deviceId": device,
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["adminRelease"]["version"], "1.4.0")
+        message = "|".join([
+            body["challengeId"], body["challenge"], device,
+            "com.dafeiyu.jingjidadan.admin", "14", self.admin_release_sha,
+            "0a400de1460a82d9111c530e1fa7d286bbfc11a41f4db3d54a931640b46be7e3",
+        ]).encode("utf-8")
+        proof = hmac.new(
+            bytes.fromhex(self.admin_guard_key_hex), message, hashlib.sha256,
+        ).hexdigest()
+        status, _headers, body = self.request("POST", "/api/admin-app/verify", {
+            "challengeId": body["challengeId"],
+            "challenge": body["challenge"],
+            "packageName": "com.dafeiyu.jingjidadan.admin",
+            "versionCode": 14,
+            "apkSha256": self.admin_release_sha,
+            "certSha256": "0a400de1460a82d9111c530e1fa7d286bbfc11a41f4db3d54a931640b46be7e3",
+            "deviceId": device,
+            "proof": proof,
+        })
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("token"))
+        self.assertTrue(body.get("requestKey"))
+
     def test_app_verify_accepts_current_and_allowed_old_release(self):
         device = "app-device-" + secrets.token_hex(8)
         status, body = self.app_verify(device, 8, self.release_sha)
@@ -1945,15 +1988,17 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertTrue(body.get("token"))
 
-    def test_app_verify_unknown_release_is_rejected_without_ban(self):
+    def test_app_verify_unknown_release_is_banned(self):
         device = "app-unknown-" + secrets.token_hex(8)
         status, body = self.app_verify(device, 6, "c" * 64)
         self.assertEqual(status, 403, body)
         self.assertEqual(body.get("code"), "app_version_unknown")
-        self.assertNotIn("appBan", body)
+        ban = body.get("appBan")
+        self.assertIsInstance(ban, dict)
+        self.assertTrue(ban.get("banned"))
         status, body = self.app_challenge(device)
-        self.assertEqual(status, 200, body)
-        self.assertTrue(body.get("challengeId"))
+        self.assertEqual(status, 403, body)
+        self.assertEqual(body.get("code"), "app_device_banned")
 
     def test_app_verify_modified_apk_bans_device_and_appeal_release(self):
         device = "app-tampered-" + secrets.token_hex(8)
@@ -2451,6 +2496,163 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         target = next(row for row in body["items"] if row["id"] == order2)
         self.assertEqual(target["status"], "canceled")
+
+    def test_mall_review_usage_heartbeat_and_product_layout(self):
+        admin = self.admin_login()
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        store = body["stores"][0]
+        product_name = "评价测试商品-" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/mall-products", {
+            "name": product_name, "priceCents": 5000, "unit": "件",
+            "category": "测试分类", "storeId": store["id"],
+            "trackStock": True, "stockQuantity": 10, "stockAccountName": "评价测试号 A",
+            "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        product_id = body["item"]["id"]
+        username, token = self.make_user("mallreview")
+
+        # 未完成订单不能评价
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": product_id, "quantity": 1, "contact": "wx-review",
+        }, token=token)
+        self.assertEqual(status, 200, body)
+        order_id = body["id"]
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/review" % order_id,
+            {"rating": 5, "content": "还没完成"}, token=token,
+        )
+        self.assertEqual(status, 409, body)
+
+        # 完成订单后评价并回显到订单、商品统计
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/payment-submitted" % order_id, {}, token=token
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % order_id,
+            {"action": "confirm_payment"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % order_id,
+            {"action": "ship"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/receive" % order_id, {}, token=token
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "completed")
+
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/review" % order_id,
+            {"rating": 5, "content": "发货很快，服务很好"}, token=token,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["review"]["rating"], 5)
+        self.assertEqual(body["item"]["review"]["content"], "发货很快，服务很好")
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/review" % order_id,
+            {"rating": 4, "content": "重复评价"}, token=token,
+        )
+        self.assertEqual(status, 409, body)
+        status, _headers, body = self.request(
+            "GET", "/api/mall/orders/mine", token=token
+        )
+        self.assertEqual(status, 200, body)
+        item = next(row for row in body["items"] if row["id"] == order_id)
+        self.assertEqual(item["review"]["rating"], 5)
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        item = next(row for row in body["items"] if row["id"] == product_id)
+        self.assertEqual(item["reviewCount"], 1)
+        self.assertEqual(item["reviewAvg"], 5.0)
+
+        # 使用时长心跳：匿名拒绝、范围校验、累计并在管理端可查
+        status, _headers, _body = self.request(
+            "POST", "/api/usage/heartbeat", {"seconds": 30}
+        )
+        self.assertEqual(status, 401)
+        for seconds in (0, 301, "bad"):
+            status, _headers, _body = self.request(
+                "POST", "/api/usage/heartbeat", {"seconds": seconds}, token=token
+            )
+            self.assertEqual(status, 400, seconds)
+        status, _headers, body = self.request(
+            "POST", "/api/usage/heartbeat", {"seconds": 45}, token=token
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["usageSeconds"], 45)
+        self.assertTrue(body["lastActiveAt"])
+        status, _headers, body = self.request(
+            "POST", "/api/usage/heartbeat", {"seconds": 30}, token=token
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["usageSeconds"], 75)
+        status, _headers, body = self.request(
+            "GET", "/api/admin/users?q=" + urllib.parse.quote(username), token=admin
+        )
+        self.assertEqual(status, 200, body)
+        user_item = next(row for row in body["users"] if row["username"] == username)
+        self.assertEqual(user_item["usageSeconds"], 75)
+        self.assertTrue(user_item["lastActiveAt"])
+        status, _headers, body = self.request("GET", "/api/admin/overview", token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertGreaterEqual(body["totals"]["usageSeconds"], 75)
+
+        # 商品排版：仅管理员可操作，确认顺序后商城立即生效
+        names = []
+        product_ids = []
+        for _ in range(2):
+            name = "排版测试商品-" + secrets.token_hex(4)
+            status, _headers, body = self.request("POST", "/api/admin/mall-products", {
+                "name": name, "priceCents": 1000, "unit": "件", "category": "排版测试",
+                "storeId": store["id"], "active": True,
+            }, token=admin)
+            self.assertEqual(status, 200, body)
+            names.append(name)
+            product_ids.append(body["item"]["id"])
+        first_id, second_id = product_ids
+        status, _headers, _body = self.request(
+            "POST", "/api/admin/mall-products/layout",
+            {"order": [second_id, first_id]}, token=token,
+        )
+        self.assertEqual(status, 403)
+
+        store_name = "排版店铺-" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/mall-stores", {
+            "name": store_name, "grade": "recommended", "description": "排版测试",
+            "sortOrder": 1, "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        layout_store_id = body["item"]["id"]
+        merchant_name = "layoutmerchant_" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/merchants", {
+            "username": merchant_name, "password": "secret123", "storeId": layout_store_id,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": merchant_name, "password": "secret123", "portal": "merchant",
+        })
+        self.assertEqual(status, 200, body)
+        merchant_token = body["token"]
+        status, _headers, _body = self.request(
+            "POST", "/api/admin/mall-products/layout",
+            {"order": [second_id, first_id]}, token=merchant_token,
+        )
+        self.assertEqual(status, 403)
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-products/layout",
+            {"order": [second_id, first_id]}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["count"], 2)
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([row["id"] for row in body["items"][:2]], [second_id, first_id])
 
     def test_admin_can_limit_ban_and_demote_store(self):
         admin = self.admin_login()

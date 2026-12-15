@@ -1174,7 +1174,7 @@ async function main() {
     const visibleNav = Array.from(d.querySelectorAll('#adminNav [data-view]'))
       .filter((button) => !button.hidden)
       .map((button) => button.getAttribute('data-view'));
-    assert.deepEqual(visibleNav, ['orders', 'support', 'products']);
+    assert.deepEqual(visibleNav, ['orders', 'support', 'products', 'store-settings']);
     assert.equal(d.querySelector('#adminNav [data-view="disputes"]').hidden, true);
     assert.equal(d.querySelector('#adminNav [data-view="risk"]').hidden, true);
     assert.match(el(d, '#ordersArea').textContent, /未付款/);
