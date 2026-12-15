@@ -43,15 +43,17 @@
 - 微信扫码进入商城：<https://jingji-dadan.go.altare.global/mall>（二维码图片：<https://jingji-dadan.go.altare.global/mall-qr.png>）
 - 管理员页面：<https://jingji-dadan.go.altare.global/admin>
 
-**当前版本：v2.3（玉城）**
+**当前版本：v2.4（玉城）**
 
-- 主 App 安装包：[`jingji-dadan-2.3.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-2.3.apk?v=2.3)
-  - SHA256：`41b37206802f765a7dfcdb3ed342a6ad12e74708f4c6a417e2e945a371c0f60c`
-- 管理端安装包：`jingji-dadan-admin-1.42.apk`（单独交付）
-  - 版本号 v1.42，versionCode 142，包名 `com.dafeiyu.jingjidadan.admin`
-  - SHA256：`1a9d7885725cce741d2989905f55bd12915cf65c0606980d269de1ef45558604`（不公开放到下载目录）
+- 主 App 安装包：[`jingji-dadan-2.4.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-2.4.apk?v=2.4)
+  - SHA256：`9b592591ab271563a3128f457936107db29e0e9d6dbe26481768884ca5819dc4`
+- 管理端安装包：`jingji-dadan-admin-1.43.apk`（单独交付）
+  - 版本号 v1.43，versionCode 143，包名 `com.dafeiyu.jingjidadan.admin`
+  - SHA256：`8f0a6fa737859db37c17ff8011a69bf6207f0f5c77c7fb07ac983db44bfacb3a`（不公开放到下载目录）
 
-主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 17，versionName 2.3，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 18，versionName 2.4，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+
+2.4 更新：20 元及以上订单同一时间只允许 1 笔未结束（按含 20 元处理）；库存只在管理端确认收款成功时扣减，用户下单和点击“我已付款”都不改库存，未扣库存的取消不回补；订单中心独立 UI，与账单、商城分开；“我的”页新增订单小格子；管理端拆成概览 / 订单 / 商城 / 用户 / 系统 5 栏底部导航，商品排版可设置展示数量并输入数字直达靠前位置；微信分享增加封面图与 OG 标签。
 
 1.9.0 完成品牌更名「玉城」与灰猫图标，重做主界面（商城首页、两列商品、搜索、店铺卡片），修复 Android WebView 中商品图片等资源不显示的问题；代练市场价改为服务器统一提供并仅在记账时请求；管理端修复删除库存确认弹窗按钮蓝色高亮，管理员预警默认折叠。
 
@@ -59,7 +61,7 @@ iPhone / iPad 没有 iOS 安装包，使用网页版 / PWA：Safari 打开 <http
 
 管理端登录增加服务器端安全验证：指定负责人账号在未登记设备上登录时，需要填写完整的微信号、QQ 邮箱和手机号后四位；在登记设备上通过设备信息自动识别后可免填。验证资料只以哈希形式保存在服务器配置中，不写入网页、安装包或公开文档。负责人账号不会出现在管理员用户列表、用户详情或登录返回的账号名中。管理端 APK 会请求电话状态权限用于读取设备标识，权限被拒绝时自动回退到填写三项验证资料。
 
-管理端需要单独安装，登录后顶部导航的「商城」可查看：
+管理端需要单独安装，登录后使用底部 5 栏导航（概览 / 订单 / 商城 / 用户 / 系统），订单、商城等通过上方子功能栏切换。商城相关功能包括：
 
 - 合作入驻申请：联系人、联系方式、合作类型、说明、提交账号、提交时间；可标记已处理或恢复待处理。
 - 商城预约订单：下单账号、商品、数量、联系方式、备注、状态。
@@ -74,7 +76,7 @@ mkdir -p /tmp/dadan-data/www
 cp app/index.html app/style.css app/logic.js app/app.js \
    app/open.html app/manifest.webmanifest app/icon-192.png app/icon-512.png \
    app/apple-touch-icon.png app/robots.txt app/support-contact-qr.png \
-   app/mall.html app/mall-qr.png /tmp/dadan-data/www/
+   app/mall.html app/mall-qr.png app/share-cover.png /tmp/dadan-data/www/
 DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/server.py
 ```
 

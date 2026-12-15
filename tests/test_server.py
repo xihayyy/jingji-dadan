@@ -806,7 +806,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(body["stock"], 9)
 
-        # 登录用户下单会按账号顺序扣库存，已付款后才计入销售
+        # 登录用户下单只检查库存；未付款不扣库存、不占用、不计销售
         _username, user_token = self.make_user("mallstock")
         status, _headers, body = self.request(
             "POST", "/api/mall/orders", {
@@ -816,35 +816,48 @@ class ServerTest(unittest.TestCase):
         )
         self.assertEqual(status, 200, body)
         self.assertTrue(body["stockTracked"])
-        self.assertEqual(body["stockLeft"], 7)
+        self.assertEqual(body["stockLeft"], 9)
         order_id = body["id"]
 
         status, _headers, body = self.request("GET", "/api/mall/catalog", token=user_token)
         self.assertEqual(status, 200, body)
         catalog_item = next(row for row in body["items"] if row["id"] == product_id)
-        self.assertEqual(catalog_item["stock"], 7)
+        self.assertEqual(catalog_item["stock"], 9)
         self.assertNotIn("stockByAccount", catalog_item)
 
         status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
         self.assertEqual(status, 200, body)
         item = next(row for row in body["items"] if row["id"] == product_id)
-        self.assertEqual(item["stock"], 7)
-        self.assertEqual(item["reservedUnits"], 2)
+        self.assertEqual(item["stock"], 9)
+        self.assertEqual(item["reservedUnits"], 0)
         self.assertEqual(item["soldUnits"], 0)
         accounts = {row["name"]: row for row in body["accounts"]}
-        self.assertEqual(accounts["测试号 A"]["stock"], 3)
+        self.assertEqual(accounts["测试号 A"]["stock"], 5)
         self.assertEqual(accounts["测试号 B"]["stock"], 4)
 
+        # 用户提交“我已付款”仍不扣库存，必须等管理端确认收款
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/payment-submitted" % order_id, {},
+            token=user_token,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        item = next(row for row in body["items"] if row["id"] == product_id)
+        self.assertEqual(item["stock"], 9)
+        self.assertEqual(item["reservedUnits"], 0)
+
         # 库存不足时下单失败，不能产生订单或扣库存
+        _other_name, other_token = self.make_user("mallstock2")
         status, _headers, body = self.request(
             "POST", "/api/mall/orders", {
-                "productId": product_id, "quantity": 8, "contact": "wx-stock-order",
+                "productId": product_id, "quantity": 10, "contact": "wx-stock-order",
             },
-            token=user_token,
+            token=other_token,
         )
         self.assertEqual(status, 409, body)
         self.assertEqual(body.get("code"), "out_of_stock")
 
+        # 管理端确认收款后才按账号顺序扣库存并计入销售
         status, _headers, body = self.request(
             "POST", "/api/admin/mall-orders/%d/handle" % order_id,
             {"status": "paid"}, token=admin,
@@ -856,6 +869,10 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(item["salesOrders"], 1)
         self.assertEqual(item["salesCents"], 2468)
         self.assertEqual(item["stock"], 7)
+        self.assertEqual(item["reservedUnits"], 2)
+        accounts = {row["name"]: row for row in body["accounts"]}
+        self.assertEqual(accounts["测试号 A"]["stock"], 3)
+        self.assertEqual(accounts["测试号 B"]["stock"], 4)
 
         # 取消订单回补库存；取消后可重新占用库存
         status, _headers, body = self.request(
@@ -2653,6 +2670,126 @@ class ServerTest(unittest.TestCase):
         status, _headers, body = self.request("GET", "/api/mall/catalog")
         self.assertEqual(status, 200, body)
         self.assertEqual([row["id"] for row in body["items"][:2]], [second_id, first_id])
+
+        # 展示数量：可限制前台只展示前 N 个商品，0 表示不限制。
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-products/layout",
+            {"order": [second_id, first_id], "displayLimit": 1}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["displayLimit"], 1)
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["displayLimit"], 1)
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["displayLimit"], 1)
+        self.assertEqual(len(body["items"]), 1)
+        self.assertEqual(body["items"][0]["id"], second_id)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-products/layout",
+            {"order": [second_id, first_id], "displayLimit": -1}, token=admin,
+        )
+        self.assertEqual(status, 400, body)
+        # 恢复不限制，避免影响同一测试进程中的其它用例。
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-products/layout",
+            {"order": [second_id, first_id], "displayLimit": 0}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["displayLimit"], 0)
+
+    def test_high_value_order_limit_and_confirm_payment_stock_deduction(self):
+        """20 元及以上订单同时只能有 1 笔未结束；确认收款前库存不变。"""
+        admin = self.admin_login()
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        store = body["stores"][0]
+        suffix = secrets.token_hex(4)
+        high_name = "限单高价商品-" + suffix
+        low_name = "限单低价商品-" + suffix
+        status, _headers, body = self.request("POST", "/api/admin/mall-products", {
+            "name": high_name, "priceCents": 2000, "unit": "件",
+            "category": "限单测试", "storeId": store["id"],
+            "trackStock": True, "stockQuantity": 5,
+            "stockAccountName": "限单测试号-" + suffix, "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        high_id = body["item"]["id"]
+        status, _headers, body = self.request("POST", "/api/admin/mall-products", {
+            "name": low_name, "priceCents": 1999, "unit": "件",
+            "category": "限单测试", "storeId": store["id"],
+            "trackStock": False, "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        low_id = body["item"]["id"]
+
+        _username, token = self.make_user("orderlimit")
+        # 第一笔 20 元整订单（含 20 元）下单成功，但库存暂不变化。
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": high_id, "quantity": 1, "contact": "wx-limit-1",
+        }, token=token)
+        self.assertEqual(status, 200, body)
+        first_id = body["id"]
+        self.assertEqual(body["totalCents"], 2000)
+
+        # 第二笔 20 元及以上订单被限制。
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": high_id, "quantity": 1, "contact": "wx-limit-2",
+        }, token=token)
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body.get("code"), "high_value_order_active")
+
+        # 20 元以下订单不受限制。
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": low_id, "quantity": 1, "contact": "wx-limit-low",
+        }, token=token)
+        self.assertEqual(status, 200, body)
+
+        # 用户点击“我已付款”和管理端查看都不扣库存。
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/payment-submitted" % first_id, {},
+            token=token,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        high_item = next(row for row in body["items"] if row["id"] == high_id)
+        self.assertEqual(high_item["stock"], 5)
+        self.assertEqual(high_item["reservedUnits"], 0)
+
+        # 管理端确认收款成功后才扣库存。
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % first_id,
+            {"action": "confirm_payment"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "awaiting_ship")
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        high_item = next(row for row in body["items"] if row["id"] == high_id)
+        self.assertEqual(high_item["stock"], 4)
+        self.assertEqual(high_item["reservedUnits"], 1)
+
+        # 订单尚未结束（等待发货）仍不能再下第二笔大额订单。
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": high_id, "quantity": 1, "contact": "wx-limit-3",
+        }, token=token)
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body.get("code"), "high_value_order_active")
+
+        # 未发货前取消订单会回补库存；结束后可以再次下单。
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % first_id,
+            {"action": "cancel"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+        high_item = next(row for row in body["items"] if row["id"] == high_id)
+        self.assertEqual(high_item["stock"], 5)
+        self.assertEqual(high_item["reservedUnits"], 0)
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": high_id, "quantity": 1, "contact": "wx-limit-4",
+        }, token=token)
+        self.assertEqual(status, 200, body)
 
     def test_admin_can_limit_ban_and_demote_store(self):
         admin = self.admin_login()

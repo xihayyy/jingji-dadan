@@ -7,7 +7,7 @@ APP="$ROOT/app"
 BUILD="$ROOT/build/apk"
 DIST="$ROOT/dist"
 VENDOR="$ROOT/tools/vendor"
-VERSION="2.3"
+VERSION="2.4"
 APK_NAME="jingji-dadan-$VERSION.apk"
 
 ANDROID_JAR="/usr/lib/android-sdk/platforms/android-23/android.jar"
@@ -54,7 +54,7 @@ rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/assets" "$BUILD/guard" \
   "$BUILD/lib/arm64-v8a" "$BUILD/lib/armeabi-v7a" "$DIST" "$ANDROID/signing"
 cp "$APP/index.html" "$APP/style.css" "$APP/logic.js" "$APP/app.js" "$BUILD/assets/"
-for extra in open.html manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png robots.txt support-contact-qr.png; do
+for extra in open.html manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png robots.txt support-contact-qr.png share-cover.png; do
   if [[ -f "$APP/$extra" ]]; then cp "$APP/$extra" "$BUILD/assets/"; fi
 done
 

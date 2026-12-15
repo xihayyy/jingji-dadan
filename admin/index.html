@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0a3d33">
   <title>玉城 管理端</title>
-  <link rel="stylesheet" href="admin.css?v=1.42.0">
+  <link rel="stylesheet" href="admin.css?v=1.43.0">
 </head>
 <body>
   <div class="login-view" id="loginView">
@@ -14,7 +14,7 @@
         <span class="brand-mark" aria-hidden="true"><img src="/icon-192.png?v=1.9.0" alt=""></span>
         <span class="brand-text">
           <strong>玉城</strong>
-          <small>管理端 v1.42</small>
+          <small>管理端 v1.43</small>
         </span>
       </div>
       <div class="role-tabs login-role-tabs" id="loginRoleTabs">
@@ -60,7 +60,7 @@
         <span class="brand-mark" aria-hidden="true"><img src="/icon-192.png?v=1.9.0" alt=""></span>
         <span class="brand-text">
           <strong>玉城 管理端</strong>
-          <small>管理员系统 v1.42</small>
+          <small>管理员系统 v1.43</small>
         </span>
       </div>
       <div class="top-actions">
@@ -113,9 +113,32 @@
         </div>
       </div>
     </nav>
+    <div class="admin-subnav" id="adminSubnav" role="tablist" aria-label="当前模块功能"></div>
     <main class="main" id="main">
       <div class="loading-card">正在加载管理数据…</div>
     </main>
+    <nav class="admin-bottom-nav" id="adminBottomNav" aria-label="管理端主导航">
+      <button class="bottom-nav-btn active" type="button" data-action="switch-tab" data-tab="overview" aria-label="概览">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h7V4H4v9Zm0 7h7v-5H4v5Zm9 0h7v-9h-7v9Zm0-16v5h7V4h-7Z"/></svg>
+        <span>概览</span>
+      </button>
+      <button class="bottom-nav-btn" type="button" data-action="switch-tab" data-tab="orders" aria-label="订单">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4V5Z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+        <span>订单</span>
+      </button>
+      <button class="bottom-nav-btn" type="button" data-action="switch-tab" data-tab="mall" aria-label="商城">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l1 12H4L5 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
+        <span>商城</span>
+      </button>
+      <button class="bottom-nav-btn" type="button" data-action="switch-tab" data-tab="users" aria-label="用户">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5.5a3 3 0 0 1 0 5.5M17 14a5 5 0 0 1 4 5"/></svg>
+        <span>用户</span>
+      </button>
+      <button class="bottom-nav-btn" type="button" data-action="switch-tab" data-tab="system" aria-label="系统">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 0 1-4 0v-.09A1.7 1.7 0 0 0 8.98 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.62 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 0 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.98a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.62h.01A1.7 1.7 0 0 0 10 3.06V3a2 2 0 0 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01A1.7 1.7 0 0 0 20.94 10H21a2 2 0 0 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15Z"/></svg>
+        <span>系统</span>
+      </button>
+    </nav>
   </div>
 
   <div class="modal-root" id="modalRoot" hidden>
@@ -134,6 +157,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/logic.js?v=1.9.0"></script>
-  <script src="admin.js?v=1.42.0"></script>
+  <script src="admin.js?v=1.43.0"></script>
 </body>
 </html>

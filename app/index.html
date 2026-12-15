@@ -10,11 +10,28 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="玉城">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="manifest" href="manifest.webmanifest?v=2.3">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2.3">
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=2.3">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="玉城">
+  <meta property="og:title" content="玉城 · 游戏在线下单与记账">
+  <meta property="og:description" content="王者荣耀、超凡先锋在线下单，订单与代练账本分开管理。">
+  <meta property="og:url" content="https://jingji-dadan.go.altare.global/">
+  <meta property="og:image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.4">
+  <meta property="og:image:secure_url" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.4">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="600">
+  <meta property="og:image:height" content="600">
+  <meta property="og:image:alt" content="玉城 游戏在线下单与记账">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="玉城 · 游戏在线下单与记账">
+  <meta name="twitter:description" content="王者荣耀、超凡先锋在线下单，订单与代练账本分开管理。">
+  <meta name="twitter:image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.4">
+  <meta itemprop="image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.4">
+  <link rel="image_src" href="https://jingji-dadan.go.altare.global/share-cover.png?v=2.4">
+  <link rel="manifest" href="manifest.webmanifest?v=2.4">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2.4">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=2.4">
   <title>玉城</title>
-  <link rel="stylesheet" href="style.css?v=2.3">
+  <link rel="stylesheet" href="style.css?v=2.4">
 </head>
 <body>
   <div id="app">
@@ -24,7 +41,7 @@
           <div class="scroll" id="ledgerScroll">
             <header class="topbar">
               <div class="brand">
-                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.3" alt=""></span>
+                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.4" alt=""></span>
                 <div class="brand-text">
                   <strong>玉城</strong>
                   <small>游戏在线下单与记账</small>
@@ -48,7 +65,7 @@
           <div class="scroll" id="mallScroll">
             <header class="topbar">
               <div class="brand">
-                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.3" alt=""></span>
+                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.4" alt=""></span>
                 <div class="brand-text">
                   <h1>玉城</h1>
                   <small>目前支持王者 · 超凡</small>
@@ -89,6 +106,24 @@
               </button>
             </header>
             <div id="marketContent"></div>
+          </div>
+        </section>
+
+        <section class="screen" data-screen="orders" hidden>
+          <div class="scroll" id="ordersScroll">
+            <header class="topbar plain">
+              <div class="brand">
+                <button class="icon-btn" type="button" data-action="orders-back" aria-label="返回我的">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+                </button>
+                <div class="brand-text">
+                  <h1>我的订单</h1>
+                  <small>独立订单小 UI · 与账本分开</small>
+                </div>
+              </div>
+              <button class="small-primary" type="button" data-action="refresh-mall-orders">刷新</button>
+            </header>
+            <div id="ordersContent"></div>
           </div>
         </section>
 
@@ -668,7 +703,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="importFile" accept=".json,application/json" hidden>
 
-  <script src="logic.js?v=2.3"></script>
-  <script src="app.js?v=2.3.1"></script>
+  <script src="logic.js?v=2.4"></script>
+  <script src="app.js?v=2.4"></script>
 </body>
 </html>

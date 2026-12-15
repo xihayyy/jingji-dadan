@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '2.3';
+  var APP_VERSION = '2.4';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -263,7 +263,7 @@
     orderProductId: null, orderProduct: null, orderBusy: false, orderError: '', orderSuccess: null,
     orderQrUrl: '', orderQrProductId: '', orderQrOrderId: '', orderQrLoading: false, orderQrError: '',
     myOrders: [], ordersLoaded: false, loading: false, ordersError: '',
-    orderActionBusy: '',
+    orderActionBusy: '', orderFilter: 'all',
     qrProduct: null, qrUrl: '', qrLoading: false, qrError: '',
     stores: [], activeStoreId: '', activeCategory: '',
     search: '',
@@ -4053,6 +4053,102 @@
     if (logged && !mallState.disputesLoaded && !mallState.disputesLoading) loadMallDisputes();
   }
 
+  function mallOrderCounts() {
+    var counts = { all: 0, unpaid: 0, awaiting_ship: 0, shipped: 0, completed: 0, canceled: 0, active: 0 };
+    (mallState.myOrders || []).forEach(function (order) {
+      var status = String(order && order.status || 'unpaid');
+      counts.all += 1;
+      if (counts[status] != null) counts[status] += 1;
+      if (status === 'unpaid' || status === 'awaiting_ship' || status === 'shipped') counts.active += 1;
+    });
+    return counts;
+  }
+
+  function renderMeOrderCounts() {
+    var host = $('#meContent');
+    if (!host) return;
+    var counts = mallOrderCounts();
+    Array.prototype.forEach.call(host.querySelectorAll('[data-order-count]'), function (node) {
+      var key = node.getAttribute('data-order-count');
+      node.textContent = String(counts[key] != null ? counts[key] : 0);
+    });
+  }
+
+  function renderOrdersCenter() {
+    var host = $('#ordersContent');
+    if (!host) return;
+    if (!isLoggedIn()) {
+      host.innerHTML = '<div class="card mall-state-card"><div class="mini-empty">登录后才能查看订单。</div>' +
+        '<button class="primary-btn" type="button" data-action="open-account">去登录 / 注册</button></div>';
+      return;
+    }
+    var counts = mallOrderCounts();
+    var filter = String(mallState.orderFilter || 'all');
+    var filters = [
+      ['all', '全部', counts.all], ['unpaid', '未付款', counts.unpaid],
+      ['awaiting_ship', '等待发货', counts.awaiting_ship], ['shipped', '发货成功', counts.shipped],
+      ['completed', '已完成', counts.completed], ['canceled', '已取消', counts.canceled]
+    ];
+    var html = '<section class="me-section order-center">' +
+      '<div class="order-center-summary"><div><span>我的订单</span><strong>' + esc(counts.all) + '</strong></div>' +
+        '<p class="hint-text">订单单独放在这里，与账单、商城商品分开管理；大额订单同一时间只能有一笔未结束。</p></div>' +
+      '<div class="order-filter-row" role="tablist" aria-label="订单状态筛选">' +
+        filters.map(function (item) {
+          return '<button class="order-filter-btn' + (filter === item[0] ? ' active' : '') +
+            '" type="button" role="tab" aria-selected="' + (filter === item[0] ? 'true' : 'false') +
+            '" data-action="orders-filter" data-filter="' + esc(item[0]) + '">' +
+            esc(item[1]) + ' <span>' + esc(item[2]) + '</span></button>';
+        }).join('') +
+      '</div>';
+    var orders = (mallState.myOrders || []).filter(function (order) {
+      var status = String(order && order.status || 'unpaid');
+      if (filter === 'all') return true;
+      if (filter === 'active') return status === 'unpaid' || status === 'awaiting_ship' || status === 'shipped';
+      return status === filter;
+    });
+    if (mallState.ordersError && !orders.length) {
+      html += '<div class="card mall-state-card"><div class="form-error" role="alert">' + esc(mallState.ordersError) + '</div>' +
+        '<button class="ghost-btn" type="button" data-action="refresh-mall-orders">重新加载</button></div>';
+    } else if (!mallState.ordersLoaded && !orders.length) {
+      html += '<div class="card mall-state-card"><div class="mini-empty">正在加载订单…</div></div>';
+    } else if (!orders.length) {
+      html += '<div class="card mall-state-card"><div class="mini-empty">这个状态下还没有订单。</div></div>';
+    } else {
+      html += '<div class="card mall-orders order-center-list">' +
+        orders.map(function (order) { return mallOrderHtml(order); }).join('') + '</div>';
+    }
+    html += '</section>';
+    host.innerHTML = html;
+    if (!mallState.ordersLoaded && !mallState.loading) loadMallOrders();
+    if (!mallState.disputesLoaded && !mallState.disputesLoading) loadMallDisputes();
+  }
+
+  function renderMeOrdersHubHtml() {
+    if (!isLoggedIn()) {
+      return '<section class="me-section"><div class="section-head"><h2>订单中心</h2></div>' +
+        '<div class="card order-login-card"><span>登录后可以下单、查看订单和客服争议</span>' +
+        '<button class="small-primary" type="button" data-action="open-account">登录 / 注册</button></div></section>';
+    }
+    var counts = mallOrderCounts();
+    var tiles = [
+      ['all', '全部订单', '订单与账本分开管理', '单', counts.all],
+      ['unpaid', '待付款', '等待付款', '付', counts.unpaid],
+      ['active', '进行中', '待发货 / 待收货', '发', counts.active],
+      ['completed', '已完成', '可评价和查看', '完', counts.completed]
+    ];
+    return '<section class="me-section"><div class="section-head"><h2>订单中心</h2>' +
+      '<button class="text-btn brand" type="button" data-action="orders-open" data-filter="all">独立订单 UI</button></div>' +
+      '<div class="order-tile-grid">' + tiles.map(function (tile) {
+        return '<button class="order-tile" type="button" data-action="orders-open" data-filter="' + esc(tile[0]) + '">' +
+          '<span class="order-tile-icon">' + esc(tile[3]) + '</span>' +
+          '<span class="order-tile-info"><span class="order-tile-title">' + esc(tile[1]) + '</span>' +
+            '<span class="order-tile-sub">' + esc(tile[2]) + '</span></span>' +
+          '<strong class="order-tile-count" data-order-count="' + esc(tile[0]) + '">' + esc(tile[4]) + '</strong>' +
+        '</button>';
+      }).join('') + '</div>' +
+      '<p class="hint-text">订单单独放在这里，不混在账单里。20 元及以上订单同一时间只能有 1 笔未结束。</p></section>';
+  }
+
   function loadMallCatalog(force) {
     if (mallState.catalogLoading) return Promise.resolve();
     if (!force && mallState.catalogLoaded) return Promise.resolve();
@@ -4102,6 +4198,8 @@
       mallState.ordersError = apiErrorText(err);
     }).then(function () {
       if (ui.tab === 'mall') renderMall();
+      if (ui.tab === 'orders') renderOrdersCenter();
+      renderMeOrderCounts();
     });
   }
 
@@ -4117,6 +4215,7 @@
       mallState.disputesLoaded = true;
     }).then(function () {
       if (ui.tab === 'mall') renderMall();
+      if (ui.tab === 'orders') renderOrdersCenter();
       if (isOpen('dispute')) renderDisputeOverlay();
     });
   }
@@ -4132,6 +4231,7 @@
     if (mallState.orderActionBusy) return;
     mallState.orderActionBusy = String(orderId);
     if (ui.tab === 'mall') renderMall();
+    if (ui.tab === 'orders') renderOrdersCenter();
     var path = '/api/mall/orders/' + encodeURIComponent(String(orderId)) + '/' + action;
     apiRequest('POST', path, {}).then(function () {
       mallState.orderActionBusy = '';
@@ -4141,6 +4241,7 @@
       mallState.orderActionBusy = '';
       showToast(apiErrorText(err));
       if (ui.tab === 'mall') renderMall();
+      if (ui.tab === 'orders') renderOrdersCenter();
     });
   }
 
@@ -4856,7 +4957,7 @@
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
     qr = publicAssetUrl(qr);
-    if (qr.indexOf('?') < 0) qr += '?v=2.3';
+    if (qr.indexOf('?') < 0) qr += '?v=2.4';
     var humanContact = String(contact.humanContact || contact.expedite || '');
     var online = contact.humanOnline !== false && supportState.humanOnline !== false;
     var html = '';
@@ -5319,8 +5420,14 @@
     copyTextFallback(text, okMessage);
   }
 
-  function shareAppLink() {
+  function appShareUrl() {
     var url = meta.openUrl || OPEN_URL;
+    if (url.indexOf('?') < 0) url += '?v=' + APP_VERSION;
+    return url;
+  }
+
+  function shareAppLink() {
+    var url = appShareUrl();
     if (window.__native && typeof window.__native.shareText === 'function') {
       try {
         window.__native.shareText('玉城 — 游戏在线下单与记账\n' + url);
@@ -5344,6 +5451,7 @@
     html = announcementBannerHtml() + html;
     html += renderProfileSection();
     html += renderAccountSection();
+    html += renderMeOrdersHubHtml();
     html += renderMessagesSection();
     html += '<section class="me-section">' +
       '<div class="section-head"><h2>认证与权益</h2>' +
@@ -5459,6 +5567,8 @@
       '</div>';
 
     $('#meContent').innerHTML = html;
+    if (isLoggedIn() && !mallState.ordersLoaded && !mallState.loading) loadMallOrders();
+    renderMeOrderCounts();
   }
 
   /* ---------- 页面切换 ---------- */
@@ -5471,16 +5581,17 @@
     else if (tab === 'stats') renderStats();
     else if (tab === 'market') renderMarket();
     else if (tab === 'mall') renderMall();
+    else if (tab === 'orders') renderOrdersCenter();
     else if (tab === 'community') renderCommunity();
     else if (tab === 'me') renderMe();
   }
 
   function switchTab(tab) {
-    if (tab !== 'ledger' && tab !== 'stats' && tab !== 'market' && tab !== 'me' && tab !== 'mall' && tab !== 'community') return;
+    if (tab !== 'ledger' && tab !== 'stats' && tab !== 'market' && tab !== 'me' && tab !== 'mall' && tab !== 'community' && tab !== 'orders') return;
     if ((tab === 'ledger' || tab === 'stats') && !hasBookkeepingAccess()) tab = 'mall';
     ui.tab = tab;
     var fab = $('#fabAdd');
-    if (fab) fab.hidden = !hasBookkeepingAccess() || tab === 'mall' || tab === 'community';
+    if (fab) fab.hidden = !hasBookkeepingAccess() || tab === 'mall' || tab === 'community' || tab === 'orders';
     $$('.screen').forEach(function (screen) {
       screen.classList.toggle('active', screen.getAttribute('data-screen') === tab);
     });
@@ -6736,6 +6847,7 @@
     if (isOpen('mallOrder')) { handleClose('mallOrder'); return true; }
     if (isOpen('record')) { requestCloseRecord(); return true; }
     if (isOpen('query')) { closeOverlay('query'); return true; }
+    if (ui.tab === 'orders') { switchTab('me'); return true; }
     if (ui.tab !== 'mall') { switchTab('mall'); return true; }
     return false;
   }
@@ -6794,6 +6906,15 @@
     else if (action === 'submit-mall-apply') submitMallApplication();
     else if (action === 'refresh-mall-catalog') refreshMallCatalog();
     else if (action === 'refresh-mall-orders') loadMallOrders();
+    else if (action === 'orders-open') {
+      mallState.orderFilter = String(trigger && trigger.getAttribute('data-filter') || 'all');
+      switchTab('orders');
+    }
+    else if (action === 'orders-filter') {
+      mallState.orderFilter = String(trigger && trigger.getAttribute('data-filter') || 'all');
+      renderOrdersCenter();
+    }
+    else if (action === 'orders-back') switchTab('me');
     else if (action === 'mall-store-open') {
       mallState.activeStoreId = String(trigger && trigger.getAttribute('data-store-id') || '');
       mallState.activeCategory = '';
@@ -6870,7 +6991,7 @@
     else if (action === 'switch-me') switchTab('me');
     else if (action === 'open-web') openExternalUrl(meta.webUrl || (PUBLIC_BASE_URL + '/'));
     else if (action === 'open-app-page') openExternalUrl(meta.openUrl || OPEN_URL);
-    else if (action === 'copy-app-link') copyText(meta.openUrl || OPEN_URL, '分享链接已复制');
+    else if (action === 'copy-app-link') copyText(appShareUrl(), '分享链接已复制');
     else if (action === 'share-app') shareAppLink();
   }
 

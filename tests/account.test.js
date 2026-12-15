@@ -197,7 +197,7 @@ async function main() {
     assert.ok(el(d, '#acctPass'));
     assert.ok(el(d, '#acctEmail'));
     assert.ok(el(d, '#acctWechat'));
-    assert.match(el(d, '#meContent').textContent, /v2\.3/);
+    assert.match(el(d, '#meContent').textContent, /v2\.4/);
     assert.equal(d.querySelectorAll('#meContent [data-action="account-login"]').length, 1);
     dom.window.close();
   });

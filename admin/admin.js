@@ -1,4 +1,4 @@
-/* 玉城 管理端 v1.42 */
+/* 玉城 管理端 v1.43 */
 (function () {
   'use strict';
 
@@ -27,9 +27,23 @@
   var loginRole = 'admin';
   var productState = {
     items: [], accounts: [], totals: {}, tab: 'products',
-    service: { status: 'open', label: '正常营业', note: '', acceptOrders: true }, seq: 0
+    service: { status: 'open', label: '正常营业', note: '', acceptOrders: true },
+    displayLimit: 0, seq: 0
   };
-  var productLayoutState = { items: [], previewed: false };
+  var productLayoutState = { items: [], previewed: false, displayLimit: 0 };
+  var ADMIN_MERCHANT_VIEWS = ['orders', 'products', 'support', 'store-settings'];
+  var ADMIN_TABS = [
+    { id: 'overview', label: '概览', defaultView: 'dashboard',
+      views: [['dashboard', '概览']] },
+    { id: 'orders', label: '订单', defaultView: 'orders',
+      views: [['orders', '订单'], ['disputes', '争议处理'], ['feedback', '反馈'], ['support', '客服']] },
+    { id: 'mall', label: '商城', defaultView: 'mall',
+      views: [['mall', '商城'], ['products', '商品管理'], ['store-settings', '店铺设置']] },
+    { id: 'users', label: '用户', defaultView: 'guests',
+      views: [['guests', '游客'], ['verifications', '认证'], ['welfare', '福利'], ['announcements', '公告']] },
+    { id: 'system', label: '系统', defaultView: 'risk',
+      views: [['risk', '风险预警'], ['bans', '黑名单'], ['inventory', '库存本']] }
+  ];
   var productEditor = { id: null, imageData: '', qrData: '', removeImage: false, removeQr: false, busy: false };
   var banState = { status: 'active', items: [], counts: {}, seq: 0 };
   var supportAdminState = {
@@ -247,16 +261,69 @@
     return '<span class="chip danger-chip">封禁至 ' + esc(fmtTime(user.bannedUntil)) + '</span>';
   }
 
+  function adminRoleAllowsView(viewName) {
+    if (auth.role === 'merchant') return ADMIN_MERCHANT_VIEWS.indexOf(viewName) >= 0;
+    return viewName !== 'store-settings';
+  }
+
+  function adminTabById(tabId) {
+    for (var i = 0; i < ADMIN_TABS.length; i += 1) {
+      if (ADMIN_TABS[i].id === tabId) return ADMIN_TABS[i];
+    }
+    return null;
+  }
+
+  function adminTabForView(viewName) {
+    for (var i = 0; i < ADMIN_TABS.length; i += 1) {
+      var tab = ADMIN_TABS[i];
+      for (var j = 0; j < tab.views.length; j += 1) {
+        if (tab.views[j][0] === viewName) return tab;
+      }
+    }
+    return null;
+  }
+
+  function renderAdminSubnav(activeView) {
+    var host = $('#adminSubnav');
+    if (!host) return;
+    var tab = adminTabForView(activeView);
+    if (!tab) {
+      host.innerHTML = '';
+      return;
+    }
+    var buttons = tab.views.filter(function (pair) {
+      return adminRoleAllowsView(pair[0]);
+    }).map(function (pair) {
+      var isActive = pair[0] === activeView;
+      return '<button class="subnav-btn' + (isActive ? ' active' : '') +
+        '" type="button" role="tab" aria-selected="' + (isActive ? 'true' : 'false') +
+        '" data-action="switch-view" data-view="' + esc(pair[0]) + '">' + esc(pair[1]) + '</button>';
+    });
+    host.innerHTML = buttons.join('');
+  }
+
   function setNavActive() {
     var nav = $('#adminNav');
-    if (!nav) return;
     var active = view === 'detail' ? 'dashboard' : view;
-    Array.prototype.forEach.call(nav.querySelectorAll('[data-view]'), function (button) {
-      var isActive = button.getAttribute('data-view') === active;
-      button.classList.toggle('active', isActive);
-      if (isActive) button.setAttribute('aria-current', 'page');
-      else button.removeAttribute('aria-current');
-    });
+    if (nav) {
+      Array.prototype.forEach.call(nav.querySelectorAll('[data-view]'), function (button) {
+        var isActive = button.getAttribute('data-view') === active;
+        button.classList.toggle('active', isActive);
+        if (isActive) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+      });
+    }
+    renderAdminSubnav(active);
+    var currentTab = adminTabForView(active);
+    var bottom = $('#adminBottomNav');
+    if (bottom) {
+      Array.prototype.forEach.call(bottom.querySelectorAll('[data-tab]'), function (button) {
+        var isActive = !!(currentTab && button.getAttribute('data-tab') === currentTab.id);
+        button.classList.toggle('active', isActive);
+        if (isActive) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+      });
+    }
   }
 
   function setNavOpen(open) {
@@ -276,10 +343,22 @@
     setNavOpen(nav.hidden);
   }
 
+  function switchAdminTab(tabId) {
+    var tab = adminTabById(tabId);
+    if (!tab) return;
+    var allowedViews = tab.views.filter(function (pair) {
+      return adminRoleAllowsView(pair[0]);
+    });
+    if (!allowedViews.length) return;
+    var target = tab.defaultView;
+    if (!adminRoleAllowsView(target)) target = allowedViews[0][0];
+    switchView(target);
+  }
+
   function switchView(next) {
     setNavOpen(false);
-    if (auth.role === 'merchant' && ['dashboard', 'guests', 'inventory', 'feedback', 'verifications', 'welfare', 'announcements', 'mall', 'bans', 'risk'].indexOf(next) >= 0) {
-      next = 'orders';
+    if (!adminRoleAllowsView(next)) {
+      next = auth.role === 'merchant' ? 'orders' : 'dashboard';
     }
     if (next === 'dashboard') { showDashboard(); return; }
     if (next === 'guests') { showGuests(); return; }
@@ -529,13 +608,9 @@
   function applyNavForRole() {
     var nav = $('#adminNav');
     if (!nav) return;
-    var merchantAllowed = ['orders', 'products', 'support', 'store-settings'];
-    var merchantOnly = ['store-settings'];
     Array.prototype.forEach.call(nav.querySelectorAll('[data-view]'), function (button) {
       var target = button.getAttribute('data-view');
-      var hide = auth.role === 'merchant'
-        ? merchantAllowed.indexOf(target) < 0
-        : merchantOnly.indexOf(target) >= 0;
+      var hide = !adminRoleAllowsView(target);
       button.hidden = hide;
       if (hide) button.style.display = 'none';
       else button.style.display = '';
@@ -546,6 +621,18 @@
       });
       group.hidden = !visible;
     });
+    var bottom = $('#adminBottomNav');
+    if (bottom) {
+      Array.prototype.forEach.call(bottom.querySelectorAll('[data-tab]'), function (button) {
+        var tab = adminTabById(button.getAttribute('data-tab'));
+        var visible = !!(tab && tab.views.some(function (pair) {
+          return adminRoleAllowsView(pair[0]);
+        }));
+        button.hidden = !visible;
+        button.style.display = visible ? '' : 'none';
+      });
+    }
+    renderAdminSubnav(view === 'detail' ? 'dashboard' : view);
   }
 
   function setLive(text) {
@@ -1247,7 +1334,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、普通用户账号、反馈、认证、福利和公告。游客身份已移到独立的「游客」页面；页面每 20 秒自动刷新预警和概览。</p>' +
       '</section>' +
@@ -1441,7 +1528,7 @@
   /* ---------- 游客用户（独立 UI） ---------- */
   function guestsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
         '<h1>游客用户</h1>' +
         '<p>游客不注册正式账号，只生成游客 ID。这里只查看服务器保存的游客身份、反馈次数和客服会话次数；游客本机账单不会上传，也不会显示在普通用户列表中。</p>' +
       '</section>' +
@@ -1550,7 +1637,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1669,7 +1756,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1849,7 +1936,7 @@
   function welfareShellHtml() {
     var selected = welfareState.selected;
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利只进入用户 App 内的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -1923,7 +2010,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告只在 App 内以顶部横幅和消息中心显示，不发邮件、短信或 QQ；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -2422,17 +2509,25 @@
   }
 
   function productLayoutPreviewHtml() {
-    var items = productLayoutState.items.slice(0, 8);
+    var allItems = productLayoutState.items;
+    var displayLimit = Math.max(0, Math.min(500, Number(productLayoutState.displayLimit) || 0));
+    var items = displayLimit > 0 ? allItems.slice(0, displayLimit) : allItems;
     if (!items.length) return '';
     return '<section class="layout-preview"><div class="layout-preview-head"><h3>用户端商城预览</h3>' +
-      '<span class="chip gold">仅预览前 8 个优先商品</span></div>' +
-      '<p class="panel-sub">这是按当前顺序生成的模拟商城列表，商品排版只改变展示优先级，不会修改上架状态、库存或价格。</p>' +
+      '<span class="chip gold">' +
+        (displayLimit > 0
+          ? '展示前 ' + items.length + ' 个（上限 ' + displayLimit + '）'
+          : '展示数量不限制（全部 ' + items.length + ' 个）') +
+      '</span></div>' +
+      '<p class="panel-sub">这是按当前顺序生成的模拟商城列表；可点击左上角序号输入想移动到的位置。商品排版只改变展示优先级，不会修改上架状态、库存或价格。</p>' +
       '<div class="layout-preview-grid">' + items.map(function (item, index) {
         var image = item.imagePath
           ? '<img src="' + esc(item.imagePath) + '" alt="' + esc(item.name) + '">'
           : '<span class="layout-preview-placeholder">' + esc(initialOf(item.name)) + '</span>';
         return '<article class="layout-preview-card">' +
-          '<span class="layout-preview-rank">' + esc(index + 1) + '</span>' +
+          '<span class="layout-preview-rank"><input class="layout-rank-input" type="number" min="1" max="' +
+            esc(allItems.length) + '" inputmode="numeric" value="' + esc(index + 1) +
+            '" aria-label="移动到第几位" data-layout-position="1" data-layout-id="' + esc(item.id) + '"></span>' +
           '<span class="layout-preview-image">' + image + '</span>' +
           '<div class="layout-preview-name">' + esc(item.name) + '</div>' +
           '<div class="layout-preview-store">' + esc(item.storeName || '未设置店铺') + '</div>' +
@@ -2444,13 +2539,21 @@
 
   function productLayoutBodyHtml() {
     var items = productLayoutState.items;
-    var html = '<p class="panel-sub">用「上移 / 下移」调整商品在商城的优先展示顺序。调整后先点「预览排版」，确认效果无误再点底部「确认使用此排版」；保存后立即生效。</p>';
+    var html = '<p class="panel-sub">可点击序号输入数字，把商品直接移动到想展示的靠前位置，也可用「上移 / 下移」。调整后先点「预览排版」，确认效果无误再点底部「确认使用此排版」；保存后立即生效。</p>' +
+      '<div class="layout-controls">' +
+        '<label class="layout-count-field"><span>商城展示数量</span>' +
+          '<input id="layoutDisplayLimit" type="number" min="0" max="500" inputmode="numeric" ' +
+            'value="' + esc(productLayoutState.displayLimit || 0) + '"></label>' +
+        '<span class="field-hint">填 0 表示不限制；填 N 后商城只展示排在前 N 个的商品，不会强制全部展示。</span>' +
+      '</div>';
     if (!items.length) {
       html += '<div class="empty-card">还没有可排版的商品。</div>';
     } else {
       html += '<div class="layout-list">' + items.map(function (item, index) {
         return '<article class="layout-row">' +
-          '<span class="layout-index">' + esc(index + 1) + '</span>' +
+          '<span class="layout-index"><input class="layout-rank-input" type="number" min="1" max="' +
+            esc(items.length) + '" inputmode="numeric" value="' + esc(index + 1) +
+            '" aria-label="移动到第几位" data-layout-position="1" data-layout-id="' + esc(item.id) + '"></span>' +
           '<div class="layout-row-main"><strong>' + esc(item.name) + '</strong>' +
             '<span class="field-hint">' + esc(item.storeName || '未设置店铺') + ' · ' +
               esc(categoryOf(item)) + ' · ' + esc(money(item.priceCents)) + '</span></div>' +
@@ -2482,7 +2585,10 @@
       toast('还没有商品，无法排版');
       return;
     }
-    productLayoutState = { items: productLayoutSort(productState.items), previewed: false };
+    productLayoutState = {
+      items: productLayoutSort(productState.items), previewed: false,
+      displayLimit: Math.max(0, Math.min(500, Number(productState.displayLimit) || 0))
+    };
     openModal({
       title: '商品排版',
       bodyHtml: productLayoutBodyHtml(),
@@ -2495,8 +2601,11 @@
         setModalBusy(true);
         setError($('#modalError'), '');
         var order = productLayoutState.items.map(function (item) { return Number(item.id); });
-        api('POST', '/api/admin/mall-products/layout', { order: order }).then(function () {
+        api('POST', '/api/admin/mall-products/layout', {
+          order: order, displayLimit: Number(productLayoutState.displayLimit) || 0
+        }).then(function (res) {
           closeModal(true);
+          productState.displayLimit = Number(res && res.displayLimit) || 0;
           toast('商品排版已生效');
           loadProducts();
         }).catch(function (err) {
@@ -2517,8 +2626,32 @@
     var moved = items[index];
     items[index] = items[next];
     items[next] = moved;
-    productLayoutState.previewed = false;
     refreshProductLayoutModal();
+  }
+
+  function moveProductLayoutItemToPosition(id, position) {
+    var items = productLayoutState.items;
+    var index = -1;
+    items.forEach(function (item, i) { if (String(item.id) === String(id)) index = i; });
+    if (index < 0) return;
+    var desired = Math.floor(Number(position) || 0);
+    if (!isFinite(desired) || desired < 1) desired = 1;
+    if (desired > items.length) desired = items.length;
+    var next = desired - 1;
+    if (next !== index) {
+      var moved = items.splice(index, 1)[0];
+      items.splice(next, 0, moved);
+    }
+    refreshProductLayoutModal();
+  }
+
+  function setProductLayoutDisplayLimit(value) {
+    var limit = Math.floor(Number(value) || 0);
+    if (!isFinite(limit) || limit < 0) limit = 0;
+    if (limit > 500) limit = 500;
+    productLayoutState.displayLimit = limit;
+    var preview = $('#layoutPreviewArea');
+    if (preview) preview.innerHTML = productLayoutState.previewed ? productLayoutPreviewHtml() : '';
   }
 
   function showProducts() {
@@ -2545,6 +2678,7 @@
       productState.accounts = Array.isArray(res.accounts) ? res.accounts : [];
       productState.totals = res.totals || {};
       productState.service = res.service || productState.service;
+      productState.displayLimit = Number(res.displayLimit) || 0;
       var tabs = $('#productTabs');
       if (tabs) tabs.innerHTML = productTabsHtml();
       var area = $('#productsArea');
@@ -4773,7 +4907,7 @@
 
   function inventoryShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
         '<h1>库存本</h1>' +
         '<p>个人库存与出入库记录，按管理员账号隔离保存，所有管理员初始为空。支持导入超凡库存/库存本导出的 JSON 数据。</p>' +
         '<div class="form-actions inventory-hero-actions">' +
@@ -5334,6 +5468,8 @@
   function handleAction(action, target) {
     if (action === 'switch-view') {
       switchView(target.getAttribute('data-view'));
+    } else if (action === 'switch-tab') {
+      switchAdminTab(target.getAttribute('data-tab'));
     } else if (action === 'refresh-all') {
       if (view === 'dashboard') showDashboard();
     } else if (action === 'refresh-detail') {
@@ -5833,6 +5969,19 @@
 
     document.addEventListener('change', function (event) {
       if (!event.target) return;
+      if (event.target.hasAttribute && event.target.hasAttribute('data-layout-position')) {
+        moveProductLayoutItemToPosition(
+          event.target.getAttribute('data-layout-id'),
+          event.target.value
+        );
+        return;
+      }
+      if (event.target.id === 'layoutDisplayLimit') {
+        setProductLayoutDisplayLimit(event.target.value);
+        var normalized = String(productLayoutState.displayLimit || 0);
+        if (event.target.value !== normalized) event.target.value = normalized;
+        return;
+      }
       if (event.target.getAttribute && event.target.getAttribute('data-admin-dispute-image')) {
         var did = event.target.getAttribute('data-admin-dispute-image');
         var file = event.target.files && event.target.files[0];

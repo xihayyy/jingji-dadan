@@ -479,6 +479,7 @@ STATIC_FILES = {
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
     "/icon-192.png": ("icon-192.png", "image/png"),
     "/icon-512.png": ("icon-512.png", "image/png"),
+    "/share-cover.png": ("share-cover.png", "image/png"),
     "/apple-touch-icon.png": ("icon-192.png", "image/png"),
     "/support-contact-qr.png": ("support-contact-qr.png", "image/png"),
     "/admin/support-contact-qr.png": ("support-contact-qr.png", "image/png"),
@@ -2491,6 +2492,8 @@ MALL_ORDER_LEGACY_STATUSES = {
 }
 MALL_ORDER_PAID_STATUSES = ("awaiting_ship", "shipped", "completed")
 MALL_ORDER_ACTIVE_STATUSES = ("unpaid", "awaiting_ship", "shipped")
+# 正式服下单限制：20 元及以上订单同时只允许存在 1 笔未结束订单。
+MALL_ORDER_SINGLE_LIMIT_CENTS = 2000
 AUTO_COMPLETE_SECONDS = 48 * 3600
 
 
@@ -2512,6 +2515,7 @@ MALL_SERVICE_STATES = {
 MALL_SERVICE_STATUS_KEY = "mall_service_status"
 MALL_SERVICE_NOTE_KEY = "mall_service_note"
 MALL_SERVICE_UPDATED_KEY = "mall_service_updated_at"
+MALL_DISPLAY_COUNT_KEY = "mall_display_count"
 
 
 def mall_service_info():
@@ -2527,6 +2531,18 @@ def mall_service_info():
         "updatedAt": iso_utc(updated_at) if updated_at else "",
         "acceptOrders": status != "paused",
     }
+
+
+def mall_display_count():
+    """商城商品展示数量上限；0 表示不限制（管理员未设置时的默认值）。"""
+    raw = str(get_setting(MALL_DISPLAY_COUNT_KEY, "0") or "0").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 0
+    if value < 0:
+        value = 0
+    return min(value, 500)
 
 
 def safe_product_url(value):
@@ -6051,6 +6067,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_mall_catalog(self):
         stock_map, _sales_map, _order_map, _reserved_map = self._mall_stock_maps()
+        display_limit = mall_display_count()
         with DB_LOCK:
             rows = DB.execute(
                 "SELECT p.*, s.name AS store_name, s.grade AS store_grade, s.active AS store_active, "
@@ -6061,6 +6078,9 @@ class Handler(BaseHTTPRequestHandler):
                 "p.layout_order DESC, (s.sort_order + s.recommend_weight) DESC, s.id ASC, "
                 "p.sort_order DESC, p.id DESC LIMIT 500"
             ).fetchall()
+            if display_limit > 0:
+                # 管理端设置的展示数量只影响前台可见商品；0 表示不限制。
+                rows = rows[:display_limit]
             review_rows = DB.execute(
                 "SELECT product_id, COUNT(*) AS count, AVG(rating) AS avg "
                 "FROM mall_reviews GROUP BY product_id"
@@ -6103,6 +6123,7 @@ class Handler(BaseHTTPRequestHandler):
             "service": mall_service_info(),
             "stores": stores,
             "items": items,
+            "displayLimit": display_limit,
         })
 
     def _api_mall_product_qr(self, product_id):
@@ -6170,6 +6191,7 @@ class Handler(BaseHTTPRequestHandler):
             "items": items,
             "accounts": accounts,
             "totals": totals,
+            "displayLimit": mall_display_count(),
             "scope": scope,
             "storeId": store_id if scope == "merchant" else 0,
         })
@@ -6531,6 +6553,21 @@ class Handler(BaseHTTPRequestHandler):
             if product_id <= 0 or product_id in product_ids:
                 raise ApiError(400, "商品排版列表存在重复或无效的商品")
             product_ids.append(product_id)
+        display_limit = None
+        if "displayLimit" in body:
+            value = body.get("displayLimit")
+            if value in (None, ""):
+                value = 0
+            try:
+                display_limit = int(value)
+            except (TypeError, ValueError):
+                raise ApiError(400, "展示数量需为 0–500 的整数；0 表示不限制")
+            if display_limit < 0 or display_limit > 500:
+                raise ApiError(400, "展示数量需为 0–500 的整数；0 表示不限制")
+            if display_limit > len(product_ids):
+                # 允许设置大于当前商品数的数量，方便后续新增商品时自动展示；
+                # 预览时按实际商品数截断即可。
+                display_limit = min(display_limit, 500)
         now = now_ts()
         with DB_LOCK:
             placeholders = ",".join("?" for _ in product_ids)
@@ -6552,11 +6589,17 @@ class Handler(BaseHTTPRequestHandler):
                         "UPDATE mall_products SET layout_order = ?, updated_at = ? WHERE id = ?",
                         (total - index, now, product_id),
                     )
+                if display_limit is not None:
+                    set_setting(MALL_DISPLAY_COUNT_KEY, str(display_limit))
                 DB.execute("COMMIT")
             except Exception:
                 DB.execute("ROLLBACK")
                 raise
-        self._send_json(200, {"ok": True, "count": len(product_ids)})
+        self._send_json(200, {
+            "ok": True,
+            "count": len(product_ids),
+            "displayLimit": mall_display_count(),
+        })
 
     def _api_admin_mall_service(self):
         self._require_admin()
@@ -8166,6 +8209,14 @@ class Handler(BaseHTTPRequestHandler):
         """
         if not product_id:
             return False, None
+        # 历史订单可能在下单时已占用库存；确认收款/状态切换时必须幂等，
+        # 不能对同一订单重复扣减。
+        existing_hold = DB.execute(
+            "SELECT 1 FROM mall_order_stock WHERE order_id = ? LIMIT 1",
+            (order_id,),
+        ).fetchone()
+        if existing_hold is not None:
+            return True, None
         product = DB.execute(
             "SELECT track_stock FROM mall_products WHERE id = ?", (product_id,)
         ).fetchone()
@@ -8201,6 +8252,25 @@ class Handler(BaseHTTPRequestHandler):
         if remaining > 0:
             raise ApiError(409, "库存不足，请稍后重试", code="out_of_stock")
         return True, total - quantity
+
+    def _mall_order_check_stock(self, product_id, quantity):
+        """只检查库存，不占用/扣减；真正扣减发生管理端确认收款时。"""
+        if not product_id:
+            return False, None
+        product = DB.execute(
+            "SELECT track_stock FROM mall_products WHERE id = ?", (product_id,)
+        ).fetchone()
+        if product is None or not bool(product["track_stock"]):
+            return False, None
+        row = DB.execute(
+            "SELECT COALESCE(SUM(quantity), 0) AS total FROM mall_product_stock "
+            "WHERE product_id = ? AND quantity > 0",
+            (product_id,),
+        ).fetchone()
+        total = max(0, safe_int(row["total"] if row is not None else 0))
+        if total < max(1, safe_int(quantity)):
+            raise ApiError(409, "库存不足，当前仅剩 %d 件" % total, code="out_of_stock")
+        return True, total
 
     def _mall_order_restore_stock(self, order_id, now):
         """Restore stock held by an order; caller holds DB_LOCK."""
@@ -8298,6 +8368,29 @@ class Handler(BaseHTTPRequestHandler):
                     product_id = None
                     store_id = self._default_store_id()
                 total_cents = price_cents * quantity
+                # 下单限制：仅针对 20 元及以上订单；用户存在未结束的同档订单时
+                # 不能再次下单，必须等订单完成/取消后才能下第 2 单。
+                if total_cents >= MALL_ORDER_SINGLE_LIMIT_CENTS:
+                    active_order = DB.execute(
+                        "SELECT order_no FROM mall_orders "
+                        "WHERE user_id = ? AND status IN ('unpaid', 'awaiting_ship', 'shipped') "
+                        "AND COALESCE(NULLIF(total_cents, 0), price_cents * quantity) >= ? "
+                        "ORDER BY id DESC LIMIT 1",
+                        (user["id"], MALL_ORDER_SINGLE_LIMIT_CENTS),
+                    ).fetchone()
+                    if active_order is not None:
+                        raise ApiError(
+                            409,
+                            "您有一笔 20 元及以上的订单尚未结束（" +
+                            str(active_order["order_no"] or "") +
+                            "），订单完成后才能再次下 20 元及以上的订单",
+                            code="high_value_order_active",
+                        )
+                if product_id:
+                    # 只检查，不扣库存；库存仅在管理端确认收款成功时扣减。
+                    stock_tracked, stock_left = self._mall_order_check_stock(
+                        product_id, quantity
+                    )
                 for _attempt in range(6):
                     candidate = make_mall_order_no(now)
                     exists = DB.execute(
@@ -8317,10 +8410,6 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     order_no = candidate
                     order_id = cursor.lastrowid
-                    if product_id:
-                        stock_tracked, stock_left = self._mall_order_reserve_stock(
-                            order_id, product_id, quantity, now
-                        )
                     break
                 if order_id is None:
                     raise ApiError(503, "订单编号生成失败，请重试")
@@ -8434,6 +8523,13 @@ class Handler(BaseHTTPRequestHandler):
                     elif current != "unpaid":
                         raise ApiError(409, "只有未付款订单可以确认收款")
                     else:
+                        # 管理端确认收款成功的同时才扣减库存，防止未付款订单
+                        # 提前占用或消耗库存。
+                        if safe_int(row["product_id"]):
+                            self._mall_order_reserve_stock(
+                                order_id, safe_int(row["product_id"]),
+                                max(1, safe_int(row["quantity"])), now
+                            )
                         DB.execute(
                             "UPDATE mall_orders SET status = 'awaiting_ship', paid_at = ?, "
                             "handled_by = ?, handled_at = 0, updated_at = ? WHERE id = ?",
@@ -8505,6 +8601,8 @@ class Handler(BaseHTTPRequestHandler):
             current_status = normalize_order_status(row["status"] or "unpaid")
             DB.execute("BEGIN IMMEDIATE")
             try:
+                current_paid = current_status in MALL_ORDER_PAID_STATUSES
+                target_paid = status in MALL_ORDER_PAID_STATUSES
                 if status == "canceled" and current_status != "canceled":
                     self._mall_order_restore_stock(order_id, now)
                 elif current_status == "canceled" and status != "canceled":
@@ -8513,10 +8611,22 @@ class Handler(BaseHTTPRequestHandler):
                         (order_id,),
                     ).fetchone()
                     if existing_stock is None and row["product_id"]:
+                        if target_paid:
+                            self._mall_order_reserve_stock(
+                                order_id, safe_int(row["product_id"]),
+                                max(1, safe_int(row["quantity"])), now
+                            )
+                elif (not current_paid) and target_paid:
+                    # 管理端把未付款直接改为已付款/已发货/已完成时，
+                    # 也视为确认收款成功，此时才补扣库存。
+                    if row["product_id"]:
                         self._mall_order_reserve_stock(
                             order_id, safe_int(row["product_id"]),
                             max(1, safe_int(row["quantity"])), now
                         )
+                elif current_paid and (not target_paid):
+                    # 从已付款状态改回未付款，释放已扣库存。
+                    self._mall_order_restore_stock(order_id, now)
                 paid_at = safe_int(row["paid_at"]) if "paid_at" in row.keys() else 0
                 shipped_at = safe_int(row["shipped_at"]) if "shipped_at" in row.keys() else 0
                 auto_complete_at = safe_int(row["auto_complete_at"]) if "auto_complete_at" in row.keys() else 0
@@ -9063,6 +9173,11 @@ class Handler(BaseHTTPRequestHandler):
                     if current == "canceled":
                         raise ApiError(409, "已取消订单不能直接改为完成，请重新下单或另行处理")
                     if current != "completed":
+                        if current not in MALL_ORDER_PAID_STATUSES and order["product_id"]:
+                            self._mall_order_reserve_stock(
+                                order["id"], safe_int(order["product_id"]),
+                                max(1, safe_int(order["quantity"])), now
+                            )
                         DB.execute(
                             "UPDATE mall_orders SET status = 'completed', completed_at = ?, "
                             "handled_at = ?, handled_by = ?, auto_complete_at = 0, updated_at = ? "

@@ -131,6 +131,7 @@ function createMock() {
       id: 61, username: 'shop', storeId: 5, storeName: '星耀工作室', publicId: '99887766',
       status: 'active', user: { id: 61, username: 'shop', publicId: '99887766', isBanned: false }
     }],
+    displayLimit: 0,
     shopOrders: [{
       id: 51, orderNo: 'DD51', product: '星耀上分', storeId: 5, storeName: '星耀工作室',
       userId: 2, userPublicId: '87654321', status: 'unpaid', statusLabel: '未付款',
@@ -396,7 +397,20 @@ function createMock() {
     if (method === 'GET' && pathname === '/api/admin/mall-products') {
       return respond(200, {
         ok: true, items: mock.products, accounts: [], totals: {},
+        displayLimit: Number(mock.displayLimit) || 0,
         service: { status: 'open', label: '正常营业', note: '' }
+      });
+    }
+    if (method === 'POST' && pathname === '/api/admin/mall-products/layout') {
+      const order = Array.isArray(body && body.order) ? body.order.map(Number) : [];
+      mock.products.sort((a, b) => {
+        const ai = order.indexOf(Number(a.id));
+        const bi = order.indexOf(Number(b.id));
+        return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+      });
+      mock.displayLimit = Math.max(0, Number(body && body.displayLimit) || 0);
+      return respond(200, {
+        ok: true, count: order.length, displayLimit: mock.displayLimit
       });
     }
     if (method === 'POST' && pathname === '/api/admin/mall-products') {
@@ -1512,6 +1526,96 @@ async function main() {
     await waitFor(() => /库存总量/.test(el(d, '#productsArea').textContent));
     assert.doesNotMatch(el(d, '#productsArea').textContent, /正在加载库存本/);
     dom.window.close();
+  });
+
+  await test('管理端商品排版支持设置展示数量和输入数字直达靠前位置', async () => {
+    const mock = createMock();
+    mock.products.push({
+      id: 8, storeId: 5, storeName: '星耀工作室', name: '星耀陪练', category: '陪练',
+      priceCents: 3000, unit: '小时', stock: 10, trackStock: true, soldUnits: 0,
+      totalOrders: 0, salesOrders: 0, sortOrder: 0, active: true, description: '第二个商品',
+      imageUrl: '', qrAvailable: false
+    });
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="products"]');
+    await waitFor(() => d.querySelector('#productsArea [data-action="open-product-layout"]'));
+    click(d, '#productsArea [data-action="open-product-layout"]');
+    await waitFor(() => d.querySelector('#layoutDisplayLimit'));
+    assert.match(el(d, '#modalBody').textContent, /商城展示数量/);
+    assert.match(el(d, '#modalBody').textContent, /不会强制全部展示/);
+
+    const limitInput = el(d, '#layoutDisplayLimit');
+    limitInput.value = '1';
+    limitInput.dispatchEvent(new w.Event('change', { bubbles: true }));
+    click(d, '[data-action="layout-preview"]');
+    await waitFor(() => d.querySelectorAll('.layout-preview-card').length === 1);
+    assert.match(el(d, '.layout-preview-head').textContent, /展示前 1 个/);
+
+    // 点击第 2 个商品的序号，输入 1 直接移动到最前面。
+    const positionInputs = d.querySelectorAll('#modalBody .layout-list [data-layout-position]');
+    assert.equal(positionInputs.length, 2);
+    positionInputs[1].value = '1';
+    positionInputs[1].dispatchEvent(new w.Event('change', { bubbles: true }));
+    await waitFor(() => /星耀陪练/.test(el(d, '#modalBody .layout-row strong').textContent));
+    assert.equal(d.querySelectorAll('.layout-preview-card').length, 1);
+    assert.match(el(d, '.layout-preview-card').textContent, /星耀陪练/);
+
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.calls.some((call) => call.method === 'POST' &&
+      call.url === '/api/admin/mall-products/layout'));
+    const layoutCall = mock.calls.filter((call) => call.method === 'POST' &&
+      call.url === '/api/admin/mall-products/layout').pop();
+    assert.deepEqual(layoutCall.body.order, [8, 7]);
+    assert.equal(layoutCall.body.displayLimit, 1);
+    await waitFor(() => /商品排版已生效/.test(el(d, '#toast').textContent));
+    dom.window.close();
+  });
+
+  await test('管理端底部 5 栏导航与子功能栏可切换，商家只看到订单和商城', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    assert.equal(d.querySelectorAll('#adminBottomNav [data-tab]').length, 5);
+    assert.ok(d.querySelector('#adminBottomNav [data-tab="overview"]').classList.contains('active'));
+    assert.match(el(d, '#adminSubnav').textContent, /概览/);
+
+    click(d, '#adminBottomNav [data-tab="orders"]');
+    await waitFor(() => d.querySelector('#orderTabs'));
+    assert.match(el(d, '#main h1').textContent, /订单管理/);
+    assert.match(el(d, '#adminSubnav').textContent, /争议处理/);
+    assert.ok(d.querySelector('#adminBottomNav [data-tab="orders"]').classList.contains('active'));
+
+    click(d, '#adminSubnav [data-view="disputes"]');
+    await waitFor(() => /争议处理/.test(el(d, '#main h1').textContent));
+    assert.ok(d.querySelector('#adminSubnav [data-view="disputes"]').classList.contains('active'));
+
+    click(d, '#adminBottomNav [data-tab="mall"]');
+    await waitFor(() => /商城管理/.test(el(d, '#main h1').textContent));
+    click(d, '#adminSubnav [data-view="products"]');
+    await waitFor(() => /商品管理器/.test(el(d, '#main h1').textContent));
+    dom.window.close();
+
+    const merchantApp = createApp(createMock());
+    click(merchantApp.d, '[data-login-role="merchant"]');
+    setInput(merchantApp.w, '#loginUser', 'shop');
+    setInput(merchantApp.w, '#loginPass', 'shop123');
+    click(merchantApp.d, '#loginBtn');
+    await waitFor(() => merchantApp.d.querySelector('#orderTabs'));
+    assert.match(el(merchantApp.d, '#main h1').textContent, /店铺订单/);
+    const visibleTabs = Array.from(merchantApp.d.querySelectorAll('#adminBottomNav [data-tab]'))
+      .filter((button) => !button.hidden)
+      .map((button) => button.getAttribute('data-tab'));
+    assert.deepEqual(visibleTabs, ['orders', 'mall']);
+    assert.match(el(merchantApp.d, '#adminSubnav').textContent, /订单/);
+    assert.doesNotMatch(el(merchantApp.d, '#adminSubnav').textContent, /争议处理/);
+    merchantApp.dom.window.close();
   });
 
   console.log('\n' + passed + ' admin tests passed');
