@@ -92,7 +92,7 @@ function createMock() {
     }],
     ownerToken: 'B'.repeat(43),
     supportSettings: {
-      ok: true, aiEnabled: true, aiConfigured: false, humanWaitSeconds: 600,
+      ok: true, aiEnabled: true, aiConfigured: false, humanWaitSeconds: 600, humanOnline: true,
       contact: {
         expedite: '加急处理：企业微信扫码并发送订单号',
         level2: '二级客服：企业微信扫码并说明二级工单',
@@ -110,7 +110,45 @@ function createMock() {
         { id: 1, role: 'user', content: '问题一直没解决', createdAt: now },
         { id: 2, role: 'system', content: '已升级为二级处理', createdAt: now }
       ]
-    }]
+    }],
+    stores: [{
+      id: 5, name: '星耀工作室', grade: 'official', gradeLabel: '官方自营',
+      description: '官方认证店铺', active: true, productCount: 2, orderCount: 1,
+      merchantCount: 1, sortOrder: 10, status: 'normal', statusLabel: '正常营业',
+      statusReason: '', recommendWeight: 0, effectiveSortOrder: 10, catalogVisible: true
+    }],
+    merchants: [{
+      id: 61, username: 'shop', storeId: 5, storeName: '星耀工作室', publicId: '99887766',
+      status: 'active', user: { id: 61, username: 'shop', publicId: '99887766', isBanned: false }
+    }],
+    shopOrders: [{
+      id: 51, orderNo: 'DD51', product: '星耀上分', storeId: 5, storeName: '星耀工作室',
+      userId: 2, userPublicId: '87654321', status: 'unpaid', statusLabel: '未付款',
+      quantity: 1, priceCents: 5000, totalCents: 5000, contact: 'wx-kai-2026', createdAt: now
+    }, {
+      id: 52, orderNo: 'DD52', product: '陪练一小时', storeId: 5, storeName: '星耀工作室',
+      userId: 2, userPublicId: '87654321', status: 'awaiting_ship', statusLabel: '等待商家发货',
+      quantity: 1, priceCents: 3000, totalCents: 3000, contact: 'wx-kai-2026', createdAt: now
+    }],
+    riskUsers: [{
+      id: 71, publicId: '87654321', status: 'open', level: 'warn', levelLabel: '中风险',
+      riskScore: 3, eventCount: 2, lastAt: now, lastMessage: 'TypeError: 测试异常',
+      reasons: ['runtime: TypeError: 测试异常'],
+      recentEvents: [{ id: 1, kind: 'runtime', message: 'TypeError: 测试异常', createdAt: now }]
+    }],
+    riskEvents: [{
+      id: 1, kind: 'runtime', message: 'TypeError: 测试异常',
+      detail: 'at app.js:10:2', page: '/mall', appVersion: '1.7.0', createdAt: now
+    }],
+    disputes: [{
+      id: 81, status: 'open', reason: '商品与描述不符', detail: '约定上五颗星，实际只上了三颗星',
+      slaLabel: '预计 1-3 个工作日处理', largeAmount: false, createdAt: now,
+      orderId: 101, userPublicId: '87654321',
+      order: { id: 101, product: '星耀上分', orderNo: 'DD101', totalCents: 5000, userPublicId: '87654321' },
+      store: { id: 5, name: '星耀工作室' },
+      evidence: [{ id: 11, authorRole: 'user', content: '付款凭证', createdAt: now }]
+    }],
+    merchantToken: 'C'.repeat(43)
   };
 
   mock.fetch = function (url, init) {
@@ -135,6 +173,15 @@ function createMock() {
       }
       if (body && body.username === 'norm' && body.password === 'norm123') {
         return respond(200, { ok: true, token: mock.token, username: 'norm', role: 'user' });
+      }
+      if (body && body.username === 'shop' && body.password === 'shop123') {
+        if (body.portal && body.portal !== 'merchant') {
+          return respond(403, { error: '请选择商家登录' });
+        }
+        return respond(200, {
+          ok: true, token: mock.merchantToken, username: 'shop', role: 'merchant',
+          publicId: '99887766', storeId: 5, storeName: '星耀工作室'
+        });
       }
       if (body && body.username === 'owner_test' && body.password === 'admin123'
           && body.wechat === 'owner_wechat_test' && body.qqEmail === 'owner_test@example.com'
@@ -304,7 +351,142 @@ function createMock() {
       return respond(200, { ok: true, items: mock.mallApps, counts });
     }
     if (method === 'GET' && pathname === '/api/admin/mall-orders') {
+      if (parsed.searchParams.get('status')) {
+        return respond(200, { ok: true, items: mock.shopOrders });
+      }
       return respond(200, { ok: true, items: mock.mallOrders });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/mall-orders\/\d+\/action$/).test(pathname)) {
+      const id = Number(pathname.split('/')[4]);
+      const item = mock.shopOrders.find((order) => order.id === id);
+      if (!item) return respond(404, { error: '订单不存在' });
+      const action = String(body && body.action || '');
+      const next = { confirm_payment: 'awaiting_ship', ship: 'shipped', complete: 'completed', cancel: 'canceled' }[action];
+      if (!next) return respond(400, { error: '无效订单操作' });
+      item.status = next;
+      item.statusLabel = {
+        unpaid: '未付款', awaiting_ship: '等待商家发货', shipped: '发货成功',
+        completed: '已完成', canceled: '已取消'
+      }[next];
+      if (body && body.adminNote) item.adminNote = body.adminNote;
+      if (body && body.trackingInfo) item.trackingInfo = body.trackingInfo;
+      return respond(200, { ok: true, item });
+    }
+    if (method === 'GET' && pathname === '/api/admin/mall-stores') {
+      return respond(200, { ok: true, items: mock.stores });
+    }
+    if (method === 'POST' && pathname === '/api/admin/mall-stores') {
+      const store = {
+        id: 500 + mock.stores.length, name: body.name, grade: body.grade || 'new',
+        gradeLabel: ({ official: '官方自营', recommended: '高评推荐', new: '新店初到' })[body.grade] || '新店初到',
+        description: body.description || '', active: body.active !== false,
+        sortOrder: Number(body.sortOrder) || 0, productCount: 0, orderCount: 0, merchantCount: 0
+      };
+      mock.stores.push(store);
+      return respond(200, { ok: true, item: store });
+    }
+    if (method === 'PUT' && (/^\/api\/admin\/mall-stores\/\d+$/).test(pathname)) {
+      const id = Number(pathname.split('/').pop());
+      const store = mock.stores.find((item) => item.id === id);
+      if (!store) return respond(404, { error: '店铺不存在' });
+      Object.assign(store, body || {});
+      return respond(200, { ok: true, item: store });
+    }
+    if (method === 'DELETE' && (/^\/api\/admin\/mall-stores\/\d+$/).test(pathname)) {
+      const id = Number(pathname.split('/').pop());
+      mock.stores = mock.stores.filter((item) => item.id !== id);
+      return respond(200, { ok: true });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/mall-stores\/\d+\/moderation$/.test(pathname))) {
+      const id = Number(pathname.split('/')[4]);
+      const store = mock.stores.find((item) => item.id === id);
+      if (!store) return respond(404, { error: '店铺不存在' });
+      const action = body && body.action;
+      if (action === 'ban') {
+        store.status = 'banned'; store.statusLabel = '已封禁'; store.statusReason = body.reason || '';
+      } else if (action === 'limit') {
+        store.status = 'limited'; store.statusLabel = '限制下架'; store.statusReason = body.reason || '';
+      } else if (action === 'restore') {
+        store.status = 'normal'; store.statusLabel = '正常营业'; store.statusReason = '';
+      } else if (action === 'demote') {
+        store.recommendWeight = Math.max(-999, Number(store.recommendWeight || 0) - 50);
+      } else if (action === 'reset_rank') {
+        store.recommendWeight = 0;
+      }
+      store.effectiveSortOrder = Number(store.sortOrder || 0) + Number(store.recommendWeight || 0);
+      store.catalogVisible = !!(store.active && store.status === 'normal');
+      return respond(200, { ok: true, item: store });
+    }
+    if (method === 'GET' && pathname === '/api/admin/merchants') {
+      return respond(200, { ok: true, items: mock.merchants });
+    }
+    if (method === 'POST' && pathname === '/api/admin/merchants') {
+      const store = mock.stores.find((item) => item.id === Number(body.storeId)) ||
+        mock.stores.find((item) => item.name === body.storeName);
+      const merchant = {
+        id: 600 + mock.merchants.length, username: body.username,
+        storeId: store ? store.id : 0, storeName: store ? store.name : (body.storeName || ''),
+        publicId: '6655' + String(mock.merchants.length).padStart(4, '0'), status: 'active',
+        user: { id: 600 + mock.merchants.length, username: body.username, isBanned: false }
+      };
+      mock.merchants.push(merchant);
+      return respond(200, { ok: true, user: merchant.user, merchant });
+    }
+    if (method === 'POST' && pathname === '/api/admin/users') {
+      const user = Object.assign({}, adminUser, {
+        id: 300 + mock.users.length, username: body.username, role: 'user', publicId: '11223344',
+        accountClass: 'formal', isFormal: true
+      });
+      mock.users.push(user);
+      return respond(200, { ok: true, user });
+    }
+    if (method === 'GET' && pathname === '/api/admin/risk-users') {
+      const status = String(parsed.searchParams.get('status') || 'open');
+      const q = String(parsed.searchParams.get('q') || '').toLowerCase();
+      const items = mock.riskUsers.filter((item) => {
+        const statusOk = status === 'all' || item.status === status;
+        const qOk = !q || String(item.publicId || '').includes(q) ||
+          String(item.lastMessage || '').toLowerCase().includes(q);
+        return statusOk && qOk;
+      });
+      return respond(200, {
+        ok: true, items,
+        counts: {
+          open: mock.riskUsers.filter((item) => item.status === 'open').length,
+          cleared: mock.riskUsers.filter((item) => item.status === 'cleared').length
+        }
+      });
+    }
+    if (method === 'GET' && (/^\/api\/admin\/risk-users\/\d+\/events$/).test(pathname)) {
+      return respond(200, { ok: true, events: mock.riskEvents });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/risk-users\/\d+\/clear$/).test(pathname)) {
+      const id = Number(pathname.split('/')[4]);
+      const item = mock.riskUsers.find((risk) => risk.id === id);
+      if (!item) return respond(404, { error: '风险用户不存在' });
+      item.status = body && body.action === 'reopen' ? 'open' : 'cleared';
+      return respond(200, { ok: true });
+    }
+    if (method === 'GET' && pathname === '/api/admin/disputes') {
+      const status = String(parsed.searchParams.get('status') || 'open');
+      const items = mock.disputes.filter((item) => status === 'all' || item.status === status);
+      return respond(200, { ok: true, items, counts: {} });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/disputes\/\d+\/evidence$/).test(pathname)) {
+      const id = Number(pathname.split('/')[4]);
+      const item = mock.disputes.find((dispute) => dispute.id === id);
+      if (!item) return respond(404, { error: '争议不存在' });
+      item.evidence.push({ id: 100 + item.evidence.length, authorRole: 'admin', content: body.content, createdAt: now });
+      return respond(200, { ok: true, item });
+    }
+    if (method === 'POST' && (/^\/api\/admin\/disputes\/\d+\/resolve$/).test(pathname)) {
+      const id = Number(pathname.split('/')[4]);
+      const item = mock.disputes.find((dispute) => dispute.id === id);
+      if (!item) return respond(404, { error: '争议不存在' });
+      item.status = 'resolved';
+      item.resolutionAction = body.action;
+      item.resolution = body.resolution;
+      return respond(200, { ok: true, item });
     }
     if (method === 'POST' && (/^\/api\/admin\/mall-applications\/\d+\/handle$/).test(pathname)) {
       const id = Number(pathname.split('/')[4]);
@@ -354,6 +536,9 @@ function createMock() {
         }
         if (body && Object.prototype.hasOwnProperty.call(body, 'aiEnabled')) {
           mock.supportSettings.aiEnabled = !!body.aiEnabled;
+        }
+        if (body && Object.prototype.hasOwnProperty.call(body, 'humanOnline')) {
+          mock.supportSettings.humanOnline = !!body.humanOnline;
         }
         return respond(200, Object.assign({}, mock.supportSettings, { canManageLevel2: isOwner }));
       }
@@ -787,6 +972,199 @@ async function main() {
     click(d, '#supportArea [data-action="support-open-thread"]');
     await waitFor(() => d.querySelector('#supportReply'));
     assert.ok(d.querySelector('[data-action="support-close-thread"]'));
+    dom.window.close();
+  });
+
+  await test('管理端登录双选择：商家只能进入受限导航并完成订单确认与发货', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    assert.ok(d.querySelector('[data-login-role="admin"]'));
+    assert.ok(d.querySelector('[data-login-role="merchant"]'));
+    click(d, '[data-login-role="merchant"]');
+    assert.match(el(d, '#loginTitle').textContent, /商家登录/);
+    setInput(w, '#loginUser', 'shop');
+    setInput(w, '#loginPass', 'shop123');
+    click(d, '#loginBtn');
+    await waitFor(() => !el(d, '#appView').hidden);
+    await waitFor(() => /店铺订单/.test(el(d, '#main').textContent));
+    await waitFor(() => d.querySelectorAll('#ordersArea .feedback-card').length === 2);
+    const visibleNav = Array.from(d.querySelectorAll('#adminNav [data-view]'))
+      .filter((button) => !button.hidden)
+      .map((button) => button.getAttribute('data-view'));
+    assert.deepEqual(visibleNav, ['orders', 'products', 'support']);
+    assert.equal(d.querySelector('#adminNav [data-view="disputes"]').hidden, true);
+    assert.equal(d.querySelector('#adminNav [data-view="risk"]').hidden, true);
+    assert.match(el(d, '#ordersArea').textContent, /未付款/);
+    assert.match(el(d, '#ordersArea').textContent, /等待商家发货/);
+    assert.match(el(d, '#ordersArea').textContent, /确认收款/);
+    assert.match(el(d, '#ordersArea').textContent, /发货/);
+
+    click(d, '#ordersArea [data-action="order-op"][data-op="confirm_payment"][data-id="51"]');
+    await waitFor(() => mock.shopOrders[0].status === 'awaiting_ship');
+    await waitFor(() => d.querySelector('#ordersArea [data-action="order-op"][data-op="ship"][data-id="51"]'));
+    click(d, '#ordersArea [data-action="order-op"][data-op="ship"][data-id="51"]');
+    await waitFor(() => d.querySelector('#orderTrackingInput'));
+    setInput(w, '#orderTrackingInput', '已安排打手发货');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.shopOrders[0].status === 'shipped');
+    await waitFor(() => /发货成功/.test(el(d, '#ordersArea').textContent));
+    const shipCall = mock.calls.filter((call) =>
+      call.method === 'POST' && call.url === '/api/admin/mall-orders/51/action').pop();
+    assert.ok(shipCall);
+    assert.equal(shipCall.body.action, 'ship');
+    assert.equal(shipCall.body.trackingInfo, '已安排打手发货');
+    const merchantLogin = mock.calls.find((call) => call.method === 'POST' &&
+      call.url === '/api/login' && call.body.username === 'shop');
+    assert.equal(merchantLogin.body.portal, 'merchant');
+    dom.window.close();
+  });
+
+  await test('管理端可添加用户、处理风险预警与争议、管理店铺和商家', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '#main [data-action="add-user"]');
+    await waitFor(() => d.querySelector('#newUserName'));
+    setInput(w, '#newUserName', 'newuser');
+    setInput(w, '#newUserPass', 'newpass123');
+    setInput(w, '#newUserEmail', 'new@example.com');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.users.some((user) => user.username === 'newuser'));
+    const userCall = mock.calls.find((call) => call.method === 'POST' && call.url === '/api/admin/users');
+    assert.equal(userCall.body.username, 'newuser');
+    assert.equal(userCall.body.email, 'new@example.com');
+
+    click(d, '[data-view="risk"]');
+    await waitFor(() => /ID 87654321/.test(el(d, '#riskArea').textContent));
+    assert.match(el(d, '#riskArea').textContent, /TypeError: 测试异常/);
+    click(d, '#riskArea [data-action="risk-events"][data-id="71"]');
+    await waitFor(() => /at app\.js:10:2/.test(el(d, '#modalBody').textContent));
+    click(d, '#modalConfirm');
+    click(d, '#riskArea [data-action="risk-clear"][data-id="71"]');
+    await waitFor(() => mock.riskUsers[0].status === 'cleared');
+    const clearCall = mock.calls.find((call) =>
+      call.method === 'POST' && call.url === '/api/admin/risk-users/71/clear');
+    assert.equal(clearCall.body.action, 'clear');
+
+    click(d, '[data-view="disputes"]');
+    await waitFor(() => /商品与描述不符/.test(el(d, '#disputesArea').textContent));
+    assert.match(el(d, '#disputesArea').textContent, /付款凭证/);
+    setInput(w, '#adminEvidence-81', '平台已核对聊天记录');
+    click(d, '#disputesArea [data-action="dispute-add-evidence"][data-id="81"]');
+    await waitFor(() => /平台已核对聊天记录/.test(el(d, '#disputesArea').textContent));
+    setInput(w, '#adminResolveNote-81', '证据属实，订单继续履约');
+    const resolveSelect = el(d, '#adminResolveAction-81');
+    resolveSelect.value = 'complete';
+    click(d, '#disputesArea [data-action="dispute-resolve"][data-id="81"]');
+    await waitFor(() => mock.disputes[0].status === 'resolved');
+    const resolveCall = mock.calls.filter((call) =>
+      call.method === 'POST' && call.url === '/api/admin/disputes/81/resolve').pop();
+    assert.equal(resolveCall.body.action, 'complete');
+    assert.equal(resolveCall.body.resolution, '证据属实，订单继续履约');
+
+    click(d, '[data-view="mall"]');
+    await waitFor(() => d.querySelector('#mallTabs'));
+    click(d, '#mallTabs [data-action="mall-tab"][data-tab="stores"]');
+    await waitFor(() => /星耀工作室/.test(el(d, '#mallArea').textContent));
+    assert.match(el(d, '#mallArea').textContent, /官方自营/);
+    click(d, '#mallArea [data-action="store-add"]');
+    await waitFor(() => d.querySelector('#storeNameInput'));
+    setInput(w, '#storeNameInput', '新星工作室');
+    el(d, '#storeGradeInput').value = 'recommended';
+    setInput(w, '#storeDescInput', '高评分新店');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.stores.some((store) => store.name === '新星工作室'));
+    await waitFor(() => /新星工作室/.test(el(d, '#mallArea').textContent));
+    assert.match(el(d, '#mallArea').textContent, /高评推荐/);
+
+    click(d, '#mallTabs [data-action="mall-tab"][data-tab="merchants"]');
+    await waitFor(() => /商家管理/.test(el(d, '#mallArea').textContent));
+    click(d, '#mallArea [data-action="merchant-add"]');
+    await waitFor(() => d.querySelector('#merchantUsername'));
+    setInput(w, '#merchantUsername', 'shop2');
+    setInput(w, '#merchantPassword', 'shop123');
+    el(d, '#merchantStoreSelect').value = '5';
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.merchants.some((merchant) => merchant.username === 'shop2'));
+    const merchantCall = mock.calls.filter((call) =>
+      call.method === 'POST' && call.url === '/api/admin/merchants').pop();
+    assert.equal(merchantCall.body.storeId, 5);
+    await waitFor(() => /星耀工作室/.test(el(d, '#mallArea').textContent));
+    dom.window.close();
+  });
+
+  await test('管理端可限制下架、封禁店铺并降低推荐位', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="mall"]');
+    await waitFor(() => d.querySelector('#mallTabs'));
+    click(d, '#mallTabs [data-action="mall-tab"][data-tab="stores"]');
+    await waitFor(() => /星耀工作室/.test(el(d, '#mallArea').textContent));
+    assert.match(el(d, '#mallArea').textContent, /推荐权重 0/);
+    assert.ok(d.querySelector('#mallArea [data-action="store-moderate"][data-op="limit"]'));
+    assert.ok(d.querySelector('#mallArea [data-action="store-moderate"][data-op="ban"]'));
+
+    click(d, '#mallArea [data-action="store-moderate"][data-op="demote"]');
+    await waitFor(() => mock.calls.some((call) =>
+      call.method === 'POST' && /mall-stores\/5\/moderation$/.test(call.url) &&
+      call.body.action === 'demote'));
+    await waitFor(() => /推荐权重 -50/.test(el(d, '#mallArea').textContent));
+
+    click(d, '#mallArea [data-action="store-moderate"][data-op="limit"]');
+    await waitFor(() => d.querySelector('#storeModReason'));
+    setInput(w, '#storeModReason', '违规经营限制下架');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.stores[0].status === 'limited');
+    await waitFor(() => /限制原因：违规经营限制下架/.test(el(d, '#mallArea').textContent));
+    const limitCall = mock.calls.filter((call) =>
+      call.method === 'POST' && /mall-stores\/5\/moderation$/.test(call.url)).pop();
+    assert.equal(limitCall.body.action, 'limit');
+    assert.equal(limitCall.body.reason, '违规经营限制下架');
+
+    click(d, '#mallArea [data-action="store-moderate"][data-op="restore"]');
+    await waitFor(() => mock.stores[0].status === 'normal');
+    await waitFor(() => /正常营业/.test(el(d, '#mallArea').textContent));
+
+    click(d, '#mallArea [data-action="store-moderate"][data-op="ban"]');
+    await waitFor(() => d.querySelector('#storeModReason'));
+    setInput(w, '#storeModReason', '严重违规封禁');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.stores[0].status === 'banned');
+    await waitFor(() => /已封禁/.test(el(d, '#mallArea').textContent));
+    assert.match(el(d, '#mallArea').textContent, /前台不可见/);
+
+    click(d, '#mallArea [data-action="store-moderate"][data-op="restore"]');
+    await waitFor(() => mock.stores[0].status === 'normal');
+    dom.window.close();
+  });
+
+  await test('管理端人工客服可切换平台上线与下班状态', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="support"]');
+    await waitFor(() => d.querySelector('#supportArea'));
+    click(d, '#supportTabs [data-action="support-tab"][data-tab="contacts"]');
+    await waitFor(() => d.querySelector('#supportArea [data-action="support-human-online"][data-online="0"]'));
+    click(d, '#supportArea [data-action="support-human-online"][data-online="0"]');
+    await waitFor(() => mock.supportSettings.humanOnline === false);
+    await waitFor(() => d.querySelector('#supportArea [data-action="support-human-online"][data-online="1"]'));
+    click(d, '#supportArea [data-action="support-human-online"][data-online="1"]');
+    await waitFor(() => mock.supportSettings.humanOnline === true);
+    const calls = mock.calls.filter((call) =>
+      call.method === 'POST' && call.url === '/api/admin/support/settings');
+    assert.ok(calls.some((call) => call.body.humanOnline === false));
+    assert.ok(calls.some((call) => call.body.humanOnline === true));
     dom.window.close();
   });
 

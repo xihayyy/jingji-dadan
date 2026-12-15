@@ -893,28 +893,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v1\.6\.2/);
+    assert.match(el(d, '#meContent').textContent, /v1\.7\.0/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v1.7.0',
-      name: 'v1.7.0',
+      tag_name: 'v1.7.1',
+      name: 'v1.7.1',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-1.7.0.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.7.0/jingji-dadan-1.7.0.apk'
+        name: 'jingji-dadan-1.7.1.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.7.1/jingji-dadan-1.7.1.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.7\.0/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.7\.1/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.7.0.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.7.1.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -1200,9 +1200,205 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '1.6.2');
+    assert.equal(posted.body.appVersion, '1.7.0');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
+    dom.window.close();
+  });
+
+  await test('游客使用 6-12 位数字 ID，运行异常会上报到风险预警接口', async () => {
+    const calls = [];
+    const { dom, d, w } = createApp(null, (win) => {
+      win.localStorage.setItem('jingji.guest.id.v1', '12345678');
+      installFetch(win, (call) => {
+        calls.push(call);
+        if (call.url === '/api/guest/id') return { ok: true, publicId: '12345678' };
+        if (call.url === '/api/risk/events') return { ok: true };
+        if (call.url.startsWith('/api/announcements')) return { items: [] };
+        if (call.url === '/api/version') return { version: '1.7.0', versionCode: 10 };
+        if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
+        return {};
+      });
+    }, 'https://dadan.local/index.html');
+    await waitFor(() => /游客ID：12345678/.test(el(d, '#mallContent').textContent));
+    click(d, '[data-tab="me"]');
+    assert.match(el(d, '#meContent').textContent, /游客ID：12345678/);
+    w.dispatchEvent(new w.ErrorEvent('error', {
+      message: '测试脚本异常', filename: 'app.js', lineno: 10, colno: 2,
+      error: new w.Error('测试脚本异常')
+    }));
+    await waitFor(() => calls.some((call) => call.url === '/api/risk/events'), 2500);
+    const reported = calls.find((call) => call.url === '/api/risk/events');
+    assert.ok(reported.body.clientId);
+    assert.match(reported.body.events[0].message, /测试脚本异常/);
+    assert.equal(reported.body.events[0].appVersion, '1.7.0');
+    dom.window.close();
+  });
+
+  await test('商城展示店铺品级和分类，订单可提交付款、确认收货并申请争议补充证据', async () => {
+    const orders = [
+      {
+        id: 101, orderNo: 'DD101', product: '星耀上分', storeId: 5, storeName: '星耀工作室',
+        status: 'unpaid', statusLabel: '未付款', quantity: 1, priceCents: 5000, totalCents: 5000,
+        contact: 'wx-test', createdAt: '2026-12-15T00:00:00Z'
+      },
+      {
+        id: 102, orderNo: 'DD102', product: '陪练一小时', storeId: 5, storeName: '星耀工作室',
+        status: 'shipped', statusLabel: '发货成功', quantity: 1, priceCents: 3000, totalCents: 3000,
+        contact: 'wx-test', createdAt: '2026-12-15T00:00:00Z',
+        autoCompleteAt: '2026-12-17T00:00:00Z'
+      }
+    ];
+    const disputes = [];
+    const supportCalls = [];
+    const calls = [];
+    const productA = {
+      id: 201, name: '星耀上分', storeId: 5, storeName: '星耀工作室',
+      category: '排位', priceCents: 5000, unit: '星', description: '稳定上分', stock: 10,
+      trackStock: true, active: true
+    };
+    const productB = {
+      id: 202, name: '陪练一小时', storeId: 5, storeName: '星耀工作室',
+      category: '陪练', priceCents: 3000, unit: '小时', description: '娱乐陪练', stock: 5,
+      trackStock: true, active: true
+    };
+    const { dom, d, w } = createApp(null, (win) => {
+      win.localStorage.setItem('jingji.auth.v1', JSON.stringify({
+        token: 'test-token-0123456789abcdef0123456789',
+        username: 'tester', publicId: '87654321', role: 'user'
+      }));
+      installFetch(win, (call) => {
+        calls.push(call);
+        if (call.url === '/api/version') return { version: '1.7.0', versionCode: 10 };
+        if (call.url.startsWith('/api/announcements')) return { items: [] };
+        if (call.url.startsWith('/api/me')) {
+          return { version: 0, unchanged: true, username: 'tester', publicId: '87654321' };
+        }
+        if (call.url === '/api/mall/catalog') {
+          return {
+            stores: [{
+              id: 5, name: '星耀工作室', grade: 'official', gradeLabel: '官方自营',
+              description: '官方认证店铺', productCount: 2,
+              categories: [{ name: '排位', count: 1 }, { name: '陪练', count: 1 }],
+              products: [productA, productB]
+            }],
+            items: [productA, productB]
+          };
+        }
+        if (call.url === '/api/mall/orders/mine') return { items: orders };
+        if (call.url === '/api/mall/disputes/mine') return { items: disputes };
+        if (call.method === 'POST' && call.url === '/api/mall/orders/101/payment-submitted') {
+          orders[0].status = 'awaiting_ship';
+          orders[0].statusLabel = '等待商家发货';
+          return { ok: true };
+        }
+        if (call.method === 'POST' && call.url === '/api/mall/orders/102/receive') {
+          orders[1].status = 'completed';
+          orders[1].statusLabel = '已完成';
+          return { ok: true };
+        }
+        if (call.method === 'POST' && call.url === '/api/mall/orders/101/disputes') {
+          disputes.push({
+            id: 7, status: 'open', slaLabel: '预计 1-3 个工作日', reason: call.body.reason,
+            detail: call.body.detail, order: { id: 101, product: '星耀上分', orderNo: 'DD101' },
+            store: { name: '星耀工作室' }, evidence: []
+          });
+          return { ok: true };
+        }
+        if (call.method === 'POST' && call.url === '/api/mall/disputes/7/evidence') {
+          disputes[0].evidence.push({
+            authorRole: 'user', content: call.body.content, createdAt: '2026-12-15T01:00:00Z'
+          });
+          return { ok: true };
+        }
+        if (call.url.indexOf('/api/support/thread') === 0) {
+          supportCalls.push(call);
+          return { threadId: 3, scope: 'merchant', storeId: 5, status: 'waiting', messages: [] };
+        }
+        if (call.method === 'POST' && call.url === '/api/support/messages') return { ok: true, threadId: 3, messages: [] };
+        return {};
+      });
+    }, 'https://dadan.local/index.html');
+    await waitFor(() => /星耀工作室/.test(el(d, '#mallContent').textContent));
+    assert.match(el(d, '#mallContent').textContent, /官方自营/);
+    click(d, '#mallContent [data-action="mall-store-open"][data-store-id="5"]');
+    assert.match(el(d, '#mallContent').textContent, /排位/);
+    assert.match(el(d, '#mallContent').textContent, /陪练/);
+    click(d, '#mallContent [data-action="mall-category"][data-category="陪练"]');
+    assert.match(el(d, '#mallContent').textContent, /陪练一小时/);
+    assert.equal(d.querySelectorAll('.mall-store-products .mall-product-card').length, 1);
+    assert.doesNotMatch(el(d, '.mall-store-products').textContent, /星耀上分/);
+    await waitFor(() => d.querySelectorAll('.mall-order-row').length === 2);
+    const orderStatus = (product) => {
+      const row = Array.from(d.querySelectorAll('.mall-order-row'))
+        .find((node) => node.textContent.indexOf(product) >= 0);
+      return row ? row.querySelector('.mall-order-status').textContent : '';
+    };
+    assert.match(orderStatus('星耀上分'), /未付款/);
+    assert.match(orderStatus('陪练一小时'), /发货成功/);
+    assert.match(el(d, '#mallContent').textContent, /48 小时自动收货/);
+    click(d, '#mallContent [data-action="mall-payment-submitted"][data-order-id="101"]');
+    await waitFor(() => /等待商家发货/.test(orderStatus('星耀上分')));
+    assert.ok(calls.some((call) => call.method === 'POST' && call.url === '/api/mall/orders/101/payment-submitted'));
+    click(d, '#mallContent [data-action="mall-order-receive"][data-order-id="102"]');
+    await waitFor(() => /已完成/.test(orderStatus('陪练一小时')));
+    assert.ok(calls.some((call) => call.method === 'POST' && call.url === '/api/mall/orders/102/receive'));
+
+    click(d, '#mallContent [data-action="mall-dispute-open"][data-order-id="101"]');
+    assert.equal(el(d, '#disputeOverlay').classList.contains('open'), true);
+    setInput(w, '#disputeReason', '商品与描述不符');
+    setInput(w, '#disputeDetail', '约定上五颗星，实际只上了三颗星');
+    click(d, '#disputeBody [data-action="submit-dispute"]');
+    await waitFor(() => /争议已提交/.test(el(d, '#disputeBody').textContent));
+    await waitFor(() => d.querySelector('#disputeEvidence-7'));
+    setInput(w, '#disputeEvidence-7', '补充聊天记录截图说明');
+    click(d, '#disputeBody [data-action="submit-dispute-evidence"][data-dispute-id="7"]');
+    await waitFor(() => /补充聊天记录截图说明/.test(el(d, '#disputeBody').textContent));
+    const posted = calls.find((call) => call.method === 'POST' && call.url === '/api/mall/orders/101/disputes');
+    assert.equal(posted.body.reason, '商品与描述不符');
+
+    click(d, '#disputeOverlay [data-close="dispute"]');
+    click(d, '#mallContent [data-action="mall-contact-store"][data-store-id="5"]');
+    await waitFor(() => supportCalls.length > 0);
+    assert.match(supportCalls[0].url, /scope=merchant/);
+    assert.match(supportCalls[0].url, /storeId=5/);
+    assert.match(el(d, '#supportTitle').textContent, /联系商家客服/);
+    await waitFor(() => /店铺客服/.test(el(d, '#supportBody').textContent));
+    assert.equal(d.querySelector('#supportBody [data-action="support-human"]'), null);
+    dom.window.close();
+  });
+
+  await test('人工客服下班时让用户选择转 AI 客服或提交反馈', async () => {
+    const calls = [];
+    const { dom, d, w } = createApp(null, (win) => {
+      win.localStorage.setItem('jingji.guest.id.v1', '87654321');
+      installFetch(win, (call) => {
+        calls.push(call);
+        if (call.url === '/api/version') return { version: '1.7.0', versionCode: 10 };
+        if (call.url.startsWith('/api/announcements')) return { items: [] };
+        if (call.url === '/api/guest/id') return { ok: true, publicId: '87654321' };
+        if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
+        if (call.url.indexOf('/api/support/thread') === 0) {
+          return { threadId: 1, status: 'ai', messages: [], humanOnline: false };
+        }
+        if (call.method === 'POST' && call.url === '/api/support/human') {
+          return { ok: true, threadId: 1, status: 'ai', messages: [], humanOnline: false, humanAvailable: false };
+        }
+        if (call.url === '/api/feedback/list') return { items: [], retentionHours: 168 };
+        return {};
+      });
+    });
+    click(d, '[data-tab="me"]');
+    click(d, '#meContent [data-action="open-support"]');
+    await waitFor(() => d.querySelector('#supportBody [data-action="support-human"]'));
+    click(d, '#supportBody [data-action="support-human"]');
+    await waitFor(() => d.querySelector('#supportOfflineChoice'));
+    assert.match(el(d, '#supportOfflineChoice').textContent, /人工客服已下班/);
+    assert.ok(d.querySelector('#supportBody [data-action="support-choose-ai"]'));
+    assert.ok(d.querySelector('#supportBody [data-action="support-choose-feedback"]'));
+    click(d, '#supportBody [data-action="support-choose-ai"]');
+    assert.equal(d.querySelector('#supportOfflineChoice'), null);
+    assert.match(el(d, '#supportBody').textContent, /AI 客服/);
     dom.window.close();
   });
 

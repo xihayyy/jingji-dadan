@@ -7,7 +7,7 @@ APP="$ROOT/app"
 BUILD="$ROOT/build/apk"
 DIST="$ROOT/dist"
 VENDOR="$ROOT/tools/vendor"
-VERSION="1.6.2"
+VERSION="1.7.0"
 APK_NAME="jingji-dadan-$VERSION.apk"
 
 ANDROID_JAR="/usr/lib/android-sdk/platforms/android-23/android.jar"

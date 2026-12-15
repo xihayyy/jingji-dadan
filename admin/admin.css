@@ -2853,3 +2853,207 @@ select.field-input {
     max-width: 78vw;
   }
 }
+
+/* ---------- v1.04：订单进度 / 风险预警 / 争议 / 店铺商家 ---------- */
+.login-role-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.login-role-tabs button {
+  flex: 1;
+  min-height: 40px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.login-role-tabs button.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+}
+
+.admin-progress {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 10px 0 4px;
+}
+
+.admin-progress-step {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.admin-progress-step::before {
+  content: '';
+  width: 100%;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--line);
+}
+
+.admin-progress-step.done,
+.admin-progress-step.current {
+  color: var(--brand-strong);
+  font-weight: 700;
+}
+
+.admin-progress-step.done::before,
+.admin-progress-step.current::before {
+  background: var(--brand);
+}
+
+.admin-progress-step.current::before {
+  background: linear-gradient(90deg, var(--brand), var(--gold));
+}
+
+.risk-card .feedback-head {
+  align-items: flex-start;
+}
+
+.risk-level {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--surface-2);
+}
+
+.risk-level.high {
+  background: rgba(190, 30, 45, 0.12);
+  color: #be1e2d;
+}
+
+.risk-level.medium {
+  background: rgba(180, 130, 0, 0.14);
+  color: #8a6400;
+}
+
+.risk-level.low {
+  background: rgba(31, 122, 90, 0.12);
+  color: #1f7a5a;
+}
+
+.risk-events {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.risk-event-row {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 9px 11px;
+  background: var(--surface-2);
+}
+
+.risk-event-row .risk-event-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-bottom: 4px;
+}
+
+.risk-event-row p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.dispute-evidence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.dispute-evidence-item {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 9px 11px;
+  background: var(--surface-2);
+}
+
+.dispute-evidence-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-bottom: 4px;
+}
+
+.dispute-evidence-item p {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.dispute-evidence-image,
+.dispute-image-preview img {
+  max-width: 160px;
+  max-height: 160px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  object-fit: cover;
+}
+
+.dispute-admin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+
+.dispute-resolve-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.support-online-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  margin-bottom: 12px;
+}
+
+.support-online-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 560px) {
+  .support-online-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

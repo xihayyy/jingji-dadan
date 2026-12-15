@@ -24,7 +24,7 @@ import traceback
 import urllib.error
 import urllib.request
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -74,6 +74,22 @@ SUPPORT_HUMAN_WAIT_SECONDS = 10 * 60
 SUPPORT_LEVEL2_WAIT_SECONDS = 20 * 60
 SUPPORT_MAX_MESSAGES = 80
 SUPPORT_MESSAGE_LIMIT = 2000
+PUBLIC_ID_MIN = 6
+PUBLIC_ID_MAX = 12
+STORE_GRADES = {
+    "official": "官方自营",
+    "recommended": "高评推荐",
+    "new": "新店初到",
+}
+STORE_STATUSES = {
+    "normal": "正常营业",
+    "limited": "限制下架",
+    "banned": "已封禁",
+}
+STORE_RECOMMEND_WEIGHT_MIN = -999
+STORE_RECOMMEND_WEIGHT_MAX = 999
+STORE_RECOMMEND_DEMOTE_STEP = 50
+DISPUTE_LARGE_AMOUNT_CENTS = 10000
 DEEPSEEK_API_KEY_PATH = os.environ.get(
     "DEEPSEEK_API_KEY_PATH", os.path.join(BASE_DIR, "deepseek_api_key.txt")
 )
@@ -95,6 +111,7 @@ BADGE_LABELS = {
     "gold": "黄金打手",
     "god": "战神打手",
     "admin": "管理员",
+    "merchant": "商家",
 }
 BADGE_THRESHOLDS = {
     "booster": 1200,
@@ -524,6 +541,8 @@ def open_db():
         ("banned_at", "ALTER TABLE users ADD COLUMN banned_at INTEGER NOT NULL DEFAULT 0"),
         ("banned_by", "ALTER TABLE users ADD COLUMN banned_by INTEGER"),
         ("device_hash", "ALTER TABLE users ADD COLUMN device_hash TEXT"),
+        ("public_id", "ALTER TABLE users ADD COLUMN public_id TEXT NOT NULL DEFAULT ''"),
+        ("merchant_store_id", "ALTER TABLE users ADD COLUMN merchant_store_id INTEGER"),
     )
     for column, statement in migrations:
         if column not in existing_columns:
@@ -706,6 +725,13 @@ def open_db():
         ("total_cents", "ALTER TABLE mall_orders ADD COLUMN total_cents INTEGER NOT NULL DEFAULT 0"),
         ("updated_at", "ALTER TABLE mall_orders ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0"),
         ("admin_note", "ALTER TABLE mall_orders ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''"),
+        ("store_id", "ALTER TABLE mall_orders ADD COLUMN store_id INTEGER NOT NULL DEFAULT 0"),
+        ("payment_submitted_at", "ALTER TABLE mall_orders ADD COLUMN payment_submitted_at INTEGER NOT NULL DEFAULT 0"),
+        ("paid_at", "ALTER TABLE mall_orders ADD COLUMN paid_at INTEGER NOT NULL DEFAULT 0"),
+        ("shipped_at", "ALTER TABLE mall_orders ADD COLUMN shipped_at INTEGER NOT NULL DEFAULT 0"),
+        ("auto_complete_at", "ALTER TABLE mall_orders ADD COLUMN auto_complete_at INTEGER NOT NULL DEFAULT 0"),
+        ("completed_at", "ALTER TABLE mall_orders ADD COLUMN completed_at INTEGER NOT NULL DEFAULT 0"),
+        ("tracking_info", "ALTER TABLE mall_orders ADD COLUMN tracking_info TEXT NOT NULL DEFAULT ''"),
     ):
         if column not in mall_order_columns:
             conn.execute(statement)
@@ -734,6 +760,7 @@ def open_db():
     for column, statement in (
         ("category", "ALTER TABLE mall_products ADD COLUMN category TEXT NOT NULL DEFAULT ''"),
         ("track_stock", "ALTER TABLE mall_products ADD COLUMN track_stock INTEGER NOT NULL DEFAULT 0"),
+        ("store_id", "ALTER TABLE mall_products ADD COLUMN store_id INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in mall_product_columns:
             conn.execute(statement)
@@ -749,6 +776,11 @@ def open_db():
         )
         """
     )
+    stock_account_columns = {row[1] for row in conn.execute("PRAGMA table_info(mall_stock_accounts)")}
+    if "store_id" not in stock_account_columns:
+        conn.execute(
+            "ALTER TABLE mall_stock_accounts ADD COLUMN store_id INTEGER NOT NULL DEFAULT 0"
+        )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS mall_product_stock (
@@ -812,6 +844,14 @@ def open_db():
         )
         """
     )
+    support_thread_columns = {row[1] for row in conn.execute("PRAGMA table_info(support_threads)")}
+    for column, statement in (
+        ("scope", "ALTER TABLE support_threads ADD COLUMN scope TEXT NOT NULL DEFAULT 'admin'"),
+        ("store_id", "ALTER TABLE support_threads ADD COLUMN store_id INTEGER NOT NULL DEFAULT 0"),
+        ("guest_public_id", "ALTER TABLE support_threads ADD COLUMN guest_public_id TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in support_thread_columns:
+            conn.execute(statement)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS support_messages (
@@ -855,6 +895,129 @@ def open_db():
             dedupe_key TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL,
             seen INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    feedback_columns = {row[1] for row in conn.execute("PRAGMA table_info(feedback)")}
+    for column, statement in (
+        ("guest_public_id", "ALTER TABLE feedback ADD COLUMN guest_public_id TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in feedback_columns:
+            conn.execute(statement)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS guest_identities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_hash TEXT NOT NULL UNIQUE,
+            public_id TEXT NOT NULL UNIQUE,
+            created_at INTEGER NOT NULL,
+            last_seen_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mall_stores (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            grade TEXT NOT NULL DEFAULT 'new',
+            description TEXT NOT NULL DEFAULT '',
+            active INTEGER NOT NULL DEFAULT 1,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'normal',
+            status_reason TEXT NOT NULL DEFAULT '',
+            recommend_weight INTEGER NOT NULL DEFAULT 0,
+            status_updated_at INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    mall_store_columns = {row[1] for row in conn.execute("PRAGMA table_info(mall_stores)")}
+    for column, statement in (
+        ("status", "ALTER TABLE mall_stores ADD COLUMN status TEXT NOT NULL DEFAULT 'normal'"),
+        ("status_reason", "ALTER TABLE mall_stores ADD COLUMN status_reason TEXT NOT NULL DEFAULT ''"),
+        ("recommend_weight", "ALTER TABLE mall_stores ADD COLUMN recommend_weight INTEGER NOT NULL DEFAULT 0"),
+        ("status_updated_at", "ALTER TABLE mall_stores ADD COLUMN status_updated_at INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in mall_store_columns:
+            conn.execute(statement)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mall_disputes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            store_id INTEGER NOT NULL DEFAULT 0,
+            user_id INTEGER NOT NULL DEFAULT 0,
+            opened_by INTEGER NOT NULL DEFAULT 0,
+            opened_role TEXT NOT NULL DEFAULT 'user',
+            reason TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            resolution TEXT NOT NULL DEFAULT '',
+            resolution_action TEXT NOT NULL DEFAULT '',
+            resolved_by INTEGER,
+            resolved_at INTEGER NOT NULL DEFAULT 0,
+            sla_min_days INTEGER NOT NULL DEFAULT 1,
+            sla_max_days INTEGER NOT NULL DEFAULT 3,
+            due_at INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mall_dispute_evidence (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dispute_id INTEGER NOT NULL,
+            author_id INTEGER,
+            author_role TEXT NOT NULL DEFAULT 'user',
+            content TEXT NOT NULL DEFAULT '',
+            image_file TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS risk_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject_key TEXT NOT NULL,
+            user_id INTEGER,
+            guest_public_id TEXT NOT NULL DEFAULT '',
+            public_id TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL DEFAULT 'runtime',
+            message TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            page TEXT NOT NULL DEFAULT '',
+            app_version TEXT NOT NULL DEFAULT '',
+            ip TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS risk_users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject_key TEXT NOT NULL UNIQUE,
+            user_id INTEGER,
+            guest_public_id TEXT NOT NULL DEFAULT '',
+            public_id TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            event_count INTEGER NOT NULL DEFAULT 0,
+            risk_score INTEGER NOT NULL DEFAULT 0,
+            level TEXT NOT NULL DEFAULT 'warn',
+            reasons_json TEXT NOT NULL DEFAULT '[]',
+            last_kind TEXT NOT NULL DEFAULT '',
+            last_message TEXT NOT NULL DEFAULT '',
+            first_at INTEGER NOT NULL,
+            last_at INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            cleared_at INTEGER NOT NULL DEFAULT 0,
+            cleared_by INTEGER
         )
         """
     )
@@ -904,7 +1067,113 @@ def open_db():
     conn.execute("CREATE INDEX IF NOT EXISTS idx_support_threads_user ON support_threads(user_id, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_support_threads_client ON support_threads(client_hash, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_support_threads_scope ON support_threads(scope, store_id, status, updated_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_risk_events_subject ON risk_events(subject_key, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_risk_users_status ON risk_users(status, risk_score DESC, last_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mall_stores_sort ON mall_stores(active, sort_order DESC, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mall_stores_catalog ON mall_stores(status, active, sort_order DESC, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mall_products_store ON mall_products(store_id, active, sort_order, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mall_orders_store ON mall_orders(store_id, status, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mall_orders_auto_complete ON mall_orders(status, auto_complete_at)")
+    conn.execute("DROP INDEX IF EXISTS idx_mall_stock_accounts_name")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_mall_stock_accounts_store_name "
+        "ON mall_stock_accounts(store_id, name COLLATE NOCASE)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_mall_disputes_open_order "
+        "ON mall_disputes(order_id) WHERE status = 'open'"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mall_dispute_evidence ON mall_dispute_evidence(dispute_id, id)"
+    )
+    ensure_default_data(conn)
     return conn
+
+
+def generate_numeric_id(conn, table, column="public_id"):
+    """生成 10 位纯随机数字 ID，并确保在目标表内唯一。"""
+    for _ in range(80):
+        candidate = str(secrets.randbelow(9_000_000_000) + 1_000_000_000)
+        row = conn.execute(
+            "SELECT 1 FROM " + table + " WHERE " + column + " = ? LIMIT 1",
+            (candidate,),
+        ).fetchone()
+        if row is None:
+            return candidate
+    raise RuntimeError("无法生成唯一数字 ID")
+
+
+def ensure_default_data(conn):
+    """补齐旧库的数字 ID、默认店铺以及旧订单状态，保持升级平滑。"""
+    now = now_ts()
+    rows = conn.execute("SELECT id FROM users WHERE public_id IS NULL OR public_id = ''").fetchall()
+    for row in rows:
+        conn.execute(
+            "UPDATE users SET public_id = ? WHERE id = ?",
+            (generate_numeric_id(conn, "users"), row["id"]),
+        )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_public_id "
+        "ON users(public_id) WHERE public_id <> ''"
+    )
+    store = conn.execute(
+        "SELECT id FROM mall_stores WHERE grade = 'official' ORDER BY id LIMIT 1"
+    ).fetchone()
+    if store is None:
+        store = conn.execute("SELECT id FROM mall_stores ORDER BY id LIMIT 1").fetchone()
+    if store is None:
+        cursor = conn.execute(
+            """
+            INSERT INTO mall_stores
+                (name, grade, description, active, sort_order, created_at, updated_at)
+            VALUES (?, 'official', ?, 1, 100, ?, ?)
+            """,
+            ("鲸记官方自营", "官方直营，售前售后有保障", now, now),
+        )
+        default_store_id = cursor.lastrowid
+    else:
+        default_store_id = store["id"]
+    for table in ("mall_products", "mall_stock_accounts"):
+        conn.execute(
+            "UPDATE " + table + " SET store_id = ? WHERE store_id IS NULL OR store_id = 0",
+            (default_store_id,),
+        )
+    conn.execute(
+        "UPDATE mall_orders SET store_id = COALESCE("
+        "(SELECT store_id FROM mall_products WHERE mall_products.id = mall_orders.product_id), ?) "
+        "WHERE store_id IS NULL OR store_id = 0",
+        (default_store_id,),
+    )
+    conn.execute(
+        "UPDATE mall_orders SET status = CASE status "
+        "WHEN 'pending' THEN 'unpaid' "
+        "WHEN 'paid' THEN 'awaiting_ship' "
+        "WHEN 'processing' THEN 'awaiting_ship' "
+        "WHEN 'handled' THEN 'completed' "
+        "ELSE status END "
+        "WHERE status IN ('pending', 'paid', 'processing', 'handled')"
+    )
+    conn.execute(
+        "UPDATE mall_orders SET completed_at = handled_at "
+        "WHERE status = 'completed' AND completed_at = 0 AND handled_at > 0"
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('support_human_online', '1')"
+    )
+    try:
+        conn.execute(
+            "UPDATE support_threads SET guest_public_id = COALESCE("
+            "(SELECT public_id FROM guest_identities WHERE client_hash = support_threads.client_hash), '') "
+            "WHERE guest_public_id = '' AND user_id IS NULL AND client_hash <> ''"
+        )
+        conn.execute(
+            "UPDATE feedback SET guest_public_id = COALESCE("
+            "(SELECT public_id FROM guest_identities WHERE client_hash = feedback.device_hash), '') "
+            "WHERE guest_public_id = '' AND user_id IS NULL AND device_hash IS NOT NULL AND device_hash <> ''"
+        )
+    except sqlite3.Error:
+        pass
 
 
 def init_db():
@@ -1088,6 +1357,10 @@ def user_summary(row):
     badge = row["badge"] if "badge" in keys and row["badge"] else "user"
     if role == "admin" and badge != "admin":
         badge = "admin"
+    if role == "merchant" and badge in ("", "user"):
+        badge = "merchant"
+    public_id = str(row["public_id"] or "") if "public_id" in keys else ""
+    merchant_store_id = safe_int(row["merchant_store_id"]) if "merchant_store_id" in keys else 0
     vip_until = safe_int(row["vip_until"]) if "vip_until" in keys else 0
     banned_until = safe_int(row["banned_until"]) if "banned_until" in keys else 0
     ban_reason = str(row["ban_reason"] or "") if "ban_reason" in keys else ""
@@ -1096,14 +1369,16 @@ def user_summary(row):
     summary = {
         "id": row["id"],
         "username": row["username"],
+        "publicId": public_id,
         "role": role,
         "badge": badge,
         "badgeLabel": badge_label(badge),
+        "merchantStoreId": merchant_store_id if role == "merchant" else 0,
         "dlId": dl_id,
         "wechatId": wechat_id,
         "emails": emails,
-        "isFormal": bool(emails),
-        "accountClass": "formal" if emails else "guest",
+        "isFormal": bool(emails) or role == "merchant",
+        "accountClass": "merchant" if role == "merchant" else ("formal" if emails else "guest"),
         "vipUntil": iso_utc(vip_until) if vip_until else "",
         "vipActive": vip_until > now,
         "bannedUntil": iso_utc(banned_until) if banned_until else "",
@@ -1775,7 +2050,7 @@ def write_mall_image(raw, extension, prefix="product"):
 
 def delete_mall_image(name):
     name = os.path.basename(str(name or ""))
-    if not re.fullmatch(r"(?:product|qr)_[0-9a-f]{32}\.(?:jpg|png)", name):
+    if not re.fullmatch(r"(?:product|qr|evidence)_[0-9a-f]{32}\.(?:jpg|png)", name):
         return
     try:
         os.remove(os.path.join(MALL_MEDIA_DIR, name))
@@ -1785,7 +2060,7 @@ def delete_mall_image(name):
 
 def read_mall_image(name):
     name = os.path.basename(str(name or ""))
-    if not re.fullmatch(r"(?:product|qr)_[0-9a-f]{32}\.(?:jpg|png)", name):
+    if not re.fullmatch(r"(?:product|qr|evidence)_[0-9a-f]{32}\.(?:jpg|png)", name):
         return None, ""
     try:
         with open(os.path.join(MALL_MEDIA_DIR, name), "rb") as handle:
@@ -1797,18 +2072,38 @@ def read_mall_image(name):
     return body, ("image/png" if name.endswith(".png") else "image/jpeg")
 
 
+MALL_ORDER_STATUSES = {
+    "unpaid": "未付款",
+    "awaiting_ship": "等待商家发货",
+    "shipped": "发货成功",
+    "completed": "已完成",
+    "canceled": "已取消",
+}
+MALL_ORDER_LEGACY_STATUSES = {
+    "pending": "unpaid",
+    "paid": "awaiting_ship",
+    "processing": "awaiting_ship",
+    "handled": "completed",
+}
+MALL_ORDER_PAID_STATUSES = ("awaiting_ship", "shipped", "completed")
+MALL_ORDER_ACTIVE_STATUSES = ("unpaid", "awaiting_ship", "shipped")
+AUTO_COMPLETE_SECONDS = 48 * 3600
+
+
+def normalize_order_status(status):
+    text = str(status or "").strip().lower()
+    return MALL_ORDER_LEGACY_STATUSES.get(text, text or "unpaid")
+
+
+def order_status_label(status):
+    status = normalize_order_status(status)
+    return MALL_ORDER_STATUSES.get(status, status)
+
+
 MALL_SERVICE_STATES = {
     "open": "正常营业",
     "busy": "订单较多，响应可能稍慢",
     "paused": "暂停接单",
-}
-MALL_ORDER_STATUSES = {
-    "pending": "待处理",
-    "paid": "已付款",
-    "processing": "处理中",
-    "completed": "已完成",
-    "handled": "已完成",
-    "canceled": "已取消",
 }
 MALL_SERVICE_STATUS_KEY = "mall_service_status"
 MALL_SERVICE_NOTE_KEY = "mall_service_note"
@@ -1845,6 +2140,151 @@ def make_mall_order_no(now):
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%d")
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     return "JD" + stamp + "".join(secrets.choice(alphabet) for _ in range(8))
+
+
+def is_valid_public_id(value):
+    return bool(re.fullmatch(r"\d{%d,%d}" % (PUBLIC_ID_MIN, PUBLIC_ID_MAX), str(value or "")))
+
+
+CHINA_TZ = timezone(timedelta(hours=8))
+
+
+def add_workdays(start_ts, days):
+    """从次日开始数工作日（周一至周五），周末不计入处理周期。"""
+    day = datetime.fromtimestamp(int(start_ts), CHINA_TZ).date()
+    remaining = max(1, int(days))
+    while remaining > 0:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            remaining -= 1
+    end = datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=CHINA_TZ)
+    return int(end.timestamp())
+
+
+def dispute_sla_for_order(total_cents, now=None):
+    """大额争议 3-7 个工作日，普通争议 1-3 个工作日；周末顺延。"""
+    large = safe_int(total_cents) >= DISPUTE_LARGE_AMOUNT_CENTS
+    min_days, max_days = (3, 7) if large else (1, 3)
+    current = now or now_ts()
+    return {
+        "largeAmount": large,
+        "slaMinDays": min_days,
+        "slaMaxDays": max_days,
+        "slaMinAt": iso_utc(add_workdays(current, min_days)),
+        "slaMaxAt": iso_utc(add_workdays(current, max_days)),
+        "slaLabel": "预计 %d-%d 个工作日（周末处理周期顺延）" % (min_days, max_days),
+    }
+
+
+def guest_public_id_for_client(client_id, create=True):
+    """把设备的 clientId 映射为随机数字游客 ID；同一设备保持不变。"""
+    device = normalize_device_id(client_id)
+    if not device:
+        return ""
+    client_hash = hash_device_id(device)
+    now = now_ts()
+    with DB_LOCK:
+        row = DB.execute(
+            "SELECT public_id FROM guest_identities WHERE client_hash = ?",
+            (client_hash,),
+        ).fetchone()
+        if row is not None:
+            DB.execute(
+                "UPDATE guest_identities SET last_seen_at = ? WHERE client_hash = ?",
+                (now, client_hash),
+            )
+            return str(row["public_id"])
+        if not create:
+            return ""
+        public_id = generate_numeric_id(DB, "guest_identities", "public_id")
+        DB.execute(
+            "INSERT INTO guest_identities (client_hash, public_id, created_at, last_seen_at) "
+            "VALUES (?, ?, ?, ?)",
+            (client_hash, public_id, now, now),
+        )
+        return public_id
+
+
+def clean_risk_text(value, limit=300):
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value or ""))
+    text = re.sub(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer ***", text)
+    text = re.sub(
+        r"(?i)(authorization|password|passwd|secret|token|x-jingji-app)\s*[:=]\s*[^\s,;]+",
+        r"\1: ***",
+        text,
+    )
+    return text.strip()[:limit]
+
+
+def risk_level_for_score(score):
+    score = safe_int(score)
+    if score >= 10:
+        return "high"
+    if score >= 3:
+        return "warn"
+    return "info"
+
+
+def row_product_value(row, column):
+    if row is None:
+        return ""
+    try:
+        if column in row.keys():
+            return str(row[column] or "")
+    except Exception:
+        pass
+    return ""
+
+
+DISPUTE_STATUS_LABELS = {
+    "open": "处理中",
+    "resolved": "已处理",
+}
+
+
+def auto_complete_shipped_orders(now=None, store_id=None):
+    """发货成功满 48 小时自动完成；有未处理争议的订单不自动完成。"""
+    current = now or now_ts()
+    params = [current]
+    where = (
+        "status = 'shipped' AND auto_complete_at > 0 AND auto_complete_at <= ? "
+        "AND NOT EXISTS (SELECT 1 FROM mall_disputes d "
+        "WHERE d.order_id = mall_orders.id AND d.status = 'open')"
+    )
+    if store_id:
+        where += " AND store_id = ?"
+        params.append(int(store_id))
+    with DB_LOCK:
+        rows = DB.execute(
+            "SELECT id FROM mall_orders WHERE " + where, params
+        ).fetchall()
+        if not rows:
+            return 0
+        DB.execute("BEGIN IMMEDIATE")
+        try:
+            for row in rows:
+                DB.execute(
+                    "UPDATE mall_orders SET status = 'completed', completed_at = ?, "
+                    "handled_at = ?, auto_complete_at = 0, updated_at = ? WHERE id = ?",
+                    (current, current, current, row["id"]),
+                )
+            DB.execute("COMMIT")
+        except Exception:
+            try:
+                DB.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+    return len(rows)
+
+
+def mall_auto_complete_loop():
+    while True:
+        try:
+            auto_complete_shipped_orders()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(60)
 
 
 SUPPORT_STATUS_LABELS = {
@@ -2029,11 +2469,16 @@ def support_level2_online():
     return str(get_setting("support_level2_online", "0") or "0").strip() not in ("0", "false", "off")
 
 
+def support_human_online():
+    return str(get_setting("support_human_online", "1") or "1").strip() not in ("0", "false", "off")
+
+
 def support_contact_payload():
     return {
         "expedite": support_expedite_contact(),
         "level2": support_level2_contact(),
         "level2Online": support_level2_online(),
+        "humanOnline": support_human_online(),
         "qrPath": SUPPORT_CONTACT_QR_PATH,
     }
 
@@ -2078,7 +2523,8 @@ def refresh_support_escalation():
     with DB_LOCK:
         rows = DB.execute(
             "SELECT id, human_requested_at, last_admin_at FROM support_threads "
-            "WHERE status = 'waiting' AND human_requested_at > 0"
+            "WHERE status = 'waiting' AND human_requested_at > 0 "
+            "AND COALESCE(scope, 'admin') = 'admin'"
         ).fetchall()
     for row in rows:
         requested = safe_int(row["human_requested_at"])
@@ -2308,7 +2754,8 @@ class Handler(BaseHTTPRequestHandler):
                 SELECT u.id, u.username, u.data_json, u.version, u.updated_at,
                        u.role, u.dl_id, u.created_at, u.wechat_id, u.emails_json,
                        u.badge, u.vip_until, u.banned_until, u.ban_reason,
-                       u.ban_preset, u.banned_at, u.banned_by, u.device_hash
+                       u.ban_preset, u.banned_at, u.banned_by, u.device_hash,
+                       u.public_id, u.merchant_store_id
                 FROM sessions s JOIN users u ON u.id = s.user_id
                 WHERE s.token_hash = ? AND s.expires_at > ?
                 """,
@@ -2330,11 +2777,38 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "需要管理员权限")
         return user
 
+    def _staff_context(self):
+        """返回 (当前账号, 作用域, 店铺ID)：管理员为 admin/0，商家为 merchant/自己的店。"""
+        user = self._require_user()
+        role = user["role"] or "user"
+        if role == "admin":
+            return user, "admin", 0
+        if role == "merchant":
+            store_id = safe_int(user["merchant_store_id"]) if "merchant_store_id" in user.keys() else 0
+            if store_id <= 0:
+                raise ApiError(403, "商家账号尚未绑定店铺，请联系管理员")
+            with DB_LOCK:
+                store = DB.execute(
+                    "SELECT status, status_reason FROM mall_stores WHERE id = ?",
+                    (store_id,),
+                ).fetchone()
+            if store is None:
+                raise ApiError(403, "店铺不存在，请联系管理员")
+            if str(store["status"] or "normal") == "banned":
+                reason = str(store["status_reason"] or "").strip()
+                raise ApiError(
+                    403,
+                    "店铺已被封禁，暂时不能操作" + ("：" + reason if reason else ""),
+                    code="store_banned",
+                )
+            return user, "merchant", store_id
+        raise ApiError(403, "需要管理员或商家权限")
+
     # ---------- 静态文件 ----------
     def _serve_static(self, path, head=False):
         if path.startswith("/mall-media/"):
             name = path[len("/mall-media/"):]
-            if not re.fullmatch(r"product_[0-9a-f]{32}\.(?:jpg|png)", name):
+            if not re.fullmatch(r"(?:product|qr|evidence)_[0-9a-f]{32}\.(?:jpg|png)", name):
                 raise ApiError(404, "图片不存在")
             body, content_type = read_mall_image(name)
             if not body:
@@ -2582,6 +3056,8 @@ class Handler(BaseHTTPRequestHandler):
         wechat_id = normalize_wechat_id(raw_wechat)
         if not USERNAME_RE.fullmatch(username):
             raise ApiError(400, "用户名需为 3–24 位中文、字母、数字或下划线")
+        if is_valid_public_id(username):
+            raise ApiError(400, "用户名不能使用纯数字 ID，请换一个带字母或中文的用户名")
         if not email:
             raise ApiError(400, "请填写有效的邮箱地址")
         if raw_wechat is not None and str(raw_wechat).strip() and not wechat_id:
@@ -2640,12 +3116,13 @@ class Handler(BaseHTTPRequestHandler):
                         extra={"deviceRegistrationLimit": limit},
                     )
                 vip_until = now + 7 * 24 * 3600
+                public_id = generate_numeric_id(DB, "users")
                 cursor = DB.execute(
                     """
                     INSERT INTO users
                         (username, pass_hash, salt, created_at, updated_at, wechat_id,
-                         emails_json, badge, vip_until, device_hash)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'user', ?, ?)
+                         emails_json, badge, vip_until, device_hash, public_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'user', ?, ?, ?)
                     """,
                     (
                         username,
@@ -2657,6 +3134,7 @@ class Handler(BaseHTTPRequestHandler):
                         json.dumps([email]),
                         vip_until,
                         device_hash,
+                        public_id,
                     ),
                 )
                 user_id = cursor.lastrowid
@@ -2699,6 +3177,7 @@ class Handler(BaseHTTPRequestHandler):
             "ok": True,
             "token": token,
             "username": username,
+            "publicId": public_id,
             "role": "user",
             "badge": "user",
             "vipUntil": iso_utc(vip_until),
@@ -2712,6 +3191,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         username = str(body.get("username") or "").strip()
         password = str(body.get("password") or "")
+        portal = str(body.get("portal") or "").strip().lower()
         if not username or not password:
             raise ApiError(400, "请输入用户名和密码")
         if len(password) > 128:
@@ -2720,10 +3200,11 @@ class Handler(BaseHTTPRequestHandler):
             user = DB.execute(
                 """
                 SELECT id, username, pass_hash, salt, role, dl_id, badge, vip_until,
-                       banned_until, ban_reason, ban_preset, banned_at, banned_by
-                FROM users WHERE username = ?
+                       banned_until, ban_reason, ban_preset, banned_at, banned_by,
+                       public_id, merchant_store_id
+                FROM users WHERE username = ? COLLATE NOCASE OR public_id = ?
                 """,
-                (username,),
+                (username, username),
             ).fetchone()
         if user is None:
             # 用一个固定的假哈希做一次运算，避免通过响应时间判断用户名是否存在。
@@ -2735,24 +3216,50 @@ class Handler(BaseHTTPRequestHandler):
         blocked = ban_error(user)
         if blocked is not None:
             raise blocked
+        role = user["role"] or "user"
+        if portal == "admin" and role != "admin":
+            raise ApiError(403, "该账号不是管理员，请选择商家入口或个人账号登录")
+        if portal == "merchant" and role != "merchant":
+            raise ApiError(403, "该账号不是商家账号，请选择正确入口")
         verify_admin_owner_login(user, body)
         with DB_LOCK:
-            token = create_session(user["id"])
             stored_name = user["username"]
-            role = user["role"] or "user"
             badge = user["badge"] if user["badge"] else ("admin" if role == "admin" else "user")
             vip_until = safe_int(user["vip_until"])
             now = now_ts()
+            merchant_store_id = safe_int(user["merchant_store_id"]) if "merchant_store_id" in user.keys() else 0
+            store_row = None
+            if role == "merchant" and merchant_store_id:
+                store_row = DB.execute(
+                    "SELECT id, name, grade, status, status_reason, recommend_weight "
+                    "FROM mall_stores WHERE id = ?",
+                    (merchant_store_id,),
+                ).fetchone()
+                if store_row is not None and str(store_row["status"] or "normal") == "banned":
+                    reason = str(store_row["status_reason"] or "").strip()
+                    raise ApiError(
+                        403,
+                        "店铺已被封禁，暂时不能登录商家端" + ("：" + reason if reason else ""),
+                        code="store_banned",
+                    )
+            token = create_session(user["id"])
         owner_config = admin_owner_guard()
         display_name = admin_owner_display_name(owner_config, stored_name)
         self._send_json(200, {
             "ok": True,
             "token": token,
             "username": display_name,
+            "publicId": str(user["public_id"] or ""),
             "role": role,
             "badge": badge,
             "vipUntil": iso_utc(vip_until) if vip_until else "",
             "vipActive": vip_until > now,
+            "merchantStoreId": merchant_store_id if role == "merchant" else 0,
+            "storeId": merchant_store_id if role == "merchant" else 0,
+            "storeName": str(store_row["name"]) if store_row else "",
+            "storeGrade": str(store_row["grade"]) if store_row else "",
+            "storeStatus": str(store_row["status"] or "normal") if store_row else "",
+            "storeStatusReason": str(store_row["status_reason"] or "") if store_row else "",
         })
 
     def _api_logout(self):
@@ -2788,9 +3295,11 @@ class Handler(BaseHTTPRequestHandler):
         payload = {
             "ok": True,
             "username": admin_owner_display_name(admin_owner_guard(), user["username"]),
+            "publicId": str(user["public_id"] or ""),
             "role": role,
             "badge": badge,
             "badgeLabel": badge_label(badge),
+            "merchantStoreId": safe_int(user["merchant_store_id"]) if "merchant_store_id" in user.keys() else 0,
             "vipUntil": iso_utc(vip_until) if vip_until else "",
             "vipActive": vip_until > now,
             "wechatId": str(user["wechat_id"] or ""),
@@ -3002,7 +3511,8 @@ class Handler(BaseHTTPRequestHandler):
                 """
                 SELECT id, username, data_json, version, updated_at, role, dl_id,
                        wechat_id, emails_json, created_at, badge, vip_until,
-                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash
+                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash,
+                       public_id, merchant_store_id
                 FROM users WHERE id = ?
                 """,
                 (user_id,),
@@ -3016,7 +3526,8 @@ class Handler(BaseHTTPRequestHandler):
                 """
                 SELECT id, username, data_json, version, updated_at, role, dl_id,
                        wechat_id, emails_json, created_at, badge, vip_until,
-                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash
+                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash,
+                       public_id, merchant_store_id
                 FROM users ORDER BY id
                 """
             ).fetchall()
@@ -3085,6 +3596,12 @@ class Handler(BaseHTTPRequestHandler):
             archive_row = DB.execute(
                 "SELECT COUNT(*) AS count FROM feedback_archive"
             ).fetchone()
+            risk_row = DB.execute(
+                "SELECT COUNT(*) AS count FROM risk_users WHERE status = 'open'"
+            ).fetchone()
+            dispute_row = DB.execute(
+                "SELECT COUNT(*) AS count FROM mall_disputes WHERE status = 'open'"
+            ).fetchone()
         alerts = [
             {
                 "id": row["id"],
@@ -3107,6 +3624,8 @@ class Handler(BaseHTTPRequestHandler):
             "feedbackOpenCount": int(feedback_row["count"]) if feedback_row else 0,
             "feedbackArchivedCount": int(archive_row["count"]) if archive_row else 0,
             "verificationPendingCount": int(verification_row["count"]) if verification_row else 0,
+            "riskOpenCount": int(risk_row["count"]) if risk_row else 0,
+            "disputeOpenCount": int(dispute_row["count"]) if dispute_row else 0,
             "mailConfigured": mail_configured(),
             "deviceRegistrationLimit": device_registration_limit(),
             "feedbackRetentionHours": FEEDBACK_RETENTION_HOURS,
@@ -3139,7 +3658,8 @@ class Handler(BaseHTTPRequestHandler):
                 """
                 SELECT id, username, data_json, version, updated_at, role, dl_id,
                        wechat_id, emails_json, created_at, badge, vip_until,
-                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash
+                       banned_until, ban_reason, ban_preset, banned_at, banned_by, device_hash,
+                       public_id, merchant_store_id
                 FROM users ORDER BY updated_at DESC, id DESC
                 """
             ).fetchall()
@@ -3160,6 +3680,7 @@ class Handler(BaseHTTPRequestHandler):
             summaries = [
                 item for item in summaries
                 if keyword in item["username"].lower()
+                or keyword in str(item.get("publicId") or "").lower()
                 or keyword in item["nickname"].lower()
                 or keyword in item["dlId"].lower()
                 or keyword in item.get("wechatId", "").lower()
@@ -3254,6 +3775,65 @@ class Handler(BaseHTTPRequestHandler):
             delete_proof_image(proof_name)
         self._send_json(200, {"ok": True})
 
+    def _api_admin_user_create(self):
+        self._require_admin()
+        body = self._read_json()
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        email = normalize_email(body.get("email"))
+        wechat_id = normalize_wechat_id(body.get("wechatId"))
+        if not USERNAME_RE.fullmatch(username):
+            raise ApiError(400, "用户名需为 3–24 位中文、字母、数字或下划线")
+        if is_valid_public_id(username):
+            raise ApiError(400, "用户名不能使用纯数字 ID")
+        if len(password) < 6 or len(password) > 128:
+            raise ApiError(400, "密码需为 6–128 位")
+        if body.get("email") and not email:
+            raise ApiError(400, "邮箱格式不正确")
+        if body.get("wechatId") and not wechat_id:
+            raise ApiError(400, "微信号格式不正确")
+        now = now_ts()
+        salt = secrets.token_hex(16)
+        pass_hash = hash_password(password, salt)
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                duplicate = DB.execute(
+                    "SELECT id FROM users WHERE username = ? COLLATE NOCASE", (username,)
+                ).fetchone()
+                if duplicate is not None:
+                    raise ApiError(409, "该用户名已被使用", code="username_taken")
+                if email and email_owner_id(DB, email) is not None:
+                    raise ApiError(409, "该邮箱已被使用", code="email_taken")
+                if wechat_id:
+                    duplicate_wechat = DB.execute(
+                        "SELECT id FROM users WHERE wechat_id = ? COLLATE NOCASE",
+                        (wechat_id,),
+                    ).fetchone()
+                    if duplicate_wechat is not None:
+                        raise ApiError(409, "该微信号已被使用", code="wechat_taken")
+                public_id = generate_numeric_id(DB, "users")
+                cursor = DB.execute(
+                    "INSERT INTO users "
+                    "(username, pass_hash, salt, created_at, updated_at, wechat_id, "
+                    "emails_json, badge, device_hash, public_id, role) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'user', '', ?, 'user')",
+                    (
+                        username, pass_hash, salt, now, now, wechat_id,
+                        json.dumps([email] if email else []), public_id,
+                    ),
+                )
+                user_id = cursor.lastrowid
+                DB.execute("COMMIT")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        row = self._admin_fetch_user(user_id)
+        self._send_json(200, {"ok": True, "user": user_summary(row)})
+
     # ---------- 公共信息、公告与站内消息 ----------
     def _user_brief(self, user_id):
         if not user_id:
@@ -3265,10 +3845,12 @@ class Handler(BaseHTTPRequestHandler):
         return {
             "id": summary["id"],
             "username": summary["username"],
+            "publicId": summary.get("publicId", ""),
             "nickname": summary["nickname"],
             "badge": summary["badge"],
             "badgeLabel": summary["badgeLabel"],
             "role": summary["role"],
+            "merchantStoreId": summary.get("merchantStoreId", 0),
             "vipActive": summary["vipActive"],
             "vipUntil": summary["vipUntil"],
         }
@@ -3398,6 +3980,7 @@ class Handler(BaseHTTPRequestHandler):
             item["resolvedAt"] = iso_utc(safe_int(row["resolved_at"]))
             item["expiresAt"] = iso_utc(safe_int(row["expire_at"]))
             user_id = payload.get("userId") or row["user_id"]
+            guest_public_id = str(payload.get("guestPublicId") or "")
         else:
             item = {
                 "id": row["id"],
@@ -3415,7 +3998,9 @@ class Handler(BaseHTTPRequestHandler):
                 "expiresAt": "",
             }
             user_id = row["user_id"]
+            guest_public_id = str(row["guest_public_id"] or "") if "guest_public_id" in row.keys() else ""
         item["user"] = self._user_brief(user_id) if user_id else None
+        item["guestPublicId"] = guest_public_id
         return item
 
     def _api_feedback_create(self):
@@ -3435,6 +4020,9 @@ class Handler(BaseHTTPRequestHandler):
         user = self._current_user()
         device = normalize_device_id(body.get("deviceId"))
         device_hash = hash_device_id(device) if device else ""
+        guest_public_id = ""
+        if user is None and device:
+            guest_public_id = guest_public_id_for_client(device, create=True)
         ticket = secrets.token_urlsafe(24)
         now = now_ts()
         with DB_LOCK:
@@ -3442,8 +4030,8 @@ class Handler(BaseHTTPRequestHandler):
                 """
                 INSERT INTO feedback
                     (user_id, category, content, contact, app_version, status,
-                     replies_json, ticket_hash, device_hash, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'open', '[]', ?, ?, ?, ?)
+                     replies_json, ticket_hash, device_hash, guest_public_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'open', '[]', ?, ?, ?, ?, ?)
                 """,
                 (
                     user["id"] if user else None,
@@ -3453,6 +4041,7 @@ class Handler(BaseHTTPRequestHandler):
                     app_version,
                     token_ticket_digest(ticket),
                     device_hash,
+                    guest_public_id,
                     now,
                     now,
                 ),
@@ -3526,6 +4115,313 @@ class Handler(BaseHTTPRequestHandler):
             "items": items[:100],
             "retentionHours": FEEDBACK_RETENTION_HOURS,
         })
+
+    # ---------- 游客数字 ID 与运行风险上报 ----------
+    def _api_guest_id(self, query=None, body=None):
+        if rate_limited("guest-id:" + self._client_ip(), 300, 3600):
+            raise ApiError(429, "请求太频繁，请稍后再试")
+        source = body if isinstance(body, dict) else {}
+        query = query or {}
+        client = normalize_device_id(
+            source.get("clientId")
+            or source.get("deviceId")
+            or ((query.get("clientId") or query.get("deviceId") or [""])[0])
+        )
+        if not client:
+            raise ApiError(400, "缺少有效的设备标识")
+        public_id = guest_public_id_for_client(client, create=True)
+        self._send_json(200, {
+            "ok": True,
+            "guestId": public_id,
+            "publicId": public_id,
+        })
+
+    def _risk_event_item(self, row):
+        return {
+            "id": safe_int(row["id"]),
+            "kind": row["kind"] or "",
+            "message": row["message"] or "",
+            "detail": row["detail"] or "",
+            "page": row["page"] or "",
+            "appVersion": row["app_version"] or "",
+            "createdAt": iso_utc(safe_int(row["created_at"])),
+        }
+
+    def _api_risk_event(self):
+        body = self._read_json()
+        user = self._current_user()
+        client = normalize_device_id(body.get("clientId") or body.get("deviceId"))
+        if user is not None:
+            subject_key = "user:" + str(user["id"])
+            public_id = str(user["public_id"] or "")
+            guest_public_id = ""
+            display_name = str(user["username"] or "")
+        elif client:
+            guest_public_id = guest_public_id_for_client(client, create=True)
+            subject_key = "guest:" + guest_public_id
+            public_id = guest_public_id
+            display_name = "游客 " + guest_public_id
+        else:
+            subject_key = "anon:" + token_digest("risk:" + self._client_ip())[:24]
+            public_id = ""
+            guest_public_id = ""
+            display_name = "匿名访客"
+        rate_key = "risk-event:" + subject_key
+        if rate_limited(rate_key, 60, 600):
+            raise ApiError(429, "上报太频繁，请稍后再试")
+        raw_events = body.get("events")
+        if isinstance(raw_events, list):
+            events = raw_events[:5]
+        else:
+            events = [body]
+        now = now_ts()
+        accepted = 0
+        max_score = 0
+        alert_needed = False
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                for raw in events:
+                    if not isinstance(raw, dict):
+                        continue
+                    kind = clean_risk_text(raw.get("kind") or "runtime", 40) or "runtime"
+                    message = clean_risk_text(raw.get("message") or "", 300)
+                    detail = clean_risk_text(raw.get("detail") or raw.get("stack") or "", 2000)
+                    if not message and not detail:
+                        continue
+                    page = clean_risk_text(raw.get("page") or "", 200)
+                    app_version = clean_risk_text(raw.get("appVersion") or "", 30)
+                    DB.execute(
+                        "INSERT INTO risk_events "
+                        "(subject_key, user_id, guest_public_id, public_id, kind, message, detail, "
+                        "page, app_version, ip, user_agent, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            subject_key,
+                            user["id"] if user is not None else None,
+                            guest_public_id,
+                            public_id,
+                            kind,
+                            message,
+                            detail,
+                            page,
+                            app_version,
+                            self._client_ip()[:80],
+                            clean_risk_text(self.headers.get("User-Agent", ""), 300),
+                            now,
+                        ),
+                    )
+                    row = DB.execute(
+                        "SELECT * FROM risk_users WHERE subject_key = ?", (subject_key,)
+                    ).fetchone()
+                    reason = (kind + ": " + message)[:220] if message else (kind + ": " + detail)[:220]
+                    if row is None:
+                        reasons = [reason]
+                        count = 1
+                        score = 1
+                        DB.execute(
+                            "INSERT INTO risk_users "
+                            "(subject_key, user_id, guest_public_id, public_id, display_name, "
+                            "event_count, risk_score, level, reasons_json, last_kind, last_message, "
+                            "first_at, last_at, status, cleared_at, cleared_by) "
+                            "VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, 'open', 0, NULL)",
+                            (
+                                subject_key,
+                                user["id"] if user is not None else None,
+                                guest_public_id,
+                                public_id,
+                                display_name,
+                                risk_level_for_score(score),
+                                json.dumps(reasons, ensure_ascii=False),
+                                kind,
+                                message[:300],
+                                now,
+                                now,
+                            ),
+                        )
+                    else:
+                        try:
+                            reasons = json.loads(row["reasons_json"] or "[]")
+                        except (TypeError, ValueError):
+                            reasons = []
+                        if not isinstance(reasons, list):
+                            reasons = []
+                        if reason not in reasons:
+                            reasons.append(reason)
+                        reasons = reasons[-5:]
+                        count = safe_int(row["event_count"]) + 1
+                        score = safe_int(row["risk_score"]) + 1
+                        DB.execute(
+                            "UPDATE risk_users SET user_id = ?, guest_public_id = ?, public_id = ?, "
+                            "display_name = ?, event_count = ?, risk_score = ?, level = ?, "
+                            "reasons_json = ?, last_kind = ?, last_message = ?, last_at = ?, "
+                            "status = 'open', cleared_at = 0, cleared_by = NULL WHERE id = ?",
+                            (
+                                user["id"] if user is not None else row["user_id"],
+                                guest_public_id or row["guest_public_id"],
+                                public_id or row["public_id"],
+                                display_name,
+                                count,
+                                score,
+                                risk_level_for_score(score),
+                                json.dumps(reasons, ensure_ascii=False),
+                                kind,
+                                message[:300],
+                                now,
+                                row["id"],
+                            ),
+                        )
+                    accepted += 1
+                    max_score = max(max_score, score)
+                    if count in (1, 5, 10) or count % 10 == 0:
+                        alert_needed = True
+                DB.execute("COMMIT")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        if accepted and alert_needed:
+            try:
+                add_alert(
+                    "risk_user",
+                    "warn" if max_score < 10 else "high",
+                    "风险预警用户 " + (public_id or display_name) + " 出现运行异常（风险分 " + str(max_score) + "）",
+                    "risk-user:" + subject_key,
+                    1800,
+                )
+            except Exception:
+                traceback.print_exc()
+        self._send_json(200, {
+            "ok": True,
+            "accepted": accepted,
+            "riskScore": max_score,
+        })
+
+    def _risk_user_item(self, row, include_events=True):
+        try:
+            reasons = json.loads(row["reasons_json"] or "[]")
+        except (TypeError, ValueError):
+            reasons = []
+        if not isinstance(reasons, list):
+            reasons = []
+        level = str(row["level"] or "info")
+        item = {
+            "id": row["id"],
+            "subjectKey": row["subject_key"] or "",
+            "userId": row["user_id"],
+            "guestPublicId": row["guest_public_id"] or "",
+            "publicId": row["public_id"] or "",
+            "displayName": row["display_name"] or "",
+            "eventCount": safe_int(row["event_count"]),
+            "riskScore": safe_int(row["risk_score"]),
+            "level": level,
+            "levelLabel": {"info": "低风险", "warn": "中风险", "high": "高风险"}.get(level, level),
+            "reasons": reasons,
+            "lastKind": row["last_kind"] or "",
+            "lastMessage": row["last_message"] or "",
+            "firstAt": iso_utc(safe_int(row["first_at"])),
+            "lastAt": iso_utc(safe_int(row["last_at"])),
+            "status": row["status"] or "open",
+            "clearedAt": iso_utc(safe_int(row["cleared_at"])) if safe_int(row["cleared_at"]) else "",
+        }
+        if include_events:
+            with DB_LOCK:
+                event_rows = DB.execute(
+                    "SELECT id, kind, message, detail, page, app_version, created_at "
+                    "FROM risk_events WHERE subject_key = ? ORDER BY id DESC LIMIT 5",
+                    (row["subject_key"],),
+                ).fetchall()
+            item["recentEvents"] = [self._risk_event_item(event) for event in event_rows]
+        return item
+
+    def _api_admin_risk_users(self, query):
+        self._require_admin()
+        wanted = str((query.get("status") or ["open"])[0] or "open").strip().lower()
+        keyword = str((query.get("q") or [""])[0] or "").strip().lower()
+        if wanted not in ("open", "cleared", "all"):
+            wanted = "open"
+        with DB_LOCK:
+            if wanted == "all":
+                rows = DB.execute(
+                    "SELECT * FROM risk_users ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, "
+                    "risk_score DESC, last_at DESC, id DESC LIMIT 300"
+                ).fetchall()
+            else:
+                rows = DB.execute(
+                    "SELECT * FROM risk_users WHERE status = ? "
+                    "ORDER BY risk_score DESC, last_at DESC, id DESC LIMIT 300",
+                    (wanted,),
+                ).fetchall()
+            counts = {
+                "open": 0,
+                "cleared": 0,
+                "total": 0,
+            }
+            for row in DB.execute(
+                "SELECT status, COUNT(*) AS count FROM risk_users GROUP BY status"
+            ).fetchall():
+                key = str(row["status"] or "open")
+                counts[key] = safe_int(row["count"])
+                counts["total"] += safe_int(row["count"])
+        items = [self._risk_user_item(row) for row in rows]
+        if keyword:
+            items = [
+                item for item in items
+                if keyword in str(item.get("publicId") or "").lower()
+                or keyword in str(item.get("displayName") or "").lower()
+                or keyword in str(item.get("lastMessage") or "").lower()
+                or any(keyword in str(reason).lower() for reason in item.get("reasons") or [])
+            ]
+        self._send_json(200, {
+            "ok": True,
+            "status": wanted,
+            "items": items[:200],
+            "counts": counts,
+        })
+
+    def _api_admin_risk_user_events(self, risk_user_id):
+        self._require_admin()
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM risk_users WHERE id = ?", (risk_user_id,)
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "风险用户不存在")
+            event_rows = DB.execute(
+                "SELECT id, kind, message, detail, page, app_version, created_at "
+                "FROM risk_events WHERE subject_key = ? ORDER BY id DESC LIMIT 100",
+                (row["subject_key"],),
+            ).fetchall()
+        self._send_json(200, {
+            "ok": True,
+            "user": self._risk_user_item(row, include_events=False),
+            "events": [self._risk_event_item(event) for event in event_rows],
+        })
+
+    def _api_admin_risk_clear(self, risk_user_id):
+        admin = self._require_admin()
+        body = self._read_json()
+        action = str(body.get("action") or "clear").strip().lower()
+        now = now_ts()
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT id FROM risk_users WHERE id = ?", (risk_user_id,)
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "风险用户不存在")
+            if action == "reopen":
+                DB.execute(
+                    "UPDATE risk_users SET status = 'open', cleared_at = 0, cleared_by = NULL WHERE id = ?",
+                    (risk_user_id,),
+                )
+            else:
+                DB.execute(
+                    "UPDATE risk_users SET status = 'cleared', cleared_at = ?, cleared_by = ? WHERE id = ?",
+                    (now, admin["id"], risk_user_id),
+                )
+        self._send_json(200, {"ok": True, "action": action})
 
     # ---------- 社区论坛 ----------
     def _api_community_posts(self, query):
@@ -3646,31 +4542,107 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     # ---------- 超凡先锋商城：商品、服务状态、合作入驻与订单 ----------
-    def _mall_stock_maps(self):
+    def _store_row(self, store_id):
+        with DB_LOCK:
+            return DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (safe_int(store_id),)
+            ).fetchone()
+
+    def _store_payload(self, row):
+        if row is None:
+            return None
+        grade = str(row["grade"] or "new")
+        status = str(row["status"] or "normal") if "status" in row.keys() else "normal"
+        if status not in STORE_STATUSES:
+            status = "normal"
+        sort_order = safe_int(row["sort_order"])
+        recommend_weight = safe_int(row["recommend_weight"]) if "recommend_weight" in row.keys() else 0
+        active = bool(row["active"])
+        return {
+            "id": safe_int(row["id"]),
+            "name": row["name"] or "",
+            "grade": grade,
+            "gradeLabel": STORE_GRADES.get(grade, grade),
+            "description": row["description"] or "",
+            "active": active,
+            "status": status,
+            "statusLabel": STORE_STATUSES.get(status, status),
+            "statusReason": str(row["status_reason"] or "") if "status_reason" in row.keys() else "",
+            "statusUpdatedAt": iso_utc(safe_int(row["status_updated_at"])) if "status_updated_at" in row.keys() and safe_int(row["status_updated_at"]) else "",
+            "recommendWeight": recommend_weight,
+            "effectiveSortOrder": sort_order + recommend_weight,
+            "catalogVisible": bool(active and status == "normal"),
+            "sortOrder": sort_order,
+            "createdAt": iso_utc(safe_int(row["created_at"])),
+            "updatedAt": iso_utc(safe_int(row["updated_at"])) if safe_int(row["updated_at"]) else "",
+        }
+
+    def _default_store_id(self):
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT id FROM mall_stores WHERE grade = 'official' ORDER BY id LIMIT 1"
+            ).fetchone()
+            if row is None:
+                row = DB.execute("SELECT id FROM mall_stores ORDER BY id LIMIT 1").fetchone()
+        return safe_int(row["id"]) if row else 0
+
+    def _staff_product_store(self, scope, staff_store_id, requested_store_id=0, existing=None):
+        """商家强制使用自己的店铺；管理员可按参数选择店铺。"""
+        if scope == "merchant":
+            if existing is not None and safe_int(existing["store_id"]) not in (0, staff_store_id):
+                raise ApiError(404, "商品不存在")
+            return staff_store_id
+        store_id = safe_int(requested_store_id)
+        if not store_id:
+            if existing is not None:
+                store_id = safe_int(existing["store_id"])
+            if not store_id:
+                store_id = self._default_store_id()
+        if store_id <= 0 or self._store_row(store_id) is None:
+            raise ApiError(400, "所属店铺不存在")
+        return store_id
+
+    def _mall_stock_maps(self, store_id=None):
         """Return per-product stock, account breakdown, sales and reserved units."""
+        params = (safe_int(store_id),) if store_id else ()
+        order_where = " AND p.store_id = ?" if store_id else ""
         with DB_LOCK:
             stock_rows = DB.execute(
                 "SELECT s.product_id, s.account_id, s.quantity, s.updated_at, "
                 "a.name AS account_name, a.note AS account_note, a.active AS account_active "
                 "FROM mall_product_stock s "
-                "LEFT JOIN mall_stock_accounts a ON a.id = s.account_id "
-                "ORDER BY s.product_id, a.name COLLATE NOCASE, s.account_id"
+                + ("JOIN mall_products p ON p.id = s.product_id " if store_id else "")
+                + "LEFT JOIN mall_stock_accounts a ON a.id = s.account_id "
+                + ("WHERE p.store_id = ? " if store_id else "")
+                + "ORDER BY s.product_id, a.name COLLATE NOCASE, s.account_id",
+                params,
             ).fetchall()
             sales_rows = DB.execute(
-                "SELECT product_id, COUNT(*) AS orders, "
-                "COALESCE(SUM(quantity), 0) AS units, "
-                "COALESCE(SUM(CASE WHEN total_cents > 0 THEN total_cents "
-                "ELSE price_cents * quantity END), 0) AS cents "
-                "FROM mall_orders WHERE product_id IS NOT NULL AND status IN "
-                "('paid', 'processing', 'completed', 'handled') GROUP BY product_id"
+                "SELECT o.product_id AS product_id, COUNT(*) AS orders, "
+                "COALESCE(SUM(o.quantity), 0) AS units, "
+                "COALESCE(SUM(CASE WHEN o.total_cents > 0 THEN o.total_cents "
+                "ELSE o.price_cents * o.quantity END), 0) AS cents "
+                "FROM mall_orders o "
+                + ("JOIN mall_products p ON p.id = o.product_id " if store_id else "")
+                + "WHERE o.product_id IS NOT NULL AND o.status IN "
+                "('paid', 'processing', 'awaiting_ship', 'shipped', 'completed', 'handled')"
+                + order_where + " GROUP BY o.product_id",
+                params,
             ).fetchall()
             order_rows = DB.execute(
-                "SELECT product_id, COUNT(*) AS orders FROM mall_orders "
-                "WHERE product_id IS NOT NULL AND status <> 'canceled' GROUP BY product_id"
+                "SELECT o.product_id AS product_id, COUNT(*) AS orders FROM mall_orders o "
+                + ("JOIN mall_products p ON p.id = o.product_id " if store_id else "")
+                + "WHERE o.product_id IS NOT NULL AND o.status <> 'canceled'"
+                + order_where + " GROUP BY o.product_id",
+                params,
             ).fetchall()
             reserved_rows = DB.execute(
-                "SELECT product_id, COALESCE(SUM(quantity), 0) AS units "
-                "FROM mall_order_stock GROUP BY product_id"
+                "SELECT os.product_id AS product_id, COALESCE(SUM(os.quantity), 0) AS units "
+                "FROM mall_order_stock os "
+                + ("JOIN mall_products p ON p.id = os.product_id " if store_id else "")
+                + ("WHERE p.store_id = ? " if store_id else "")
+                + "GROUP BY os.product_id",
+                params,
             ).fetchall()
         stock = {}
         for row in stock_rows:
@@ -3697,11 +4669,16 @@ class Handler(BaseHTTPRequestHandler):
         reserved = {safe_int(row["product_id"]): safe_int(row["units"]) for row in reserved_rows}
         return stock, sales, orders, reserved
 
-    def _mall_stock_accounts(self, stock_map=None):
+    def _mall_stock_accounts(self, stock_map=None, store_id=None):
+        where = " WHERE a.store_id = ?" if store_id else ""
+        params = (safe_int(store_id),) if store_id else ()
         with DB_LOCK:
             rows = DB.execute(
-                "SELECT * FROM mall_stock_accounts "
-                "ORDER BY active DESC, name COLLATE NOCASE, id"
+                "SELECT a.*, s.name AS store_name FROM mall_stock_accounts a "
+                "LEFT JOIN mall_stores s ON s.id = a.store_id"
+                + where +
+                " ORDER BY a.active DESC, a.name COLLATE NOCASE, a.id",
+                params,
             ).fetchall()
         usage = {}
         for entry in (stock_map or {}).values():
@@ -3719,6 +4696,8 @@ class Handler(BaseHTTPRequestHandler):
                 "name": row["name"] or "",
                 "note": row["note"] or "",
                 "active": bool(row["active"]),
+                "storeId": safe_int(row["store_id"]) if "store_id" in row.keys() else 0,
+                "storeName": (row["store_name"] if "store_name" in row.keys() else "") or "",
                 "productCount": used["products"],
                 "stock": used["stock"],
                 "createdAt": iso_utc(safe_int(row["created_at"])),
@@ -3736,9 +4715,28 @@ class Handler(BaseHTTPRequestHandler):
         total_stock = max(0, safe_int(stock_entry.get("total")))
         track_stock = bool(row["track_stock"]) if "track_stock" in row.keys() else False
         sales = (sales_map or {}).get(product_id, {"orders": 0, "units": 0, "cents": 0})
+        store_id = safe_int(row["store_id"]) if "store_id" in row.keys() else 0
+        store_name = str(row["store_name"]) if "store_name" in row.keys() and row["store_name"] else ""
+        store_grade = str(row["store_grade"]) if "store_grade" in row.keys() and row["store_grade"] else ""
+        store_active = True
+        if not store_name or not store_grade:
+            store_row = self._store_row(store_id)
+            if store_row is not None:
+                store_name = str(store_row["name"] or "")
+                store_grade = str(store_row["grade"] or "new")
+                store_active = bool(store_row["active"])
+            else:
+                store_active = False
+        elif "store_active" in row.keys():
+            store_active = bool(row["store_active"])
         item = {
             "id": row["id"],
             "name": row["name"],
+            "storeId": store_id,
+            "storeName": store_name,
+            "storeGrade": store_grade,
+            "storeGradeLabel": STORE_GRADES.get(store_grade, store_grade),
+            "storeActive": store_active,
             "description": row["description"] or "",
             "category": str(row["category"] or "") if "category" in row.keys() else "",
             "priceCents": safe_int(row["price_cents"]),
@@ -3769,13 +4767,40 @@ class Handler(BaseHTTPRequestHandler):
         stock_map, _sales_map, _order_map, _reserved_map = self._mall_stock_maps()
         with DB_LOCK:
             rows = DB.execute(
-                "SELECT * FROM mall_products WHERE active = 1 "
-                "ORDER BY sort_order DESC, id DESC LIMIT 200"
+                "SELECT p.*, s.name AS store_name, s.grade AS store_grade, s.active AS store_active "
+                "FROM mall_products p JOIN mall_stores s ON s.id = p.store_id "
+                "WHERE p.active = 1 AND s.active = 1 AND s.status = 'normal' "
+                "ORDER BY (s.sort_order + s.recommend_weight) DESC, s.id ASC, "
+                "p.sort_order DESC, p.id DESC LIMIT 500"
             ).fetchall()
+            store_rows = DB.execute(
+                "SELECT * FROM mall_stores WHERE active = 1 AND status = 'normal' "
+                "ORDER BY (sort_order + recommend_weight) DESC, id ASC"
+            ).fetchall()
+        items = [self._mall_product_item(row, stock_map=stock_map) for row in rows]
+        stores = []
+        by_store = {}
+        for item in items:
+            by_store.setdefault(item["storeId"], []).append(item)
+        for store_row in store_rows:
+            store = self._store_payload(store_row)
+            products = by_store.get(store["id"], [])
+            category_counts = {}
+            for product in products:
+                category = str(product.get("category") or "").strip() or "未分类"
+                category_counts[category] = category_counts.get(category, 0) + 1
+            store["categories"] = [
+                {"name": name, "count": count}
+                for name, count in category_counts.items()
+            ]
+            store["products"] = products
+            store["productCount"] = len(products)
+            stores.append(store)
         self._send_json(200, {
             "ok": True,
             "service": mall_service_info(),
-            "items": [self._mall_product_item(row, stock_map=stock_map) for row in rows],
+            "stores": stores,
+            "items": items,
         })
 
     def _api_mall_product_qr(self, product_id):
@@ -3784,9 +4809,12 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(401, "登录后才能查看收款码")
         with DB_LOCK:
             row = DB.execute(
-                "SELECT qr_file, active FROM mall_products WHERE id = ?", (product_id,)
+                "SELECT p.qr_file, p.active FROM mall_products p "
+                "JOIN mall_stores s ON s.id = p.store_id "
+                "WHERE p.id = ? AND p.active = 1 AND s.active = 1 AND s.status = 'normal'",
+                (product_id,),
             ).fetchone()
-        if row is None or not row["active"]:
+        if row is None:
             raise ApiError(404, "商品不存在或已下架")
         name = str(row["qr_file"] or "")
         if not name.startswith("qr_"):
@@ -3797,13 +4825,24 @@ class Handler(BaseHTTPRequestHandler):
         self._send_bytes(200, body, content_type, cache="private, no-store")
 
     def _api_admin_mall_products(self):
-        self._require_admin()
-        stock_map, sales_map, order_map, reserved_map = self._mall_stock_maps()
-        accounts = self._mall_stock_accounts(stock_map)
+        staff, scope, store_id = self._staff_context()
+        filter_store = store_id if scope == "merchant" else None
+        stock_map, sales_map, order_map, reserved_map = self._mall_stock_maps(filter_store)
+        accounts = self._mall_stock_accounts(stock_map, filter_store)
         with DB_LOCK:
-            rows = DB.execute(
-                "SELECT * FROM mall_products ORDER BY sort_order DESC, id DESC LIMIT 200"
-            ).fetchall()
+            if filter_store:
+                rows = DB.execute(
+                    "SELECT p.*, s.name AS store_name, s.grade AS store_grade, s.active AS store_active "
+                    "FROM mall_products p LEFT JOIN mall_stores s ON s.id = p.store_id "
+                    "WHERE p.store_id = ? ORDER BY p.sort_order DESC, p.id DESC LIMIT 500",
+                    (filter_store,),
+                ).fetchall()
+            else:
+                rows = DB.execute(
+                    "SELECT p.*, s.name AS store_name, s.grade AS store_grade, s.active AS store_active "
+                    "FROM mall_products p LEFT JOIN mall_stores s ON s.id = p.store_id "
+                    "ORDER BY p.store_id, p.sort_order DESC, p.id DESC LIMIT 500"
+                ).fetchall()
         items = [
             self._mall_product_item(
                 row, stock_map=stock_map, sales_map=sales_map,
@@ -3827,6 +4866,8 @@ class Handler(BaseHTTPRequestHandler):
             "items": items,
             "accounts": accounts,
             "totals": totals,
+            "scope": scope,
+            "storeId": store_id if scope == "merchant" else 0,
         })
 
     def _mall_product_input(self, body, existing=None):
@@ -3875,11 +4916,12 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "库存账号名称需为 1–30 个字")
         return name
 
-    def _mall_stock_account_by_name(self, name, create=False):
+    def _mall_stock_account_by_name(self, name, create=False, store_id=0):
         """Resolve an account name (case-insensitive); caller holds DB_LOCK."""
+        store_id = safe_int(store_id) or self._default_store_id()
         row = DB.execute(
-            "SELECT * FROM mall_stock_accounts WHERE name = ? COLLATE NOCASE",
-            (name,),
+            "SELECT * FROM mall_stock_accounts WHERE store_id = ? AND name = ? COLLATE NOCASE",
+            (store_id, name),
         ).fetchone()
         if row is not None:
             return row
@@ -3887,9 +4929,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         now = now_ts()
         cursor = DB.execute(
-            "INSERT INTO mall_stock_accounts (name, note, active, created_at, updated_at) "
-            "VALUES (?, '', 1, ?, ?)",
-            (name, now, now),
+            "INSERT INTO mall_stock_accounts (store_id, name, note, active, created_at, updated_at) "
+            "VALUES (?, ?, '', 1, ?, ?)",
+            (store_id, name, now, now),
         )
         return DB.execute(
             "SELECT * FROM mall_stock_accounts WHERE id = ?", (cursor.lastrowid,)
@@ -3918,7 +4960,7 @@ class Handler(BaseHTTPRequestHandler):
                 (quantity, now, row["id"]),
             )
 
-    def _mall_apply_initial_stock(self, product_id, body, now):
+    def _mall_apply_initial_stock(self, product_id, body, now, store_id):
         """Optionally create a stock account and add initial stock for a product."""
         raw_quantity = body.get("stockQuantity", 0)
         try:
@@ -3938,21 +4980,24 @@ class Handler(BaseHTTPRequestHandler):
             account = DB.execute(
                 "SELECT * FROM mall_stock_accounts WHERE id = ?", (account_id,)
             ).fetchone()
-            if account is None:
+            if account is None or safe_int(account["store_id"]) != safe_int(store_id):
                 raise ApiError(400, "库存账号不存在")
         else:
             raw_name = str(body.get("stockAccountName") or "").strip()
             if not raw_name:
                 raise ApiError(400, "请选择库存账号，或填写新账号名称")
             account = self._mall_stock_account_by_name(
-                self._mall_stock_account_name(raw_name), create=True
+                self._mall_stock_account_name(raw_name), create=True, store_id=store_id
             )
         self._mall_add_stock(product_id, account["id"], quantity, now)
 
     def _api_admin_mall_product_create(self):
-        admin = self._require_admin()
+        admin, scope, staff_store_id = self._staff_context()
         body = self._read_json()
         data = self._mall_product_input(body)
+        store_id = self._staff_product_store(
+            scope, staff_store_id, safe_int(body.get("storeId") or 0), None
+        )
         now = now_ts()
         image_file = ""
         qr_file = ""
@@ -3968,12 +5013,12 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     cursor = DB.execute(
                         "INSERT INTO mall_products "
-                        "(name, description, category, price_cents, unit, image_file, "
+                        "(store_id, name, description, category, price_cents, unit, image_file, "
                         "order_url, pay_url, qr_file, track_stock, active, sort_order, "
                         "created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
-                            data["name"], data["description"], data["category"],
+                            store_id, data["name"], data["description"], data["category"],
                             data["price_cents"], data["unit"], image_file,
                             data["order_url"], data["pay_url"], qr_file,
                             data["track_stock"], data["active"], data["sort_order"],
@@ -3981,7 +5026,7 @@ class Handler(BaseHTTPRequestHandler):
                         ),
                     )
                     product_id = cursor.lastrowid
-                    self._mall_apply_initial_stock(product_id, body, now)
+                    self._mall_apply_initial_stock(product_id, body, now, store_id)
                     row = DB.execute(
                         "SELECT * FROM mall_products WHERE id = ?", (product_id,)
                     ).fetchone()
@@ -4003,7 +5048,7 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _api_admin_mall_product_update(self, product_id):
-        self._require_admin()
+        admin, scope, staff_store_id = self._staff_context()
         body = self._read_json()
         with DB_LOCK:
             existing = DB.execute(
@@ -4011,6 +5056,25 @@ class Handler(BaseHTTPRequestHandler):
             ).fetchone()
         if existing is None:
             raise ApiError(404, "商品不存在")
+        old_store_id = safe_int(existing["store_id"])
+        if scope == "merchant" and old_store_id != staff_store_id:
+            raise ApiError(404, "商品不存在")
+        new_store_id = self._staff_product_store(
+            scope, staff_store_id, safe_int(body.get("storeId") or 0), existing
+        )
+        if new_store_id != old_store_id:
+            with DB_LOCK:
+                used = DB.execute(
+                    "SELECT 1 FROM mall_product_stock WHERE product_id = ? AND quantity > 0 LIMIT 1",
+                    (product_id,),
+                ).fetchone()
+                if used is None:
+                    used = DB.execute(
+                        "SELECT 1 FROM mall_orders WHERE product_id = ? LIMIT 1",
+                        (product_id,),
+                    ).fetchone()
+            if used is not None:
+                raise ApiError(409, "该商品已有库存或订单，不能更换所属店铺")
         data = self._mall_product_input(body, existing)
         now = now_ts()
         image_file = str(existing["image_file"] or "")
@@ -4044,19 +5108,19 @@ class Handler(BaseHTTPRequestHandler):
                 DB.execute("BEGIN IMMEDIATE")
                 try:
                     DB.execute(
-                        "UPDATE mall_products SET name = ?, description = ?, category = ?, "
+                        "UPDATE mall_products SET store_id = ?, name = ?, description = ?, category = ?, "
                         "price_cents = ?, unit = ?, image_file = ?, order_url = ?, pay_url = ?, "
                         "qr_file = ?, track_stock = ?, active = ?, sort_order = ?, updated_at = ? "
                         "WHERE id = ?",
                         (
-                            data["name"], data["description"], data["category"],
+                            new_store_id, data["name"], data["description"], data["category"],
                             data["price_cents"], data["unit"], image_file,
                             data["order_url"], data["pay_url"], qr_file,
                             data["track_stock"], data["active"], data["sort_order"],
                             now, product_id,
                         ),
                     )
-                    self._mall_apply_initial_stock(product_id, body, now)
+                    self._mall_apply_initial_stock(product_id, body, now, new_store_id)
                     row = DB.execute(
                         "SELECT * FROM mall_products WHERE id = ?", (product_id,)
                     ).fetchone()
@@ -4081,14 +5145,17 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _api_admin_mall_product_delete(self, product_id):
-        self._require_admin()
+        admin, scope, staff_store_id = self._staff_context()
         with DB_LOCK:
             row = DB.execute("SELECT * FROM mall_products WHERE id = ?", (product_id,)).fetchone()
             if row is None:
                 raise ApiError(404, "商品不存在")
+            if scope == "merchant" and safe_int(row["store_id"]) != staff_store_id:
+                raise ApiError(404, "商品不存在")
             active_order = DB.execute(
                 "SELECT id FROM mall_orders WHERE product_id = ? "
-                "AND status IN ('pending', 'paid', 'processing') LIMIT 1",
+                "AND status IN ('unpaid', 'awaiting_ship', 'shipped', "
+                "'pending', 'paid', 'processing') LIMIT 1",
                 (product_id,),
             ).fetchone()
             if active_order is not None:
@@ -4119,6 +5186,338 @@ class Handler(BaseHTTPRequestHandler):
         set_setting(MALL_SERVICE_UPDATED_KEY, str(now))
         self._send_json(200, {"ok": True, "service": mall_service_info()})
 
+    # ---------- 店铺与商家账号 ----------
+    def _store_input(self, body, existing=None):
+        def value(key, default=""):
+            if key in body:
+                return body.get(key)
+            return existing[key] if existing is not None and key in existing.keys() else default
+
+        name = re.sub(r"[\x00-\x1f\x7f]", "", str(value("name", "") or "")).strip()
+        if not name or len(name) > 30:
+            raise ApiError(400, "店铺名称需为 1–30 个字")
+        grade = str(value("grade", "new") or "new").strip().lower()
+        if grade not in STORE_GRADES:
+            raise ApiError(400, "店铺品级不正确")
+        description = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value("description", "") or "")
+        ).strip()
+        if len(description) > 500:
+            raise ApiError(400, "店铺简介最多 500 个字")
+        try:
+            sort_order = int(value("sortOrder", 0) or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "店铺排序必须是数字")
+        if sort_order < 0 or sort_order > 9999:
+            raise ApiError(400, "店铺排序需在 0–9999 之间")
+        active = 1 if bool(value("active", True)) else 0
+        return {
+            "name": name,
+            "grade": grade,
+            "description": description,
+            "active": active,
+            "sort_order": sort_order,
+        }
+
+    def _api_admin_mall_stores(self, query):
+        self._require_admin()
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT * FROM mall_stores "
+                "ORDER BY (sort_order + recommend_weight) DESC, id ASC"
+            ).fetchall()
+            product_counts = {
+                safe_int(row["store_id"]): safe_int(row["count"])
+                for row in DB.execute(
+                    "SELECT store_id, COUNT(*) AS count FROM mall_products GROUP BY store_id"
+                ).fetchall()
+            }
+            order_counts = {
+                safe_int(row["store_id"]): safe_int(row["count"])
+                for row in DB.execute(
+                    "SELECT store_id, COUNT(*) AS count FROM mall_orders GROUP BY store_id"
+                ).fetchall()
+            }
+            merchant_counts = {
+                safe_int(row["merchant_store_id"]): safe_int(row["count"])
+                for row in DB.execute(
+                    "SELECT merchant_store_id, COUNT(*) AS count FROM users "
+                    "WHERE role = 'merchant' GROUP BY merchant_store_id"
+                ).fetchall()
+            }
+        items = []
+        for row in rows:
+            item = self._store_payload(row)
+            item["productCount"] = product_counts.get(item["id"], 0)
+            item["orderCount"] = order_counts.get(item["id"], 0)
+            item["merchantCount"] = merchant_counts.get(item["id"], 0)
+            items.append(item)
+        self._send_json(200, {
+            "ok": True,
+            "items": items,
+            "grades": STORE_GRADES,
+            "statuses": STORE_STATUSES,
+        })
+
+    def _api_admin_mall_store_moderation(self, store_id):
+        self._require_admin()
+        body = self._read_json()
+        action = str(body.get("action") or "").strip().lower()
+        reason = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("reason") or "")
+        ).strip()[:200]
+        now = now_ts()
+        with DB_LOCK:
+            existing = DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (store_id,)
+            ).fetchone()
+            if existing is None:
+                raise ApiError(404, "店铺不存在")
+            status = str(existing["status"] or "normal")
+            reason_saved = str(existing["status_reason"] or "")
+            weight = safe_int(existing["recommend_weight"])
+            status_changed = False
+            if action == "ban":
+                status = "banned"
+                reason_saved = reason or "管理员封禁店铺"
+                status_changed = True
+            elif action in ("limit", "limited", "delist"):
+                status = "limited"
+                reason_saved = reason or "管理员限制下架"
+                status_changed = True
+            elif action in ("restore", "normal"):
+                status = "normal"
+                reason_saved = ""
+                status_changed = True
+            elif action == "demote":
+                try:
+                    step = abs(int(body.get("step") or STORE_RECOMMEND_DEMOTE_STEP))
+                except (TypeError, ValueError):
+                    step = STORE_RECOMMEND_DEMOTE_STEP
+                step = max(1, min(step, STORE_RECOMMEND_WEIGHT_MAX))
+                weight = max(STORE_RECOMMEND_WEIGHT_MIN, weight - step)
+            elif action == "reset_rank":
+                weight = 0
+            elif action == "set_rank":
+                try:
+                    weight = int(body.get("recommendWeight") or 0)
+                except (TypeError, ValueError):
+                    raise ApiError(400, "推荐位权重必须是数字")
+                weight = max(STORE_RECOMMEND_WEIGHT_MIN, min(STORE_RECOMMEND_WEIGHT_MAX, weight))
+            else:
+                raise ApiError(400, "不支持的店铺操作")
+            DB.execute(
+                "UPDATE mall_stores SET status = ?, status_reason = ?, recommend_weight = ?, "
+                "status_updated_at = ?, updated_at = ? WHERE id = ?",
+                (
+                    status, reason_saved, weight,
+                    now if status_changed else safe_int(existing["status_updated_at"]),
+                    now, store_id,
+                ),
+            )
+            row = DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (store_id,)
+            ).fetchone()
+        self._send_json(200, {"ok": True, "item": self._store_payload(row)})
+
+    def _api_admin_mall_store_create(self):
+        self._require_admin()
+        body = self._read_json()
+        data = self._store_input(body)
+        now = now_ts()
+        with DB_LOCK:
+            duplicate = DB.execute(
+                "SELECT id FROM mall_stores WHERE name = ? COLLATE NOCASE",
+                (data["name"],),
+            ).fetchone()
+            if duplicate is not None:
+                raise ApiError(409, "店铺名称已存在")
+            cursor = DB.execute(
+                "INSERT INTO mall_stores "
+                "(name, grade, description, active, sort_order, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    data["name"], data["grade"], data["description"], data["active"],
+                    data["sort_order"], now, now,
+                ),
+            )
+            row = DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        self._send_json(200, {"ok": True, "item": self._store_payload(row)})
+
+    def _api_admin_mall_store_update(self, store_id):
+        self._require_admin()
+        body = self._read_json()
+        with DB_LOCK:
+            existing = DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (store_id,)
+            ).fetchone()
+            if existing is None:
+                raise ApiError(404, "店铺不存在")
+            data = self._store_input(body, existing)
+            duplicate = DB.execute(
+                "SELECT id FROM mall_stores WHERE name = ? COLLATE NOCASE AND id <> ?",
+                (data["name"], store_id),
+            ).fetchone()
+            if duplicate is not None:
+                raise ApiError(409, "店铺名称已存在")
+            now = now_ts()
+            DB.execute(
+                "UPDATE mall_stores SET name = ?, grade = ?, description = ?, active = ?, "
+                "sort_order = ?, updated_at = ? WHERE id = ?",
+                (
+                    data["name"], data["grade"], data["description"], data["active"],
+                    data["sort_order"], now, store_id,
+                ),
+            )
+            row = DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (store_id,)
+            ).fetchone()
+        self._send_json(200, {"ok": True, "item": self._store_payload(row)})
+
+    def _api_admin_mall_store_delete(self, store_id):
+        self._require_admin()
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (store_id,)
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "店铺不存在")
+            for table, column, message in (
+                ("mall_products", "store_id", "该店铺还有商品，不能删除"),
+                ("mall_orders", "store_id", "该店铺还有订单，不能删除"),
+                ("mall_stock_accounts", "store_id", "该店铺还有库存账号，不能删除"),
+                ("users", "merchant_store_id", "该店铺还绑定了商家账号，不能删除"),
+            ):
+                used = DB.execute(
+                    "SELECT 1 FROM " + table + " WHERE " + column + " = ? LIMIT 1",
+                    (store_id,),
+                ).fetchone()
+                if used is not None:
+                    raise ApiError(409, message)
+            remaining = DB.execute(
+                "SELECT COUNT(*) AS count FROM mall_stores WHERE id <> ?", (store_id,)
+            ).fetchone()
+            if remaining is not None and safe_int(remaining["count"]) <= 0:
+                raise ApiError(409, "至少保留一个店铺")
+            DB.execute("DELETE FROM mall_stores WHERE id = ?", (store_id,))
+        self._send_json(200, {"ok": True})
+
+    def _merchant_item(self, row, store_row=None, store_map=None):
+        summary = user_summary(row)
+        store_id = safe_int(row["merchant_store_id"])
+        if store_row is None:
+            store_row = (store_map or {}).get(store_id)
+        return {
+            "id": summary["id"],
+            "username": summary["username"],
+            "publicId": summary["publicId"],
+            "role": "merchant",
+            "storeId": store_id,
+            "store": self._store_payload(store_row),
+            "banned": summary["isBanned"],
+            "createdAt": summary["createdAt"],
+        }
+
+    def _api_admin_merchants(self):
+        self._require_admin()
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT id, username, data_json, version, updated_at, role, dl_id, "
+                "wechat_id, emails_json, created_at, badge, vip_until, banned_until, "
+                "ban_reason, ban_preset, banned_at, banned_by, device_hash, public_id, "
+                "merchant_store_id FROM users WHERE role = 'merchant' ORDER BY id"
+            ).fetchall()
+            store_rows = DB.execute("SELECT * FROM mall_stores ORDER BY id").fetchall()
+        store_map = {safe_int(row["id"]): row for row in store_rows}
+        self._send_json(200, {
+            "ok": True,
+            "items": [self._merchant_item(row, store_map=store_map) for row in rows],
+            "stores": [self._store_payload(row) for row in store_rows],
+        })
+
+    def _api_admin_merchant_create(self):
+        self._require_admin()
+        body = self._read_json()
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        store_id = safe_int(body.get("storeId") or 0)
+        store_name = re.sub(r"[\x00-\x1f\x7f]", "", str(body.get("storeName") or "")).strip()
+        grade = str(body.get("grade") or "new").strip().lower()
+        description = str(body.get("description") or "").strip()[:500]
+        if not USERNAME_RE.fullmatch(username):
+            raise ApiError(400, "商家登录名需为 3–24 位中文、字母、数字或下划线")
+        if is_valid_public_id(username):
+            raise ApiError(400, "商家登录名不能是纯数字 ID")
+        if len(password) < 6 or len(password) > 128:
+            raise ApiError(400, "密码需为 6–128 位")
+        if grade not in STORE_GRADES:
+            grade = "new"
+        now = now_ts()
+        salt = secrets.token_hex(16)
+        pass_hash = hash_password(password, salt)
+        with DB_LOCK:
+            try:
+                DB.execute("BEGIN IMMEDIATE")
+                duplicate = DB.execute(
+                    "SELECT id FROM users WHERE username = ? COLLATE NOCASE",
+                    (username,),
+                ).fetchone()
+                if duplicate is not None:
+                    raise ApiError(409, "该登录名已被使用", code="username_taken")
+                if store_id > 0:
+                    store_row = DB.execute(
+                        "SELECT * FROM mall_stores WHERE id = ?", (store_id,)
+                    ).fetchone()
+                    if store_row is None:
+                        raise ApiError(400, "绑定店铺不存在")
+                else:
+                    if not store_name or len(store_name) > 30:
+                        raise ApiError(400, "请填写 1–30 个字的店铺名称，或选择已有店铺")
+                    dup_store = DB.execute(
+                        "SELECT id FROM mall_stores WHERE name = ? COLLATE NOCASE",
+                        (store_name,),
+                    ).fetchone()
+                    if dup_store is not None:
+                        raise ApiError(409, "店铺名称已存在，请直接选择该店铺")
+                    cursor = DB.execute(
+                        "INSERT INTO mall_stores "
+                        "(name, grade, description, active, sort_order, created_at, updated_at) "
+                        "VALUES (?, ?, ?, 1, 0, ?, ?)",
+                        (store_name, grade, description, now, now),
+                    )
+                    store_id = cursor.lastrowid
+                public_id = generate_numeric_id(DB, "users")
+                cursor = DB.execute(
+                    "INSERT INTO users "
+                    "(username, pass_hash, salt, created_at, updated_at, role, badge, "
+                    "emails_json, public_id, merchant_store_id, device_hash) "
+                    "VALUES (?, ?, ?, ?, ?, 'merchant', 'merchant', '[]', ?, ?, '')",
+                    (
+                        username, pass_hash, salt, now, now, public_id, store_id,
+                    ),
+                )
+                user_id = cursor.lastrowid
+                DB.execute("COMMIT")
+            except Exception:
+                try:
+                    DB.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            row = DB.execute(
+                "SELECT id, username, data_json, version, updated_at, role, dl_id, "
+                "wechat_id, emails_json, created_at, badge, vip_until, banned_until, "
+                "ban_reason, ban_preset, banned_at, banned_by, device_hash, public_id, "
+                "merchant_store_id FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            store_row = DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (store_id,)
+            ).fetchone()
+        self._send_json(200, {"ok": True, "item": self._merchant_item(row, store_row=store_row)})
+
     # ---------- 商城库存：库存账号、入库、盘点与批量导入 ----------
     def _mall_stock_account_payload(self, row, stock_map=None):
         account_id = safe_int(row["id"])
@@ -4132,11 +5531,18 @@ class Handler(BaseHTTPRequestHandler):
                     stock += safe_int(line.get("quantity"))
                     if safe_int(line.get("quantity")) > 0:
                         products += 1
+        store_id = safe_int(row["store_id"]) if "store_id" in row.keys() else 0
+        store_name = str(row["store_name"]) if "store_name" in row.keys() and row["store_name"] else ""
+        if not store_name and store_id:
+            store_row = self._store_row(store_id)
+            store_name = str(store_row["name"] or "") if store_row else ""
         return {
             "id": account_id,
             "name": row["name"] or "",
             "note": row["note"] or "",
             "active": bool(row["active"]),
+            "storeId": store_id,
+            "storeName": store_name,
             "stock": stock,
             "productCount": products,
             "createdAt": iso_utc(safe_int(row["created_at"])),
@@ -4144,11 +5550,12 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def _api_admin_mall_stock_accounts(self):
-        self._require_admin()
-        stock_map, _sales, _orders, _reserved = self._mall_stock_maps()
+        staff, scope, store_id = self._staff_context()
+        filter_store = store_id if scope == "merchant" else None
+        stock_map, _sales, _orders, _reserved = self._mall_stock_maps(filter_store)
         self._send_json(200, {
             "ok": True,
-            "items": self._mall_stock_accounts(stock_map),
+            "items": self._mall_stock_accounts(stock_map, filter_store),
         })
 
     def _mall_stock_account_input(self, body, account_id=None):
@@ -4161,18 +5568,28 @@ class Handler(BaseHTTPRequestHandler):
         return {"name": name, "note": note, "active": active}
 
     def _api_admin_mall_stock_account_create(self):
-        self._require_admin()
+        staff, scope, staff_store_id = self._staff_context()
         body = self._read_json()
         data = self._mall_stock_account_input(body)
+        store_id = safe_int(body.get("storeId") or 0)
+        if scope == "merchant":
+            store_id = staff_store_id
+        if not store_id:
+            store_id = self._default_store_id()
+        if self._store_row(store_id) is None:
+            raise ApiError(400, "所属店铺不存在")
         now = now_ts()
         with DB_LOCK:
-            existing = self._mall_stock_account_by_name(data["name"], create=False)
+            existing = self._mall_stock_account_by_name(
+                data["name"], create=False, store_id=store_id
+            )
             if existing is not None:
                 raise ApiError(409, "库存账号名称已存在")
             cursor = DB.execute(
-                "INSERT INTO mall_stock_accounts (name, note, active, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (data["name"], data["note"], data["active"], now, now),
+                "INSERT INTO mall_stock_accounts "
+                "(store_id, name, note, active, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (store_id, data["name"], data["note"], data["active"], now, now),
             )
             row = DB.execute(
                 "SELECT * FROM mall_stock_accounts WHERE id = ?", (cursor.lastrowid,)
@@ -4180,7 +5597,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "item": self._mall_stock_account_payload(row)})
 
     def _api_admin_mall_stock_account_update(self, account_id):
-        self._require_admin()
+        staff, scope, staff_store_id = self._staff_context()
         body = self._read_json()
         data = self._mall_stock_account_input(body, account_id)
         now = now_ts()
@@ -4190,9 +5607,13 @@ class Handler(BaseHTTPRequestHandler):
             ).fetchone()
             if row is None:
                 raise ApiError(404, "库存账号不存在")
+            account_store_id = safe_int(row["store_id"])
+            if scope == "merchant" and account_store_id != staff_store_id:
+                raise ApiError(404, "库存账号不存在")
             duplicate = DB.execute(
-                "SELECT id FROM mall_stock_accounts WHERE name = ? COLLATE NOCASE AND id <> ?",
-                (data["name"], account_id),
+                "SELECT id FROM mall_stock_accounts WHERE store_id = ? "
+                "AND name = ? COLLATE NOCASE AND id <> ?",
+                (account_store_id, data["name"], account_id),
             ).fetchone()
             if duplicate is not None:
                 raise ApiError(409, "库存账号名称已存在")
@@ -4207,12 +5628,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "item": self._mall_stock_account_payload(row)})
 
     def _api_admin_mall_stock_account_delete(self, account_id):
-        self._require_admin()
+        staff, scope, staff_store_id = self._staff_context()
         with DB_LOCK:
             row = DB.execute(
                 "SELECT * FROM mall_stock_accounts WHERE id = ?", (account_id,)
             ).fetchone()
             if row is None:
+                raise ApiError(404, "库存账号不存在")
+            if scope == "merchant" and safe_int(row["store_id"]) != staff_store_id:
                 raise ApiError(404, "库存账号不存在")
             used_by_orders = DB.execute(
                 "SELECT 1 FROM mall_order_stock WHERE account_id = ? LIMIT 1", (account_id,)
@@ -4237,7 +5660,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _api_admin_mall_stock_adjust(self):
-        self._require_admin()
+        staff, scope, staff_store_id = self._staff_context()
         body = self._read_json()
         product_id = safe_int(body.get("productId") or 0)
         account_id = safe_int(body.get("accountId") or 0)
@@ -4257,15 +5680,21 @@ class Handler(BaseHTTPRequestHandler):
         product_name = ""
         with DB_LOCK:
             product = DB.execute(
-                "SELECT id, name FROM mall_products WHERE id = ?", (product_id,)
+                "SELECT id, name, store_id FROM mall_products WHERE id = ?", (product_id,)
             ).fetchone()
             account = DB.execute(
-                "SELECT id, name FROM mall_stock_accounts WHERE id = ?", (account_id,)
+                "SELECT id, name, store_id FROM mall_stock_accounts WHERE id = ?", (account_id,)
             ).fetchone()
             if product is None:
                 raise ApiError(404, "商品不存在")
             if account is None:
                 raise ApiError(404, "库存账号不存在")
+            product_store_id = safe_int(product["store_id"])
+            account_store_id = safe_int(account["store_id"])
+            if scope == "merchant" and product_store_id != staff_store_id:
+                raise ApiError(404, "商品不存在")
+            if product_store_id != account_store_id:
+                raise ApiError(400, "库存账号不属于该商品所在店铺")
             product_name = product["name"] or ""
             existing = DB.execute(
                 "SELECT id, quantity FROM mall_product_stock "
@@ -4371,7 +5800,7 @@ class Handler(BaseHTTPRequestHandler):
         return rows[:500], errors
 
     def _api_admin_mall_stock_import(self):
-        self._require_admin()
+        staff, scope, staff_store_id = self._staff_context()
         body = self._read_json()
         text = str(body.get("text") or "").strip()
         if not text:
@@ -4384,9 +5813,15 @@ class Handler(BaseHTTPRequestHandler):
         now = now_ts()
         accounts_created = 0
         added_quantity = 0
+        import_store_id = staff_store_id if scope == "merchant" else safe_int(body.get("storeId") or 0)
+        if not import_store_id:
+            import_store_id = self._default_store_id()
+        if self._store_row(import_store_id) is None:
+            raise ApiError(400, "所属店铺不存在")
         with DB_LOCK:
             product_rows = DB.execute(
-                "SELECT id, name FROM mall_products ORDER BY id"
+                "SELECT id, name FROM mall_products WHERE store_id = ? ORDER BY id",
+                (import_store_id,),
             ).fetchall()
             product_index = {}
             for product in product_rows:
@@ -4402,7 +5837,10 @@ class Handler(BaseHTTPRequestHandler):
                 checked.append((row, matches[0]))
             existing_accounts = {
                 str(r["name"] or "").strip().lower(): r["id"]
-                for r in DB.execute("SELECT id, name FROM mall_stock_accounts").fetchall()
+                for r in DB.execute(
+                    "SELECT id, name FROM mall_stock_accounts WHERE store_id = ?",
+                    (import_store_id,),
+                ).fetchall()
             }
             DB.execute("BEGIN IMMEDIATE")
             try:
@@ -4412,8 +5850,9 @@ class Handler(BaseHTTPRequestHandler):
                     if account_id is None:
                         cursor = DB.execute(
                             "INSERT INTO mall_stock_accounts "
-                            "(name, note, active, created_at, updated_at) VALUES (?, '', 1, ?, ?)",
-                            (row["accountName"], now, now),
+                            "(store_id, name, note, active, created_at, updated_at) "
+                            "VALUES (?, ?, '', 1, ?, ?)",
+                            (import_store_id, row["accountName"], now, now),
                         )
                         account_id = cursor.lastrowid
                         existing_accounts[key] = account_id
@@ -4432,11 +5871,13 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _api_admin_mall_product_qr(self, product_id):
-        self._require_admin()
+        staff, scope, staff_store_id = self._staff_context()
         with DB_LOCK:
             row = DB.execute(
-                "SELECT qr_file FROM mall_products WHERE id = ?", (product_id,)
+                "SELECT qr_file, store_id FROM mall_products WHERE id = ?", (product_id,)
             ).fetchone()
+            if row is not None and scope == "merchant" and safe_int(row["store_id"]) != staff_store_id:
+                row = None
         name = str((row["qr_file"] if row else "") or "")
         if not name.startswith("qr_"):
             raise ApiError(404, "该商品暂未上传收款码")
@@ -4454,21 +5895,27 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "缺少有效的设备标识")
         return ""
 
-    def _support_find_thread(self, user, client):
+    def _support_find_thread(self, user, client, scope="admin", store_id=0):
+        scope = "merchant" if scope == "merchant" else "admin"
+        store_id = safe_int(store_id) if scope == "merchant" else 0
+        if scope == "merchant" and store_id <= 0:
+            raise ApiError(400, "缺少店铺编号")
         client_hash = hash_device_id(client) if client else ""
         with DB_LOCK:
             if user is not None:
                 if client_hash:
                     row = DB.execute(
-                        "SELECT * FROM support_threads WHERE user_id = ? "
-                        "OR (user_id IS NULL AND client_hash = ?) ORDER BY updated_at DESC, id DESC LIMIT 1",
-                        (user["id"], client_hash),
+                        "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
+                        "AND store_id = ? AND (user_id = ? OR (user_id IS NULL AND client_hash = ?)) "
+                        "ORDER BY updated_at DESC, id DESC LIMIT 1",
+                        (scope, store_id, user["id"], client_hash),
                     ).fetchone()
                 else:
                     row = DB.execute(
-                        "SELECT * FROM support_threads WHERE user_id = ? "
+                        "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
+                        "AND store_id = ? AND user_id = ? "
                         "ORDER BY updated_at DESC, id DESC LIMIT 1",
-                        (user["id"],),
+                        (scope, store_id, user["id"]),
                     ).fetchone()
                 if row is not None and row["user_id"] is None:
                     DB.execute(
@@ -4480,23 +5927,41 @@ class Handler(BaseHTTPRequestHandler):
                 if not client_hash:
                     raise ApiError(400, "缺少有效的设备标识")
                 row = DB.execute(
-                    "SELECT * FROM support_threads WHERE user_id IS NULL AND client_hash = ? "
+                    "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
+                    "AND store_id = ? AND user_id IS NULL AND client_hash = ? "
                     "ORDER BY updated_at DESC, id DESC LIMIT 1",
-                    (client_hash,),
+                    (scope, store_id, client_hash),
                 ).fetchone()
         return row, client_hash
 
-    def _support_ensure_thread(self, user, client):
-        row, client_hash = self._support_find_thread(user, client)
+    def _support_ensure_thread(self, user, client, scope="admin", store_id=0):
+        scope = "merchant" if scope == "merchant" else "admin"
+        store_id = safe_int(store_id) if scope == "merchant" else 0
+        if scope == "merchant" and store_id <= 0:
+            raise ApiError(400, "缺少店铺编号")
+        row, client_hash = self._support_find_thread(user, client, scope, store_id)
         if row is not None:
             return row, client_hash
         now = now_ts()
+        guest_public_id = ""
+        if user is None and client:
+            guest_public_id = guest_public_id_for_client(client, create=True)
+        initial_status = "waiting" if scope == "merchant" else "ai"
         with DB_LOCK:
             cursor = DB.execute(
                 "INSERT INTO support_threads "
-                "(user_id, client_hash, status, created_at, updated_at) "
-                "VALUES (?, ?, 'ai', ?, ?)",
-                (user["id"] if user is not None else None, client_hash, now, now),
+                "(user_id, client_hash, status, scope, store_id, guest_public_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    user["id"] if user is not None else None,
+                    client_hash,
+                    initial_status,
+                    scope,
+                    store_id,
+                    guest_public_id,
+                    now,
+                    now,
+                ),
             )
             thread_id = cursor.lastrowid
             row = DB.execute("SELECT * FROM support_threads WHERE id = ?", (thread_id,)).fetchone()
@@ -4532,10 +5997,39 @@ class Handler(BaseHTTPRequestHandler):
         else:
             messages = []
         status = str(row["status"] if row is not None else "ai") or "ai"
+        scope = str((row["scope"] if row is not None else "admin") or "admin")
+        store_id = safe_int(row["store_id"]) if row is not None and "store_id" in row.keys() else 0
+        human_online = support_human_online() if scope == "admin" else True
+        if scope == "merchant":
+            labels = {
+                "waiting": "等待商家客服",
+                "human": "商家客服已回复",
+                "closed": "已关闭",
+                "ai": "商家客服",
+            }
+            status_label = labels.get(status, status)
+            with DB_LOCK:
+                store_row = DB.execute(
+                    "SELECT id, name, grade FROM mall_stores WHERE id = ?", (store_id,)
+                ).fetchone()
+            store_payload = {
+                "id": store_id,
+                "name": str(store_row["name"]) if store_row else "",
+                "grade": str(store_row["grade"]) if store_row else "",
+                "gradeLabel": STORE_GRADES.get(str(store_row["grade"]) if store_row else "", ""),
+            } if store_row else None
+        else:
+            status_label = SUPPORT_STATUS_LABELS.get(status, status)
+            store_payload = None
         return {
             "threadId": row["id"] if row is not None else 0,
+            "scope": scope,
+            "storeId": store_id,
             "status": status,
-            "statusLabel": SUPPORT_STATUS_LABELS.get(status, status),
+            "statusLabel": status_label,
+            "humanOnline": human_online,
+            "store": store_payload,
+            "guestPublicId": str(row["guest_public_id"] or "") if row is not None else "",
             "humanRequestedAt": iso_utc(safe_int(row["human_requested_at"])) if row is not None and safe_int(row["human_requested_at"]) else "",
             "level2At": iso_utc(safe_int(row["level2_at"])) if row is not None and safe_int(row["level2_at"]) else "",
             "lastAdminAt": iso_utc(safe_int(row["last_admin_at"])) if row is not None and safe_int(row["last_admin_at"]) else "",
@@ -4548,7 +6042,16 @@ class Handler(BaseHTTPRequestHandler):
     def _api_support_thread(self, query):
         user = self._current_user()
         client = self._support_client((query.get("clientId") or [""])[0], required=user is None)
-        row, _client_hash = self._support_find_thread(user, client)
+        scope = str((query.get("scope") or ["admin"])[0] or "admin").strip().lower()
+        scope = "merchant" if scope == "merchant" else "admin"
+        store_id = safe_int((query.get("storeId") or ["0"])[0])
+        if scope == "merchant":
+            store = self._store_row(store_id)
+            if not store or not bool(store["active"]):
+                raise ApiError(404, "店铺不存在或已下架")
+        else:
+            store_id = 0
+        row, _client_hash = self._support_find_thread(user, client, scope, store_id)
         after = safe_int((query.get("after") or ["0"])[0])
         self._send_json(200, {"ok": True, **self._support_thread_payload(row, after)})
 
@@ -4558,16 +6061,30 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(429, "发送太频繁，请稍后再试")
         body = self._read_json()
         client = self._support_client(body.get("clientId"), required=user is None)
+        scope = str(body.get("scope") or "admin").strip().lower()
+        scope = "merchant" if scope == "merchant" else "admin"
+        store_id = safe_int(body.get("storeId") or 0)
+        if scope == "merchant":
+            store = self._store_row(store_id)
+            if not store or not bool(store["active"]):
+                raise ApiError(404, "店铺不存在或已下架")
+        else:
+            store_id = 0
         content = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("content") or "")).strip()
         if not content or len(content) > SUPPORT_MESSAGE_LIMIT:
             raise ApiError(400, "消息内容需为 1–" + str(SUPPORT_MESSAGE_LIMIT) + " 个字")
-        thread, _client_hash = self._support_ensure_thread(user, client)
+        thread, _client_hash = self._support_ensure_thread(user, client, scope, store_id)
         now = now_ts()
         with DB_LOCK:
             thread = DB.execute("SELECT * FROM support_threads WHERE id = ?", (thread["id"],)).fetchone()
             if (thread["status"] or "ai") == "closed":
                 DB.execute(
-                    "UPDATE support_threads SET status = 'ai', updated_at = ? WHERE id = ?",
+                    "UPDATE support_threads SET status = ?, updated_at = ? WHERE id = ?",
+                    ("waiting" if scope == "merchant" else "ai", now, thread["id"]),
+                )
+            elif scope == "merchant" and (thread["status"] or "waiting") == "ai":
+                DB.execute(
+                    "UPDATE support_threads SET status = 'waiting', updated_at = ? WHERE id = ?",
                     (now, thread["id"]),
                 )
             DB.execute(
@@ -4582,7 +6099,7 @@ class Handler(BaseHTTPRequestHandler):
             thread = DB.execute("SELECT * FROM support_threads WHERE id = ?", (thread["id"],)).fetchone()
         status = str(thread["status"] or "ai")
         reply = ""
-        if status == "ai":
+        if scope == "admin" and status == "ai":
             reply = support_keyword_reply(content)
             if not reply and support_ai_enabled() and deepseek_configured():
                 if rate_limited("support-ai:" + (str(user["id"]) if user else self._client_ip()), 30, 600):
@@ -4603,7 +6120,7 @@ class Handler(BaseHTTPRequestHandler):
                     reply = "AI 客服当前已关闭，请点击「转人工客服」等待管理员处理。"
                 else:
                     reply = "AI 客服暂未配置，请点击「转人工客服」等待管理员处理。"
-        if not reply and status == "ai":
+        if scope == "admin" and not reply and status == "ai":
             reply = "AI 客服暂时无法回答，请点击「转人工客服」。"
         if reply:
             now = now_ts()
@@ -4626,7 +6143,15 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(429, "请求太频繁，请稍后再试")
         body = self._read_json()
         client = self._support_client(body.get("clientId"), required=user is None)
-        thread, _client_hash = self._support_ensure_thread(user, client)
+        if str(body.get("scope") or "admin").strip().lower() == "merchant":
+            raise ApiError(400, "商家客服无需转接平台人工客服")
+        if not support_human_online():
+            row, _client_hash = self._support_find_thread(user, client, "admin", 0)
+            payload = self._support_thread_payload(row)
+            payload.update({"ok": True, "humanAvailable": False, "humanOnline": False})
+            self._send_json(200, payload)
+            return
+        thread, _client_hash = self._support_ensure_thread(user, client, "admin", 0)
         now = now_ts()
         status = str(thread["status"] or "ai")
         if status not in ("waiting", "level2", "human"):
@@ -4646,13 +6171,17 @@ class Handler(BaseHTTPRequestHandler):
                     ),
                 )
                 thread = DB.execute("SELECT * FROM support_threads WHERE id = ?", (thread["id"],)).fetchone()
-        self._send_json(200, {"ok": True, **self._support_thread_payload(thread)})
+        payload = self._support_thread_payload(thread)
+        payload.update({"ok": True, "humanAvailable": True})
+        self._send_json(200, payload)
 
     # ---------- 管理端：客服列表、回复、关键词与 AI 开关 ----------
-    def _support_status_counts(self):
+    def _support_status_counts(self, scope="admin", store_id=0):
         with DB_LOCK:
             rows = DB.execute(
-                "SELECT status, COUNT(*) AS count FROM support_threads GROUP BY status"
+                "SELECT status, COUNT(*) AS count FROM support_threads "
+                "WHERE COALESCE(scope, 'admin') = ? AND store_id = ? GROUP BY status",
+                (scope, store_id),
             ).fetchall()
         counts = {key: 0 for key in SUPPORT_STATUS_LABELS}
         for row in rows:
@@ -4661,26 +6190,31 @@ class Handler(BaseHTTPRequestHandler):
         return counts
 
     def _api_admin_support_threads(self, query):
-        self._require_admin()
+        staff, scope, store_id = self._staff_context()
         refresh_support_escalation()
         wanted = str((query.get("status") or ["active"])[0] or "active").strip().lower()
-        counts = self._support_status_counts()
+        counts = self._support_status_counts(scope, store_id)
         with DB_LOCK:
             if wanted == "active":
                 rows = DB.execute(
-                    "SELECT * FROM support_threads WHERE status <> 'closed' "
+                    "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
+                    "AND store_id = ? AND status <> 'closed' "
                     "ORDER BY CASE status WHEN 'level2' THEN 0 WHEN 'waiting' THEN 1 "
-                    "WHEN 'human' THEN 2 ELSE 3 END, updated_at DESC LIMIT 200"
+                    "WHEN 'human' THEN 2 ELSE 3 END, updated_at DESC LIMIT 200",
+                    (scope, store_id),
                 ).fetchall()
             elif wanted in SUPPORT_STATUS_LABELS:
                 rows = DB.execute(
-                    "SELECT * FROM support_threads WHERE status = ? "
+                    "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
+                    "AND store_id = ? AND status = ? "
                     "ORDER BY updated_at DESC LIMIT 200",
-                    (wanted,),
+                    (scope, store_id, wanted),
                 ).fetchall()
             else:
                 rows = DB.execute(
-                    "SELECT * FROM support_threads ORDER BY updated_at DESC LIMIT 200"
+                    "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
+                    "AND store_id = ? ORDER BY updated_at DESC LIMIT 200",
+                    (scope, store_id),
                 ).fetchall()
         items = []
         for row in rows:
@@ -4699,6 +6233,9 @@ class Handler(BaseHTTPRequestHandler):
                 "user": user,
                 "guest": bool(row["user_id"] is None),
                 "clientHash": (row["client_hash"] or "")[:10],
+                "guestPublicId": str(row["guest_public_id"] or "") if "guest_public_id" in row.keys() else "",
+                "scope": str(row["scope"] or "admin") if "scope" in row.keys() else "admin",
+                "storeId": safe_int(row["store_id"]) if "store_id" in row.keys() else 0,
                 "createdAt": iso_utc(safe_int(row["created_at"])),
                 "updatedAt": iso_utc(safe_int(row["updated_at"])) if safe_int(row["updated_at"]) else "",
                 "humanRequestedAt": iso_utc(safe_int(row["human_requested_at"])) if safe_int(row["human_requested_at"]) else "",
@@ -4720,11 +6257,17 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _api_admin_support_thread_detail(self, thread_id):
-        admin = self._require_admin()
+        admin, scope, store_id = self._staff_context()
         refresh_support_escalation()
         with DB_LOCK:
             row = DB.execute("SELECT * FROM support_threads WHERE id = ?", (thread_id,)).fetchone()
             if row is None:
+                raise ApiError(404, "客服会话不存在")
+            row_scope = str(row["scope"] or "admin") if "scope" in row.keys() else "admin"
+            row_store = safe_int(row["store_id"]) if "store_id" in row.keys() else 0
+            if scope == "admin" and row_scope != "admin":
+                raise ApiError(404, "客服会话不存在")
+            if scope == "merchant" and (row_scope != "merchant" or row_store != store_id):
                 raise ApiError(404, "客服会话不存在")
             messages = DB.execute(
                 "SELECT id, role, content, created_at FROM support_messages "
@@ -4734,7 +6277,7 @@ class Handler(BaseHTTPRequestHandler):
         user = self._user_brief(row["user_id"]) if row["user_id"] else None
         status = str(row["status"] or "ai")
         level2_only = safe_int(row["level2_at"]) > 0
-        can_reply = (not level2_only) or support_level2_owner(admin)
+        can_reply = True if scope == "merchant" else ((not level2_only) or support_level2_owner(admin))
         self._send_json(200, {
             "ok": True,
             "id": row["id"],
@@ -4743,6 +6286,9 @@ class Handler(BaseHTTPRequestHandler):
             "user": user,
             "guest": bool(row["user_id"] is None),
             "clientHash": (row["client_hash"] or "")[:10],
+            "guestPublicId": str(row["guest_public_id"] or "") if "guest_public_id" in row.keys() else "",
+            "scope": row_scope,
+            "storeId": row_store,
             "humanRequestedAt": iso_utc(safe_int(row["human_requested_at"])) if safe_int(row["human_requested_at"]) else "",
             "level2At": iso_utc(safe_int(row["level2_at"])) if safe_int(row["level2_at"]) else "",
             "level2Only": level2_only,
@@ -4751,7 +6297,7 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _api_admin_support_reply(self, thread_id):
-        admin = self._require_admin()
+        admin, scope, store_id = self._staff_context()
         body = self._read_json()
         content = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("content") or "")).strip()
         if not content or len(content) > SUPPORT_MESSAGE_LIMIT:
@@ -4759,11 +6305,18 @@ class Handler(BaseHTTPRequestHandler):
         now = now_ts()
         with DB_LOCK:
             row = DB.execute(
-                "SELECT id, level2_at FROM support_threads WHERE id = ?", (thread_id,)
+                "SELECT id, level2_at, scope, store_id FROM support_threads WHERE id = ?",
+                (thread_id,),
             ).fetchone()
             if row is None:
                 raise ApiError(404, "客服会话不存在")
-            if safe_int(row["level2_at"]) > 0 and not support_level2_owner(admin):
+            row_scope = str(row["scope"] or "admin")
+            row_store = safe_int(row["store_id"])
+            if scope == "admin" and row_scope != "admin":
+                raise ApiError(404, "客服会话不存在")
+            if scope == "merchant" and (row_scope != "merchant" or row_store != store_id):
+                raise ApiError(404, "客服会话不存在")
+            if scope == "admin" and safe_int(row["level2_at"]) > 0 and not support_level2_owner(admin):
                 raise ApiError(
                     403,
                     "二级人工客服仅限指定负责人账号处理，其他管理员无法回复",
@@ -4781,15 +6334,22 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _api_admin_support_close(self, thread_id):
-        admin = self._require_admin()
+        admin, scope, store_id = self._staff_context()
         now = now_ts()
         with DB_LOCK:
             row = DB.execute(
-                "SELECT id, level2_at FROM support_threads WHERE id = ?", (thread_id,)
+                "SELECT id, level2_at, scope, store_id FROM support_threads WHERE id = ?",
+                (thread_id,),
             ).fetchone()
             if row is None:
                 raise ApiError(404, "客服会话不存在")
-            if safe_int(row["level2_at"]) > 0 and not support_level2_owner(admin):
+            row_scope = str(row["scope"] or "admin")
+            row_store = safe_int(row["store_id"])
+            if scope == "admin" and row_scope != "admin":
+                raise ApiError(404, "客服会话不存在")
+            if scope == "merchant" and (row_scope != "merchant" or row_store != store_id):
+                raise ApiError(404, "客服会话不存在")
+            if scope == "admin" and safe_int(row["level2_at"]) > 0 and not support_level2_owner(admin):
                 raise ApiError(
                     403,
                     "二级人工客服仅限指定负责人账号处理，其他管理员无法关闭",
@@ -4890,6 +6450,7 @@ class Handler(BaseHTTPRequestHandler):
             "aiEnabled": support_ai_enabled(),
             "aiConfigured": deepseek_configured(),
             "humanWaitSeconds": SUPPORT_HUMAN_WAIT_SECONDS,
+            "humanOnline": support_human_online(),
             "contact": support_contact_payload(),
             "canManageLevel2": support_level2_owner(admin),
         })
@@ -4915,6 +6476,8 @@ class Handler(BaseHTTPRequestHandler):
             set_setting("support_level2_contact", level2)
         if "level2Online" in body:
             set_setting("support_level2_online", "1" if bool(body.get("level2Online")) else "0")
+        if "humanOnline" in body:
+            set_setting("support_human_online", "1" if bool(body.get("humanOnline")) else "0")
         if "aiEnabled" in body:
             set_setting("support_ai_enabled", "1" if bool(body.get("aiEnabled", True)) else "0")
         self._send_json(200, {
@@ -4922,6 +6485,7 @@ class Handler(BaseHTTPRequestHandler):
             "aiEnabled": support_ai_enabled(),
             "aiConfigured": deepseek_configured(),
             "humanWaitSeconds": SUPPORT_HUMAN_WAIT_SECONDS,
+            "humanOnline": support_human_online(),
             "contact": support_contact_payload(),
             "canManageLevel2": support_level2_owner(admin),
         })
@@ -5021,33 +6585,75 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _mall_order_item(self, row, admin=False):
-        status = str(row["status"] or "pending")
+        status = normalize_order_status(row["status"] or "unpaid")
         product_id = row["product_id"]
         quantity = safe_int(row["quantity"])
         price_cents = safe_int(row["price_cents"])
         total_cents = safe_int(row["total_cents"])
         if not total_cents and price_cents:
             total_cents = price_cents * quantity
+        store_id = safe_int(row["store_id"]) if "store_id" in row.keys() else 0
+        store_row = self._store_row(store_id) if store_id else None
+        product_row = None
+        if product_id:
+            with DB_LOCK:
+                product_row = DB.execute(
+                    "SELECT image_file, order_url, pay_url, qr_file, store_id "
+                    "FROM mall_products WHERE id = ?",
+                    (product_id,),
+                ).fetchone()
+        with DB_LOCK:
+            dispute_row = DB.execute(
+                "SELECT id, status FROM mall_disputes WHERE order_id = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (row["id"],),
+            ).fetchone()
+        progress = {
+            "unpaid": 1,
+            "awaiting_ship": 2,
+            "shipped": 3,
+            "completed": 4,
+            "canceled": 0,
+        }.get(status, 1)
         item = {
             "id": row["id"],
             "orderNo": row["order_no"] or "",
             "productId": product_id,
             "product": row["product"],
+            "storeId": store_id,
+            "storeName": str(store_row["name"]) if store_row else "",
+            "storeGrade": str(store_row["grade"]) if store_row else "",
+            "storeGradeLabel": STORE_GRADES.get(str(store_row["grade"]) if store_row else "", ""),
             "quantity": quantity,
             "priceCents": price_cents,
             "totalCents": total_cents,
             "contact": row["contact"] or "",
             "note": row["note"] or "",
             "status": status,
-            "statusLabel": MALL_ORDER_STATUSES.get(status, status),
+            "statusLabel": order_status_label(status),
+            "progressStep": progress,
             "createdAt": iso_utc(safe_int(row["created_at"])),
             "updatedAt": iso_utc(safe_int(row["updated_at"])) if safe_int(row["updated_at"]) else "",
             "handledAt": iso_utc(safe_int(row["handled_at"])) if safe_int(row["handled_at"]) else "",
             "adminNote": row["admin_note"] or "",
+            "paymentSubmittedAt": iso_utc(safe_int(row["payment_submitted_at"])) if "payment_submitted_at" in row.keys() and safe_int(row["payment_submitted_at"]) else "",
+            "paidAt": iso_utc(safe_int(row["paid_at"])) if "paid_at" in row.keys() and safe_int(row["paid_at"]) else "",
+            "shippedAt": iso_utc(safe_int(row["shipped_at"])) if "shipped_at" in row.keys() and safe_int(row["shipped_at"]) else "",
+            "autoCompleteAt": iso_utc(safe_int(row["auto_complete_at"])) if "auto_complete_at" in row.keys() and safe_int(row["auto_complete_at"]) else "",
+            "completedAt": iso_utc(safe_int(row["completed_at"])) if "completed_at" in row.keys() and safe_int(row["completed_at"]) else "",
+            "trackingInfo": str(row["tracking_info"]) if "tracking_info" in row.keys() else "",
+            "payUrl": row_product_value(product_row, "pay_url"),
+            "orderUrl": row_product_value(product_row, "order_url"),
+            "qrAvailable": bool(row_product_value(product_row, "qr_file")),
+            "imagePath": ("/mall-media/" + row_product_value(product_row, "image_file")) if row_product_value(product_row, "image_file") else "",
+            "disputeId": safe_int(dispute_row["id"]) if dispute_row else 0,
+            "disputeStatus": str(dispute_row["status"]) if dispute_row else "",
+            "disputeOpen": bool(dispute_row and dispute_row["status"] == "open"),
         }
         if admin:
             item["userId"] = row["user_id"]
             item["user"] = self._user_brief(row["user_id"])
+            item["userPublicId"] = (item["user"] or {}).get("publicId", "")
         return item
 
     def _mall_order_reserve_stock(self, order_id, product_id, quantity, now):
@@ -5166,7 +6772,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if requested_product_id > 0:
                     product_row = DB.execute(
-                        "SELECT * FROM mall_products WHERE id = ? AND active = 1",
+                        "SELECT p.* FROM mall_products p JOIN mall_stores s ON s.id = p.store_id "
+                        "WHERE p.id = ? AND p.active = 1 AND s.active = 1 AND s.status = 'normal'",
                         (requested_product_id,),
                     ).fetchone()
                     if product_row is None:
@@ -5174,12 +6781,14 @@ class Handler(BaseHTTPRequestHandler):
                     product_id = requested_product_id
                     product = product_row["name"]
                     price_cents = safe_int(product_row["price_cents"])
+                    store_id = safe_int(product_row["store_id"])
                 else:
                     product = (
                         str(body.get("product") or "超凡先锋商城预约").strip()[:80]
                         or "超凡先锋商城预约"
                     )
                     product_id = None
+                    store_id = self._default_store_id()
                 total_cents = price_cents * quantity
                 for _attempt in range(6):
                     candidate = make_mall_order_no(now)
@@ -5191,11 +6800,11 @@ class Handler(BaseHTTPRequestHandler):
                     cursor = DB.execute(
                         """INSERT INTO mall_orders
                             (user_id, product, product_id, quantity, price_cents, total_cents,
-                             contact, note, status, order_no, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
+                             contact, note, status, store_id, order_no, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?, ?, ?)""",
                         (
                             user["id"], product, product_id, quantity, price_cents,
-                            total_cents, contact, note, candidate, now, now,
+                            total_cents, contact, note, store_id, candidate, now, now,
                         ),
                     )
                     order_no = candidate
@@ -5222,8 +6831,14 @@ class Handler(BaseHTTPRequestHandler):
             "priceCents": price_cents,
             "quantity": quantity,
             "totalCents": total_cents,
-            "status": "pending",
-            "statusLabel": MALL_ORDER_STATUSES["pending"],
+            "storeId": store_id,
+            "status": "unpaid",
+            "statusLabel": MALL_ORDER_STATUSES["unpaid"],
+            "paymentSubmittedAt": "",
+            "paidAt": "",
+            "shippedAt": "",
+            "autoCompleteAt": "",
+            "completedAt": "",
             "createdAt": iso_utc(now),
             "service": service,
             "stockTracked": bool(stock_tracked),
@@ -5232,6 +6847,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_mall_order_mine(self):
         user = self._require_user()
+        auto_complete_shipped_orders()
         with DB_LOCK:
             rows = DB.execute(
                 "SELECT * FROM mall_orders WHERE user_id = ? ORDER BY id DESC LIMIT 50",
@@ -5243,31 +6859,139 @@ class Handler(BaseHTTPRequestHandler):
             "service": mall_service_info(),
         })
 
-    def _api_admin_mall_orders(self):
-        self._require_admin()
+    def _api_admin_mall_orders(self, query=None):
+        staff, scope, store_id = self._staff_context()
+        auto_complete_shipped_orders()
+        query = query or {}
+        wanted = str((query.get("status") or ["all"])[0] or "all").strip().lower()
         with DB_LOCK:
+            clauses = []
+            params = []
+            if scope == "merchant":
+                clauses.append("store_id = ?")
+                params.append(store_id)
+            if wanted in MALL_ORDER_STATUSES:
+                clauses.append("status = ?")
+                params.append(wanted)
+            where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
             rows = DB.execute(
-                "SELECT * FROM mall_orders ORDER BY id DESC LIMIT 200"
+                "SELECT * FROM mall_orders" + where + " ORDER BY id DESC LIMIT 300",
+                params,
             ).fetchall()
         items = []
         for row in rows:
             items.append(self._mall_order_item(row, admin=True))
-        self._send_json(200, {"ok": True, "items": items})
+        self._send_json(200, {
+            "ok": True,
+            "items": items,
+            "scope": scope,
+            "storeId": store_id if scope == "merchant" else 0,
+        })
+
+    def _staff_order_row(self, scope, store_id, order_id):
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+        if row is None:
+            raise ApiError(404, "订单不存在")
+        if scope == "merchant" and safe_int(row["store_id"]) != store_id:
+            raise ApiError(404, "订单不存在")
+        return row
+
+    def _api_admin_mall_order_action(self, order_id):
+        staff, scope, store_id = self._staff_context()
+        body = self._read_json()
+        action = str(body.get("action") or "").strip().lower()
+        if action not in ("confirm_payment", "ship", "complete", "cancel"):
+            raise ApiError(400, "订单操作不正确")
+        tracking_info = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("trackingInfo") or "")
+        ).strip()[:300]
+        admin_note = None
+        if "adminNote" in body:
+            admin_note = str(body.get("adminNote") or "").strip()[:300]
+        now = now_ts()
+        with DB_LOCK:
+            row = self._staff_order_row(scope, store_id, order_id)
+            current = normalize_order_status(row["status"] or "unpaid")
+            DB.execute("BEGIN IMMEDIATE")
+            try:
+                if action == "confirm_payment":
+                    if current == "awaiting_ship":
+                        pass
+                    elif current != "unpaid":
+                        raise ApiError(409, "只有未付款订单可以确认收款")
+                    else:
+                        DB.execute(
+                            "UPDATE mall_orders SET status = 'awaiting_ship', paid_at = ?, "
+                            "handled_by = ?, handled_at = 0, updated_at = ? WHERE id = ?",
+                            (now, staff["id"], now, order_id),
+                        )
+                elif action == "ship":
+                    if current == "shipped":
+                        DB.execute(
+                            "UPDATE mall_orders SET tracking_info = ?, updated_at = ? WHERE id = ?",
+                            (tracking_info, now, order_id),
+                        )
+                    elif current != "awaiting_ship":
+                        raise ApiError(409, "只有等待商家发货的订单可以发货")
+                    else:
+                        DB.execute(
+                            "UPDATE mall_orders SET status = 'shipped', shipped_at = ?, "
+                            "auto_complete_at = ?, tracking_info = ?, handled_by = ?, "
+                            "handled_at = 0, updated_at = ? WHERE id = ?",
+                            (now, now + AUTO_COMPLETE_SECONDS, tracking_info, staff["id"], now, order_id),
+                        )
+                elif action == "complete":
+                    if current == "completed":
+                        pass
+                    elif current not in ("shipped", "awaiting_ship"):
+                        raise ApiError(409, "当前订单状态不能标记完成")
+                    else:
+                        DB.execute(
+                            "UPDATE mall_orders SET status = 'completed', completed_at = ?, "
+                            "handled_at = ?, handled_by = ?, auto_complete_at = 0, updated_at = ? "
+                            "WHERE id = ?",
+                            (now, now, staff["id"], now, order_id),
+                        )
+                else:
+                    if current == "canceled":
+                        pass
+                    elif current not in ("unpaid", "awaiting_ship"):
+                        raise ApiError(409, "已发货或已完成的订单不能直接取消，请通过争议处理")
+                    else:
+                        self._mall_order_restore_stock(order_id, now)
+                        DB.execute(
+                            "UPDATE mall_orders SET status = 'canceled', completed_at = 0, "
+                            "auto_complete_at = 0, handled_at = ?, handled_by = ?, updated_at = ? "
+                            "WHERE id = ?",
+                            (now, staff["id"], now, order_id),
+                        )
+                if admin_note is not None:
+                    DB.execute(
+                        "UPDATE mall_orders SET admin_note = ? WHERE id = ?",
+                        (admin_note, order_id),
+                    )
+                DB.execute("COMMIT")
+            except Exception:
+                DB.execute("ROLLBACK")
+                raise
+            row = DB.execute("SELECT * FROM mall_orders WHERE id = ?", (order_id,)).fetchone()
+        self._send_json(200, {"ok": True, "item": self._mall_order_item(row, admin=True)})
 
     def _api_admin_mall_order_handle(self, order_id):
-        admin = self._require_admin()
+        staff, scope, store_id = self._staff_context()
         body = self._read_json()
-        status = str(body.get("status") or "handled").strip()
+        status = normalize_order_status(body.get("status") or "completed")
         if status not in MALL_ORDER_STATUSES:
             raise ApiError(400, "状态不正确")
         has_admin_note = "adminNote" in body
         admin_note = str(body.get("adminNote") or "").strip()[:300]
         now = now_ts()
         with DB_LOCK:
-            row = DB.execute("SELECT * FROM mall_orders WHERE id = ?", (order_id,)).fetchone()
-            if row is None:
-                raise ApiError(404, "订单不存在")
-            current_status = str(row["status"] or "pending")
+            row = self._staff_order_row(scope, store_id, order_id)
+            current_status = normalize_order_status(row["status"] or "unpaid")
             DB.execute("BEGIN IMMEDIATE")
             try:
                 if status == "canceled" and current_status != "canceled":
@@ -5282,25 +7006,56 @@ class Handler(BaseHTTPRequestHandler):
                             order_id, safe_int(row["product_id"]),
                             max(1, safe_int(row["quantity"])), now
                         )
+                paid_at = safe_int(row["paid_at"]) if "paid_at" in row.keys() else 0
+                shipped_at = safe_int(row["shipped_at"]) if "shipped_at" in row.keys() else 0
+                auto_complete_at = safe_int(row["auto_complete_at"]) if "auto_complete_at" in row.keys() else 0
+                completed_at = safe_int(row["completed_at"]) if "completed_at" in row.keys() else 0
+                if status == "unpaid":
+                    paid_at = 0
+                    shipped_at = 0
+                    auto_complete_at = 0
+                    completed_at = 0
+                elif status == "awaiting_ship":
+                    paid_at = paid_at or now
+                    shipped_at = 0
+                    auto_complete_at = 0
+                    completed_at = 0
+                elif status == "shipped":
+                    paid_at = paid_at or now
+                    shipped_at = shipped_at or now
+                    auto_complete_at = auto_complete_at if auto_complete_at > now else now + AUTO_COMPLETE_SECONDS
+                    completed_at = 0
+                elif status == "completed":
+                    paid_at = paid_at or now
+                    shipped_at = shipped_at or now
+                    auto_complete_at = 0
+                    completed_at = now
+                elif status == "canceled":
+                    auto_complete_at = 0
+                    completed_at = 0
                 if has_admin_note:
                     DB.execute(
                         "UPDATE mall_orders SET status = ?, handled_at = ?, handled_by = ?, "
-                        "admin_note = ?, updated_at = ? WHERE id = ?",
+                        "admin_note = ?, paid_at = ?, shipped_at = ?, auto_complete_at = ?, "
+                        "completed_at = ?, updated_at = ? WHERE id = ?",
                         (
                             status,
-                            now if status in ("handled", "completed", "canceled") else 0,
-                            admin["id"] if status in ("handled", "completed", "canceled") else None,
-                            admin_note, now, order_id,
+                            now if status in ("completed", "canceled") else 0,
+                            staff["id"] if status in ("completed", "canceled") else None,
+                            admin_note, paid_at, shipped_at, auto_complete_at, completed_at,
+                            now, order_id,
                         ),
                     )
                 else:
                     DB.execute(
                         "UPDATE mall_orders SET status = ?, handled_at = ?, handled_by = ?, "
+                        "paid_at = ?, shipped_at = ?, auto_complete_at = ?, completed_at = ?, "
                         "updated_at = ? WHERE id = ?",
                         (
                             status,
-                            now if status in ("handled", "completed", "canceled") else 0,
-                            admin["id"] if status in ("handled", "completed", "canceled") else None,
+                            now if status in ("completed", "canceled") else 0,
+                            staff["id"] if status in ("completed", "canceled") else None,
+                            paid_at, shipped_at, auto_complete_at, completed_at,
                             now, order_id,
                         ),
                     )
@@ -5309,6 +7064,468 @@ class Handler(BaseHTTPRequestHandler):
                 DB.execute("ROLLBACK")
                 raise
         self._send_json(200, {"ok": True, "status": status, "statusLabel": MALL_ORDER_STATUSES.get(status, status)})
+
+    def _api_mall_order_payment_submitted(self, order_id):
+        user = self._require_user()
+        now = now_ts()
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_orders WHERE id = ? AND user_id = ?",
+                (order_id, user["id"]),
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "订单不存在")
+            status = normalize_order_status(row["status"] or "unpaid")
+            if status != "unpaid":
+                if safe_int(row["payment_submitted_at"] or 0) > 0:
+                    self._send_json(200, {"ok": True, "item": self._mall_order_item(row)})
+                    return
+                raise ApiError(409, "当前订单不是待付款状态")
+            DB.execute(
+                "UPDATE mall_orders SET payment_submitted_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, order_id),
+            )
+            row = DB.execute("SELECT * FROM mall_orders WHERE id = ?", (order_id,)).fetchone()
+        self._send_json(200, {"ok": True, "item": self._mall_order_item(row)})
+
+    def _api_mall_order_receive(self, order_id):
+        user = self._require_user()
+        auto_complete_shipped_orders()
+        now = now_ts()
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_orders WHERE id = ? AND user_id = ?",
+                (order_id, user["id"]),
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "订单不存在")
+            status = normalize_order_status(row["status"] or "unpaid")
+            if status == "completed":
+                self._send_json(200, {"ok": True, "item": self._mall_order_item(row)})
+                return
+            if status != "shipped":
+                raise ApiError(409, "发货后才能确认收货")
+            DB.execute(
+                "UPDATE mall_orders SET status = 'completed', completed_at = ?, handled_at = ?, "
+                "auto_complete_at = 0, updated_at = ? WHERE id = ?",
+                (now, now, now, order_id),
+            )
+            row = DB.execute("SELECT * FROM mall_orders WHERE id = ?", (order_id,)).fetchone()
+        self._send_json(200, {"ok": True, "item": self._mall_order_item(row)})
+
+    # ---------- 订单争议、证据与人工客服处理时限 ----------
+    def _dispute_evidence_item(self, row):
+        author_id = safe_int(row["author_id"]) if row["author_id"] else 0
+        author_public_id = ""
+        if author_id:
+            with DB_LOCK:
+                author = DB.execute(
+                    "SELECT public_id FROM users WHERE id = ?", (author_id,)
+                ).fetchone()
+            author_public_id = str(author["public_id"] or "") if author else ""
+        role = str(row["author_role"] or "user")
+        role_labels = {
+            "user": "用户",
+            "merchant": "商家",
+            "admin": "平台客服",
+            "system": "系统",
+        }
+        image_file = str(row["image_file"] or "")
+        return {
+            "id": row["id"],
+            "authorId": author_id,
+            "authorPublicId": author_public_id,
+            "authorRole": role,
+            "authorRoleLabel": role_labels.get(role, role),
+            "content": row["content"] or "",
+            "imagePath": ("/mall-media/" + image_file) if image_file else "",
+            "createdAt": iso_utc(safe_int(row["created_at"])),
+        }
+
+    def _dispute_item(self, row, include_evidence=True):
+        with DB_LOCK:
+            order = DB.execute(
+                "SELECT * FROM mall_orders WHERE id = ?", (row["order_id"],)
+            ).fetchone()
+            store = DB.execute(
+                "SELECT * FROM mall_stores WHERE id = ?", (row["store_id"],)
+            ).fetchone()
+            user = DB.execute(
+                "SELECT id, username, public_id FROM users WHERE id = ?", (row["user_id"],)
+            ).fetchone()
+            evidence_rows = []
+            if include_evidence:
+                evidence_rows = DB.execute(
+                    "SELECT * FROM mall_dispute_evidence WHERE dispute_id = ? ORDER BY id ASC",
+                    (row["id"],),
+                ).fetchall()
+        order_status = normalize_order_status(order["status"]) if order else ""
+        total_cents = safe_int(order["total_cents"]) if order else 0
+        created = safe_int(row["created_at"])
+        sla_min = safe_int(row["sla_min_days"], 1)
+        sla_max = safe_int(row["sla_max_days"], 3)
+        status = str(row["status"] or "open")
+        item = {
+            "id": row["id"],
+            "orderId": row["order_id"],
+            "storeId": row["store_id"],
+            "userId": row["user_id"],
+            "user": {
+                "id": row["user_id"],
+                "username": user["username"] if user else "",
+                "publicId": str(user["public_id"] or "") if user else "",
+            },
+            "openedBy": row["opened_by"],
+            "openedRole": row["opened_role"] or "user",
+            "reason": row["reason"] or "",
+            "detail": row["detail"] or "",
+            "status": status,
+            "statusLabel": DISPUTE_STATUS_LABELS.get(status, status),
+            "resolution": row["resolution"] or "",
+            "resolutionAction": row["resolution_action"] or "",
+            "resolvedBy": row["resolved_by"],
+            "resolvedAt": iso_utc(safe_int(row["resolved_at"])) if safe_int(row["resolved_at"]) else "",
+            "largeAmount": total_cents >= DISPUTE_LARGE_AMOUNT_CENTS,
+            "slaMinDays": sla_min,
+            "slaMaxDays": sla_max,
+            "slaLabel": "预计 %d-%d 个工作日（周末处理周期顺延）" % (sla_min, sla_max),
+            "slaMinAt": iso_utc(add_workdays(created, sla_min)) if created else "",
+            "slaMaxAt": iso_utc(add_workdays(created, sla_max)) if created else "",
+            "dueAt": iso_utc(safe_int(row["due_at"])) if safe_int(row["due_at"]) else "",
+            "createdAt": iso_utc(created) if created else "",
+            "updatedAt": iso_utc(safe_int(row["updated_at"])) if safe_int(row["updated_at"]) else "",
+            "order": {
+                "id": row["order_id"],
+                "orderNo": order["order_no"] if order else "",
+                "product": order["product"] if order else "",
+                "quantity": safe_int(order["quantity"]) if order else 0,
+                "totalCents": total_cents,
+                "status": order_status,
+                "statusLabel": order_status_label(order_status) if order_status else "",
+                "storeId": row["store_id"],
+                "storeName": str(store["name"]) if store else "",
+            } if order else None,
+            "store": self._store_payload(store),
+            "evidence": [self._dispute_evidence_item(item) for item in evidence_rows],
+        }
+        return item
+
+    def _evidence_image_from_body(self, body):
+        if not body.get("imageData"):
+            return ""
+        raw, extension = decode_mall_image(body.get("imageData"), "证据图片")
+        return write_mall_image(raw, extension, "evidence")
+
+    def _api_mall_dispute_create(self, order_id):
+        user = self._require_user()
+        body = self._read_json()
+        reason = clean_risk_text(body.get("reason") or "", 120)
+        detail = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("detail") or "")
+        ).strip()[:2000]
+        if len(reason) < 2:
+            raise ApiError(400, "请填写争议原因（至少 2 个字）")
+        if len(detail) < 5:
+            raise ApiError(400, "请描述问题经过（至少 5 个字）")
+        image_file = self._evidence_image_from_body(body)
+        now = now_ts()
+        try:
+            with DB_LOCK:
+                DB.execute("BEGIN IMMEDIATE")
+                try:
+                    order = DB.execute(
+                        "SELECT * FROM mall_orders WHERE id = ? AND user_id = ?",
+                        (order_id, user["id"]),
+                    ).fetchone()
+                    if order is None:
+                        raise ApiError(404, "订单不存在")
+                    status = normalize_order_status(order["status"] or "unpaid")
+                    if status == "canceled":
+                        raise ApiError(409, "已取消的订单不能发起争议")
+                    existing = DB.execute(
+                        "SELECT id FROM mall_disputes WHERE order_id = ? AND status = 'open' LIMIT 1",
+                        (order_id,),
+                    ).fetchone()
+                    if existing is not None:
+                        raise ApiError(409, "该订单已有处理中的争议，请在原争议中补充证据")
+                    total_cents = safe_int(order["total_cents"]) or (
+                        safe_int(order["price_cents"]) * max(1, safe_int(order["quantity"]))
+                    )
+                    sla = dispute_sla_for_order(total_cents, now)
+                    due_at = add_workdays(now, sla["slaMaxDays"])
+                    cursor = DB.execute(
+                        "INSERT INTO mall_disputes "
+                        "(order_id, store_id, user_id, opened_by, opened_role, reason, detail, "
+                        "status, sla_min_days, sla_max_days, due_at, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, 'user', ?, ?, 'open', ?, ?, ?, ?, ?)",
+                        (
+                            order_id,
+                            safe_int(order["store_id"]),
+                            user["id"],
+                            user["id"],
+                            reason,
+                            detail,
+                            sla["slaMinDays"],
+                            sla["slaMaxDays"],
+                            due_at,
+                            now,
+                            now,
+                        ),
+                    )
+                    dispute_id = cursor.lastrowid
+                    DB.execute(
+                        "INSERT INTO mall_dispute_evidence "
+                        "(dispute_id, author_id, author_role, content, image_file, created_at) "
+                        "VALUES (?, ?, 'user', ?, ?, ?)",
+                        (dispute_id, user["id"], detail, image_file, now),
+                    )
+                    DB.execute(
+                        "UPDATE mall_orders SET updated_at = ? WHERE id = ?",
+                        (now, order_id),
+                    )
+                    DB.execute("COMMIT")
+                except Exception:
+                    DB.execute("ROLLBACK")
+                    raise
+        except Exception:
+            delete_mall_image(image_file)
+            raise
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_disputes WHERE id = ?", (dispute_id,)
+            ).fetchone()
+        self._send_json(200, {"ok": True, "item": self._dispute_item(row)})
+
+    def _api_mall_disputes_mine(self):
+        user = self._require_user()
+        auto_complete_shipped_orders()
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT * FROM mall_disputes WHERE user_id = ? ORDER BY id DESC LIMIT 100",
+                (user["id"],),
+            ).fetchall()
+        self._send_json(200, {
+            "ok": True,
+            "items": [self._dispute_item(row) for row in rows],
+        })
+
+    def _api_mall_dispute_detail(self, dispute_id):
+        user = self._require_user()
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_disputes WHERE id = ? AND user_id = ?",
+                (dispute_id, user["id"]),
+            ).fetchone()
+        if row is None:
+            raise ApiError(404, "争议不存在")
+        self._send_json(200, {"ok": True, "item": self._dispute_item(row)})
+
+    def _api_mall_dispute_evidence_add(self, dispute_id):
+        user = self._require_user()
+        body = self._read_json()
+        content = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("content") or "")
+        ).strip()[:2000]
+        if not content and not body.get("imageData"):
+            raise ApiError(400, "请填写补充说明，或上传证据图片")
+        image_file = self._evidence_image_from_body(body)
+        now = now_ts()
+        try:
+            with DB_LOCK:
+                DB.execute("BEGIN IMMEDIATE")
+                try:
+                    row = DB.execute(
+                        "SELECT * FROM mall_disputes WHERE id = ? AND user_id = ?",
+                        (dispute_id, user["id"]),
+                    ).fetchone()
+                    if row is None:
+                        raise ApiError(404, "争议不存在")
+                    if (row["status"] or "open") != "open":
+                        raise ApiError(409, "该争议已处理完成，不能再补充证据")
+                    DB.execute(
+                        "INSERT INTO mall_dispute_evidence "
+                        "(dispute_id, author_id, author_role, content, image_file, created_at) "
+                        "VALUES (?, ?, 'user', ?, ?, ?)",
+                        (dispute_id, user["id"], content, image_file, now),
+                    )
+                    DB.execute(
+                        "UPDATE mall_disputes SET updated_at = ? WHERE id = ?",
+                        (now, dispute_id),
+                    )
+                    DB.execute("COMMIT")
+                except Exception:
+                    DB.execute("ROLLBACK")
+                    raise
+        except Exception:
+            delete_mall_image(image_file)
+            raise
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_disputes WHERE id = ?", (dispute_id,)
+            ).fetchone()
+        self._send_json(200, {"ok": True, "item": self._dispute_item(row)})
+
+    def _staff_dispute_row(self, scope, store_id, dispute_id):
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_disputes WHERE id = ?", (dispute_id,)
+            ).fetchone()
+        if row is None:
+            raise ApiError(404, "争议不存在")
+        if scope == "merchant" and safe_int(row["store_id"]) != store_id:
+            raise ApiError(404, "争议不存在")
+        return row
+
+    def _api_admin_disputes(self, query):
+        self._require_admin()
+        scope, store_id = "admin", 0
+        wanted = str((query.get("status") or ["open"])[0] or "open").strip().lower()
+        if wanted not in ("open", "resolved", "all"):
+            wanted = "open"
+        clauses = []
+        params = []
+        if scope == "merchant":
+            clauses.append("store_id = ?")
+            params.append(store_id)
+        if wanted != "all":
+            clauses.append("status = ?")
+            params.append(wanted)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT * FROM mall_disputes" + where +
+                " ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC LIMIT 200",
+                params,
+            ).fetchall()
+            counts = {"open": 0, "resolved": 0}
+            for row in DB.execute(
+                "SELECT status, COUNT(*) AS count FROM mall_disputes " +
+                ("WHERE store_id = ? " if scope == "merchant" else "") +
+                "GROUP BY status",
+                (store_id,) if scope == "merchant" else (),
+            ).fetchall():
+                counts[str(row["status"] or "open")] = safe_int(row["count"])
+        self._send_json(200, {
+            "ok": True,
+            "status": wanted,
+            "items": [self._dispute_item(row) for row in rows],
+            "counts": counts,
+            "scope": scope,
+            "storeId": store_id if scope == "merchant" else 0,
+        })
+
+    def _api_admin_dispute_detail(self, dispute_id):
+        self._require_admin()
+        row = self._staff_dispute_row("admin", 0, dispute_id)
+        self._send_json(200, {"ok": True, "item": self._dispute_item(row)})
+
+    def _api_admin_dispute_evidence_add(self, dispute_id):
+        staff = self._require_admin()
+        body = self._read_json()
+        content = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("content") or "")
+        ).strip()[:2000]
+        if not content and not body.get("imageData"):
+            raise ApiError(400, "请填写说明，或上传证据图片")
+        image_file = self._evidence_image_from_body(body)
+        now = now_ts()
+        role = "admin"
+        try:
+            with DB_LOCK:
+                DB.execute("BEGIN IMMEDIATE")
+                try:
+                    row = self._staff_dispute_row("admin", 0, dispute_id)
+                    if (row["status"] or "open") != "open":
+                        raise ApiError(409, "该争议已处理完成，不能再补充证据")
+                    DB.execute(
+                        "INSERT INTO mall_dispute_evidence "
+                        "(dispute_id, author_id, author_role, content, image_file, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (dispute_id, staff["id"], role, content, image_file, now),
+                    )
+                    DB.execute(
+                        "UPDATE mall_disputes SET updated_at = ? WHERE id = ?",
+                        (now, dispute_id),
+                    )
+                    DB.execute("COMMIT")
+                except Exception:
+                    DB.execute("ROLLBACK")
+                    raise
+        except Exception:
+            delete_mall_image(image_file)
+            raise
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_disputes WHERE id = ?", (dispute_id,)
+            ).fetchone()
+        self._send_json(200, {"ok": True, "item": self._dispute_item(row)})
+
+    def _api_admin_dispute_resolve(self, dispute_id):
+        admin = self._require_admin()
+        body = self._read_json()
+        action = str(body.get("action") or "").strip().lower()
+        if action not in ("continue", "complete", "cancel"):
+            raise ApiError(400, "处理结果需为继续履约、完成订单或取消订单")
+        resolution = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("resolution") or "")
+        ).strip()[:1000]
+        if len(resolution) < 2:
+            raise ApiError(400, "请填写处理说明")
+        now = now_ts()
+        with DB_LOCK:
+            DB.execute("BEGIN IMMEDIATE")
+            try:
+                row = DB.execute(
+                    "SELECT * FROM mall_disputes WHERE id = ?", (dispute_id,)
+                ).fetchone()
+                if row is None:
+                    raise ApiError(404, "争议不存在")
+                if (row["status"] or "open") != "open":
+                    raise ApiError(409, "该争议已处理完成")
+                order = DB.execute(
+                    "SELECT * FROM mall_orders WHERE id = ?", (row["order_id"],)
+                ).fetchone()
+                if order is None:
+                    raise ApiError(404, "关联订单不存在")
+                current = normalize_order_status(order["status"] or "unpaid")
+                if action == "cancel":
+                    if current != "canceled":
+                        self._mall_order_restore_stock(order["id"], now)
+                        DB.execute(
+                            "UPDATE mall_orders SET status = 'canceled', completed_at = 0, "
+                            "auto_complete_at = 0, handled_at = ?, handled_by = ?, updated_at = ? "
+                            "WHERE id = ?",
+                            (now, admin["id"], now, order["id"]),
+                        )
+                elif action == "complete":
+                    if current == "canceled":
+                        raise ApiError(409, "已取消订单不能直接改为完成，请重新下单或另行处理")
+                    if current != "completed":
+                        DB.execute(
+                            "UPDATE mall_orders SET status = 'completed', completed_at = ?, "
+                            "handled_at = ?, handled_by = ?, auto_complete_at = 0, updated_at = ? "
+                            "WHERE id = ?",
+                            (now, now, admin["id"], now, order["id"]),
+                        )
+                else:
+                    DB.execute(
+                        "UPDATE mall_orders SET updated_at = ? WHERE id = ?",
+                        (now, order["id"]),
+                    )
+                DB.execute(
+                    "UPDATE mall_disputes SET status = 'resolved', resolution = ?, "
+                    "resolution_action = ?, resolved_by = ?, resolved_at = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (resolution, action, admin["id"], now, now, dispute_id),
+                )
+                DB.execute("COMMIT")
+            except Exception:
+                DB.execute("ROLLBACK")
+                raise
+            row = DB.execute(
+                "SELECT * FROM mall_disputes WHERE id = ?", (dispute_id,)
+            ).fetchone()
+        self._send_json(200, {"ok": True, "item": self._dispute_item(row)})
 
     # ---------- 用户认证申请 ----------
     def _api_verification_apply(self):
@@ -5680,6 +7897,7 @@ class Handler(BaseHTTPRequestHandler):
                 "replies": replies,
                 "createdAt": iso_utc(safe_int(row["created_at"])),
                 "updatedAt": iso_utc(now),
+                "guestPublicId": str(row["guest_public_id"] or "") if "guest_public_id" in row.keys() else "",
                 "resolvedAt": iso_utc(now),
                 "expiresAt": iso_utc(expires_at),
             }
@@ -6079,6 +8297,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_meta()
             elif path == "/api/version":
                 self._api_version()
+            elif path == "/api/guest/id":
+                self._api_guest_id(query=query)
             elif path == "/api/announcements":
                 self._api_announcements()
             elif path == "/api/messages":
@@ -6093,6 +8313,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_mall_application_mine()
             elif path == "/api/mall/orders/mine":
                 self._api_mall_order_mine()
+            elif path == "/api/mall/disputes/mine":
+                self._api_mall_disputes_mine()
+            elif re.fullmatch(r"/api/mall/disputes/\d+", path):
+                self._api_mall_dispute_detail(int(path.rsplit("/", 1)[1]))
             elif path == "/api/mall/catalog":
                 self._api_mall_catalog()
             elif re.fullmatch(r"/api/mall/products/\d+/qr", path):
@@ -6102,7 +8326,19 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/admin/mall-applications":
                 self._api_admin_mall_applications(query)
             elif path == "/api/admin/mall-orders":
-                self._api_admin_mall_orders()
+                self._api_admin_mall_orders(query)
+            elif path == "/api/admin/mall-stores":
+                self._api_admin_mall_stores(query)
+            elif path == "/api/admin/merchants":
+                self._api_admin_merchants()
+            elif path == "/api/admin/risk-users":
+                self._api_admin_risk_users(query)
+            elif re.fullmatch(r"/api/admin/risk-users/\d+/events", path):
+                self._api_admin_risk_user_events(int(path.split("/")[4]))
+            elif path == "/api/admin/disputes":
+                self._api_admin_disputes(query)
+            elif re.fullmatch(r"/api/admin/disputes/\d+", path):
+                self._api_admin_dispute_detail(int(path.rsplit("/", 1)[1]))
             elif path == "/api/admin/mall-products":
                 self._api_admin_mall_products()
             elif path == "/api/admin/mall-stock/accounts":
@@ -6164,6 +8400,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_app_appeal()
             elif path == "/api/register":
                 self._api_register()
+            elif path == "/api/guest/id":
+                self._api_guest_id(body=self._read_json())
+            elif path == "/api/risk/events":
+                self._api_risk_event()
             elif path == "/api/login":
                 self._api_login()
             elif path == "/api/logout":
@@ -6188,12 +8428,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_mall_application_create()
             elif path == "/api/mall/orders":
                 self._api_mall_order_create()
+            elif re.fullmatch(r"/api/mall/orders/\d+/payment-submitted", path):
+                self._api_mall_order_payment_submitted(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/mall/orders/\d+/receive", path):
+                self._api_mall_order_receive(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/mall/orders/\d+/disputes", path):
+                self._api_mall_dispute_create(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/mall/disputes/\d+/evidence", path):
+                self._api_mall_dispute_evidence_add(int(path.split("/")[4]))
             elif path == "/api/support/messages":
                 self._api_support_message()
             elif path == "/api/support/human":
                 self._api_support_human()
             elif path == "/api/admin/mall-products":
                 self._api_admin_mall_product_create()
+            elif path == "/api/admin/mall-stores":
+                self._api_admin_mall_store_create()
+            elif re.fullmatch(r"/api/admin/mall-stores/\d+/moderation", path):
+                self._api_admin_mall_store_moderation(int(path.split("/")[4]))
+            elif path == "/api/admin/merchants":
+                self._api_admin_merchant_create()
             elif path == "/api/admin/mall-service":
                 self._api_admin_mall_service()
             elif path == "/api/admin/mall-stock/accounts":
@@ -6214,6 +8468,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_admin_alerts_read()
             elif path == "/api/admin/welfare":
                 self._api_admin_welfare()
+            elif path == "/api/admin/users":
+                self._api_admin_user_create()
             elif path == "/api/admin/announcements":
                 self._api_admin_announcement_create()
             elif re.fullmatch(r"/api/admin/users/\d+/ban", path):
@@ -6230,6 +8486,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_admin_mall_application_handle(int(path.split("/")[4]))
             elif re.fullmatch(r"/api/admin/mall-orders/\d+/handle", path):
                 self._api_admin_mall_order_handle(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/mall-orders/\d+/action", path):
+                self._api_admin_mall_order_action(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/risk-users/\d+/clear", path):
+                self._api_admin_risk_clear(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/disputes/\d+/evidence", path):
+                self._api_admin_dispute_evidence_add(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/admin/disputes/\d+/resolve", path):
+                self._api_admin_dispute_resolve(int(path.split("/")[4]))
             elif path.startswith("/api/"):
                 raise ApiError(404, "接口不存在")
             else:
@@ -6247,6 +8511,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_admin_mall_product_update(int(path.split("/")[4]))
             elif re.fullmatch(r"/api/admin/mall-stock/accounts/\d+", path):
                 self._api_admin_mall_stock_account_update(int(path.rsplit("/", 1)[1]))
+            elif re.fullmatch(r"/api/admin/mall-stores/\d+", path):
+                self._api_admin_mall_store_update(int(path.rsplit("/", 1)[1]))
             elif path.startswith("/api/"):
                 raise ApiError(404, "接口不存在")
             else:
@@ -6267,6 +8533,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if re.fullmatch(r"/api/admin/mall-stock/accounts/\d+", path):
                 self._api_admin_mall_stock_account_delete(int(path.rsplit("/", 1)[1]))
+                return
+            if re.fullmatch(r"/api/admin/mall-stores/\d+", path):
+                self._api_admin_mall_store_delete(int(path.rsplit("/", 1)[1]))
                 return
             if re.fullmatch(r"/api/admin/support/keywords/\d+", path):
                 self._api_admin_support_keyword_delete(int(path.rsplit("/", 1)[1]))
@@ -6313,6 +8582,7 @@ def main():
     for worker, name in (
         (mail_worker_loop, "mail-worker"),
         (feedback_cleanup_loop, "feedback-cleanup"),
+        (mall_auto_complete_loop, "mall-auto-complete"),
     ):
         thread = threading.Thread(target=worker, name=name, daemon=True)
         thread.start()

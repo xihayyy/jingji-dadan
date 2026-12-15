@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '1.6.2';
+  var APP_VERSION = '1.7.0';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -12,9 +12,10 @@
   var OPEN_URL = PUBLIC_BASE_URL + '/open';
   var DEVICE_ID_KEY = 'jingji.device.v1';
   var GUEST_FIRST_USE_KEY = 'jingji.guest.firstUse.v1';
+  var GUEST_ID_KEY = 'jingji.guest.id.v1';
   var FEEDBACK_TICKETS_KEY = 'jingji.feedback.tickets.v1';
   var ANNOUNCEMENT_DISMISS_KEY = 'jingji.announcements.dismissed.v1';
-  var BADGE_LABELS = { user: '普通用户', booster: '打手', gold: '黄金打手', god: '战神打手', admin: '管理员' };
+  var BADGE_LABELS = { user: '普通用户', booster: '打手', gold: '黄金打手', god: '战神打手', admin: '管理员', merchant: '商家' };
   var BADGE_ORDER = ['booster', 'gold', 'god', 'admin'];
   var LATEST_RELEASE_API = 'https://api.github.com/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/releases/latest';
   var LICENSE_URL = GITHUB_REPO_URL + '/blob/main/LICENSE';
@@ -225,15 +226,27 @@
     catalog: [], service: null, catalogLoaded: false, catalogLoading: false, catalogError: '', catalogSeq: 0,
     orderProductId: null, orderProduct: null, orderBusy: false, orderError: '', orderSuccess: null,
     myOrders: [], ordersLoaded: false, loading: false, ordersError: '',
-    qrProduct: null, qrUrl: '', qrLoading: false, qrError: ''
+    orderActionBusy: '',
+    qrProduct: null, qrUrl: '', qrLoading: false, qrError: '',
+    stores: [], activeStoreId: '', activeCategory: '',
+    disputes: [], disputesLoaded: false, disputesLoading: false,
+    disputeOrderId: 0, disputeProduct: '', disputeOpen: false,
+    disputeReason: '', disputeDetail: '', disputeImage: '', disputeImageName: '',
+    disputeEvidence: '', disputeEvidenceImage: '', disputeEvidenceImageName: '',
+    disputeBusy: false, disputeError: '', disputeNotice: '',
+    evidenceImages: {}, evidenceBusy: false
   };
   var supportState = {
     open: false, threadId: 0, status: 'ai', statusLabel: 'AI 客服', messages: [],
     lastMessageId: 0, draft: '', loading: false, sending: false, requesting: false,
     error: '', notice: '', aiEnabled: true, humanRequestedAt: '', level2At: '',
     contact: { expedite: '', level2: '', level2Online: false, qrPath: '' },
+    scope: 'admin', storeId: 0, storeName: '',
+    humanOnline: true, humanAvailable: true, offlineChoice: '',
     pollTimer: null, pollLoading: false
   };
+  var guestIdentity = { publicId: '', loading: false, loaded: false };
+  var riskReport = { queue: [], timer: null, sentAt: {}, suppressed: false };
 
   /* ---------- 基础 ---------- */
   function showToast(message) {
@@ -275,17 +288,19 @@
   function authDefaults() {
     return {
       token: '', username: '', role: 'user', badge: 'user', badgeLabel: BADGE_LABELS.user,
-      vipUntil: '', vipActive: false, unreadMessages: 0
+      publicId: '', vipUntil: '', vipActive: false, unreadMessages: 0
     };
   }
 
   function applyAuthProfile(res) {
     if (!res || typeof res !== 'object') return;
     if (res.username) auth.username = String(res.username);
+    if (res.publicId !== undefined) auth.publicId = String(res.publicId || '');
     if (res.role) auth.role = String(res.role);
     if (res.badge) auth.badge = String(res.badge);
     if (res.badgeLabel) auth.badgeLabel = String(res.badgeLabel);
     if (auth.role === 'admin') auth.badge = 'admin';
+    if (auth.role === 'merchant' && (auth.badge === 'user' || !auth.badge)) auth.badge = 'merchant';
     if (!auth.badge) auth.badge = 'user';
     if (!auth.badgeLabel) auth.badgeLabel = BADGE_LABELS[auth.badge] || BADGE_LABELS.user;
     if (res.vipUntil !== undefined) auth.vipUntil = String(res.vipUntil || '');
@@ -437,6 +452,7 @@
     auth = authDefaults();
     auth.token = saved.token;
     auth.username = String(saved.username || '');
+    auth.publicId = String(saved.publicId || '');
     auth.role = String(saved.role || '');
     auth.badge = String(saved.badge || '');
     auth.badgeLabel = String(saved.badgeLabel || BADGE_LABELS[auth.badge] || '');
@@ -455,7 +471,8 @@
     try {
       if (auth.token) {
         window.localStorage.setItem(AUTH_KEY, JSON.stringify({
-          token: auth.token, username: auth.username, role: auth.role, badge: auth.badge,
+          token: auth.token, username: auth.username, publicId: auth.publicId,
+          role: auth.role, badge: auth.badge,
           badgeLabel: auth.badgeLabel, vipUntil: auth.vipUntil, vipActive: auth.vipActive,
           unreadMessages: auth.unreadMessages
         }));
@@ -519,6 +536,120 @@
   function apiErrorText(err) {
     if (err && err.status) return err.message || '请求失败，请稍后再试';
     return '无法连接账号服务器，请检查网络后重试';
+  }
+
+  function readGuestId() {
+    var cached = safeStorageGet(GUEST_ID_KEY);
+    return /^\d{6,12}$/.test(cached) ? cached : '';
+  }
+
+  function storeGuestId(value) {
+    if (!/^\d{6,12}$/.test(String(value || ''))) return;
+    safeStorageSet(GUEST_ID_KEY, String(value));
+  }
+
+  function loadGuestIdentity(force) {
+    if (!force) {
+      var cached = readGuestId();
+      if (cached) {
+        guestIdentity.publicId = cached;
+        guestIdentity.loaded = true;
+      }
+    }
+    if (guestIdentity.loading) return Promise.resolve(guestIdentity.publicId);
+    if (typeof window.fetch !== 'function') return Promise.resolve(guestIdentity.publicId);
+    guestIdentity.loading = true;
+    return apiRequest('POST', '/api/guest/id', { clientId: getDeviceId() }).then(function (res) {
+      guestIdentity.loading = false;
+      guestIdentity.loaded = true;
+      var value = String((res && (res.publicId || res.guestId)) || '');
+      if (/^\d{6,12}$/.test(value)) {
+        guestIdentity.publicId = value;
+        storeGuestId(value);
+        if (ui.tab === 'me' && !hasOpenOverlay()) renderMe();
+      }
+      return guestIdentity.publicId;
+    }).catch(function () {
+      guestIdentity.loading = false;
+      return guestIdentity.publicId;
+    });
+  }
+
+  function cleanRiskText(value, maxLen) {
+    var text = String(value == null ? '' : value)
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ')
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+\/-]+/gi, '$1***')
+      .replace(/\b(password|passwd|pwd|token|authorization|secret)\b\s*[:=]\s*\S+/gi, '$1=***')
+      .replace(/\s+/g, ' ').trim();
+    var limit = maxLen || 300;
+    return text.length > limit ? text.slice(0, limit) : text;
+  }
+
+  function riskPageName() {
+    try { return cleanRiskText(String(window.location.pathname || '/') + String(window.location.search || ''), 160); }
+    catch (err) { return '/'; }
+  }
+
+  function enqueueRiskEvent(kind, message, detail) {
+    if (riskReport.suppressed) return;
+    var msg = cleanRiskText(message || '', 300);
+    if (!msg) return;
+    var key = String(kind || 'error') + '|' + msg;
+    var now = Date.now();
+    if (riskReport.sentAt[key] && now - riskReport.sentAt[key] < 30000) return;
+    if (Object.keys(riskReport.sentAt).length > 80) riskReport.sentAt = {};
+    riskReport.sentAt[key] = now;
+    riskReport.queue.push({
+      kind: cleanRiskText(kind || 'error', 40),
+      message: msg,
+      detail: cleanRiskText(detail || '', 800),
+      page: riskPageName(),
+      appVersion: APP_VERSION
+    });
+    if (riskReport.queue.length > 12) riskReport.queue = riskReport.queue.slice(-12);
+    if (riskReport.timer) window.clearTimeout(riskReport.timer);
+    riskReport.timer = window.setTimeout(flushRiskEvents, 900);
+  }
+
+  function flushRiskEvents() {
+    riskReport.timer = null;
+    if (!riskReport.queue.length || navigator.onLine === false) return;
+    var batch = riskReport.queue.splice(0, 5);
+    if (!batch.length) return;
+    var headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+    if (auth.token) headers['Authorization'] = 'Bearer ' + auth.token;
+    headers = withAppToken(headers);
+    var body = {
+      clientId: getDeviceId(),
+      appVersion: APP_VERSION,
+      events: batch
+    };
+    try {
+      fetch(API_BASE + '/api/risk/events', {
+        method: 'POST', headers: headers, body: JSON.stringify(body), cache: 'no-store', keepalive: true
+      }).catch(function () {});
+    } catch (err) {
+      riskReport.suppressed = true;
+      window.setTimeout(function () { riskReport.suppressed = false; }, 60000);
+    }
+  }
+
+  function installRiskReporters() {
+    window.addEventListener('error', function (event) {
+      if (!event || (event.target && event.target !== window)) return;
+      var message = event.message || '页面脚本异常';
+      if (/ResizeObserver loop|Script error\.?/i.test(message)) return;
+      enqueueRiskEvent('window_error', message,
+        (event.filename || '') + ':' + (event.lineno || 0) + ':' + (event.colno || 0) +
+        (event.error && event.error.stack ? ' ' + event.error.stack : ''));
+    });
+    window.addEventListener('unhandledrejection', function (event) {
+      var reason = event && event.reason;
+      if (reason && (reason.offline || reason.name === 'AbortError')) return;
+      var message = reason && (reason.message || reason.toString) ? (reason.message || String(reason)) : '未处理的异步异常';
+      if (/无法连接|Failed to fetch|NetworkError|请求失败（/i.test(message)) return;
+      enqueueRiskEvent('unhandled_rejection', message, reason && reason.stack ? reason.stack : '');
+    });
   }
 
   function apiFetchBlob(path) {
@@ -1056,6 +1187,8 @@
       var regEmail = (localProfile.emails && localProfile.emails[0]) || '';
       var regWechat = localProfile.wechatId || '';
       html += '<div class="card acct-card">' +
+        '<div class="acct-id-line">游客ID：<strong>' + esc(guestIdentity.publicId || readGuestId() || '生成中…') + '</strong>' +
+        '<span>登录或咨询客服时会用到，本机保持不变</span></div>' +
         '<p class="acct-lead">登录后，每次记账都会自动上传到服务器；换一台设备登录同一个账号就能接着记。新账号赠 7 天 VIP，当前设备最多可注册 ' + esc(meta.deviceRegistrationLimit) + ' 个账号。</p>' +
         '<label class="acct-label" for="acctUser">用户名</label>' +
         '<input class="field-input acct-input" id="acctUser" type="text" maxlength="24" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="3–24 位中文、字母、数字或下划线">' +
@@ -1095,6 +1228,8 @@
           '<span class="acct-state" id="syncStatus">' + esc(syncStatusText()) + '</span></span>' +
         '</div>' +
         '<div class="acct-vip-line">' + esc(vipText()) + '</div>' +
+        '<div class="acct-id-line">用户ID：<strong>' + esc(auth.publicId || '加载中…') + '</strong>' +
+        '<span>随机数字 ID，可用于登录和客服核对</span></div>' +
         bindNotice +
         '<div class="acct-actions">' +
           '<button class="primary-btn acct-btn" id="syncNowBtn" type="button" data-action="account-sync"' + (sync.pushing ? ' disabled' : '') + '>立即同步</button>' +
@@ -3186,11 +3321,205 @@
     for (var i = 0; i < mallState.catalog.length; i += 1) {
       if (String(mallState.catalog[i].id) === target) return mallState.catalog[i];
     }
+    for (var s = 0; s < mallState.stores.length; s += 1) {
+      var products = mallState.stores[s].products || [];
+      for (var p = 0; p < products.length; p += 1) {
+        if (String(products[p].id) === target) return products[p];
+      }
+    }
     return null;
   }
 
   function mallStatusLabel(status) {
-    return ({ pending: '待处理', paid: '已付款', processing: '处理中', completed: '已完成', handled: '已完成', canceled: '已取消' })[status] || status || '待处理';
+    return ({
+      unpaid: '未付款', awaiting_ship: '等待商家发货', shipped: '发货成功',
+      completed: '已完成', canceled: '已取消', pending: '未付款', paid: '等待商家发货',
+      processing: '等待商家发货', handled: '已完成'
+    })[status] || status || '未付款';
+  }
+
+  function mallStoreById(id) {
+    var target = String(id || '');
+    for (var i = 0; i < mallState.stores.length; i += 1) {
+      if (String(mallState.stores[i].id) === target) return mallState.stores[i];
+    }
+    return null;
+  }
+
+  function mallStoreGradeLabel(store) {
+    return (store && (store.gradeLabel || ({ official: '官方自营', recommended: '高评推荐', new: '新店初到' })[store.grade])) || '商家店铺';
+  }
+
+  function mallStoreGradeClass(store) {
+    return 'mall-grade ' + String((store && store.grade) || 'new');
+  }
+
+  function mallProductCardHtml(product, paused) {
+    var image = product.imagePath
+      ? '<img src="' + esc(product.imagePath) + '" alt="' + esc(product.name) + '" loading="lazy">'
+      : '<span class="mall-product-placeholder">鲸</span>';
+    var stockTracked = !!product.trackStock;
+    var stockLeft = Math.max(0, Number(product.stock) || 0);
+    var soldOut = stockTracked && stockLeft <= 0;
+    var stockTag = stockTracked
+      ? '<span class="mall-stock-tag' + (soldOut ? ' out' : '') + '">' +
+        (soldOut ? '已售罄' : '库存 ' + stockLeft) + '</span>'
+      : '';
+    var official = product.orderUrl
+      ? '<button class="ghost-btn small-btn" type="button" data-action="mall-open-url" data-url="' + esc(product.orderUrl) + '">官方下单</button>'
+      : '';
+    var pay = product.payUrl
+      ? '<button class="ghost-btn small-btn" type="button" data-action="mall-open-url" data-url="' + esc(product.payUrl) + '">个人付款</button>'
+      : '';
+    var qr = product.qrAvailable
+      ? '<button class="ghost-btn small-btn" type="button" data-action="mall-show-qr" data-id="' + esc(product.id) + '">收款码</button>'
+      : '';
+    return '<article class="mall-product-card card">' +
+      '<div class="mall-product-media">' + image + '</div>' +
+      '<div class="mall-product-main">' +
+        '<div class="mall-product-title"><h3>' + esc(product.name) + '</h3>' +
+          '<span class="mall-price">' + L.money(product.priceCents) + '<small>/' + esc(product.unit || '件') + '</small></span></div>' +
+        (stockTag ? '<div class="mall-product-stock">' + stockTag + '</div>' : '') +
+        (product.description ? '<p class="mall-product-desc">' + esc(product.description) + '</p>' : '') +
+        '<div class="mall-product-actions">' +
+          '<button class="primary-btn small-primary" type="button" data-action="mall-order" data-id="' + esc(product.id) + '"' +
+            (paused || soldOut ? ' disabled' : '') + '>' + (paused ? '暂停接单' : (soldOut ? '已售罄' : '立即下单')) + '</button>' + official + pay + qr +
+        '</div>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function renderMallStoreList() {
+    var html = '';
+    mallState.stores.forEach(function (store) {
+      var products = store.products || [];
+      var preview = products.slice(0, 2).map(function (p) { return esc(p.name); }).join('、');
+      var cats = (store.categories || []).slice(0, 4).map(function (c) { return esc(c.name) + ' ' + esc(c.count); }).join(' · ');
+      html += '<button class="card mall-store-card" type="button" data-action="mall-store-open" data-store-id="' + esc(store.id) + '">' +
+        '<div class="mall-store-top"><strong>' + esc(store.name) + '</strong>' +
+          '<span class="' + esc(mallStoreGradeClass(store)) + '">' + esc(mallStoreGradeLabel(store)) + '</span></div>' +
+        (store.description ? '<p class="mall-store-desc">' + esc(store.description) + '</p>' : '') +
+        '<div class="mall-store-meta"><span>' + esc(store.productCount || products.length) + ' 件商品</span>' +
+          (cats ? '<span>' + cats + '</span>' : '') + '</div>' +
+        (preview ? '<p class="mall-store-preview">' + preview + (products.length > 2 ? ' 等' : '') + '</p>' : '') +
+        '<span class="mall-store-enter">进入店铺 →</span>' +
+      '</button>';
+    });
+    return html;
+  }
+
+  function renderMallStoreDetail(store) {
+    var paused = mallServiceInfo().acceptOrders === false || mallServiceInfo().status === 'paused';
+    var categories = store.categories || [];
+    var activeCat = mallState.activeCategory || '';
+    if (activeCat && !categories.some(function (c) { return c.name === activeCat; })) activeCat = '';
+    var products = (store.products || []).filter(function (p) {
+      return !activeCat || String(p.category || '').trim() === activeCat;
+    });
+    var catsHtml = '<button class="mall-cat-item' + (activeCat === '' ? ' active' : '') + '" type="button" data-action="mall-category" data-category="">' +
+      '<span>全部</span><small>' + (store.products || []).length + '</small></button>';
+    categories.forEach(function (cat) {
+      catsHtml += '<button class="mall-cat-item' + (activeCat === cat.name ? ' active' : '') + '" type="button" data-action="mall-category" data-category="' + esc(cat.name) + '">' +
+        '<span>' + esc(cat.name) + '</span><small>' + esc(cat.count) + '</small></button>';
+    });
+    var html = '<div class="mall-store-detail">' +
+      '<button class="text-btn brand" type="button" data-action="mall-store-back">← 返回店铺列表</button>' +
+      '<section class="card mall-store-head">' +
+        '<div class="mall-store-top"><h2>' + esc(store.name) + '</h2>' +
+        '<span class="' + esc(mallStoreGradeClass(store)) + '">' + esc(mallStoreGradeLabel(store)) + '</span></div>' +
+        (store.description ? '<p>' + esc(store.description) + '</p>' : '') +
+        '<button class="ghost-btn small-btn" type="button" data-action="mall-contact-store" data-store-id="' + esc(store.id) + '" data-store-name="' + esc(store.name) + '">联系商家客服</button>' +
+      '</section>' +
+      '<div class="mall-store-browse">' +
+        '<aside class="mall-category-bar">' + catsHtml + '</aside>' +
+        '<div class="mall-store-products">' +
+          (products.length
+            ? products.map(function (product) { return mallProductCardHtml(product, paused); }).join('')
+            : '<div class="card mall-state-card"><div class="mini-empty">该分类暂时没有商品。</div></div>') +
+        '</div>' +
+      '</div>' +
+    '</div>';
+    return html;
+  }
+
+  function mallOrderProgressHtml(order) {
+    var step = Number(order.progressStep) || ({ unpaid: 1, awaiting_ship: 2, shipped: 3, completed: 4 })[order.status] || 1;
+    var labels = ['未付款', '等待商家发货', '发货成功', '已完成'];
+    if (order.status === 'canceled') return '<div class="mall-progress-canceled">订单已取消</div>';
+    return '<div class="mall-progress">' + labels.map(function (label, index) {
+      var n = index + 1;
+      var cls = n < step ? 'done' : (n === step ? 'current' : 'todo');
+      return '<span class="mall-progress-step ' + cls + '"><i>' + n + '</i><b>' + label + '</b></span>';
+    }).join('') + '</div>';
+  }
+
+  function mallDisputeForOrder(orderId) {
+    var target = String(orderId || '');
+    for (var i = 0; i < mallState.disputes.length; i += 1) {
+      var d = mallState.disputes[i];
+      if (d && d.order && String(d.order.id) === target) return d;
+    }
+    return null;
+  }
+
+  function mallOrderHtml(order) {
+    var status = order.status || 'unpaid';
+    var canPay = status === 'unpaid';
+    var canReceive = status === 'shipped';
+    var canDispute = status !== 'canceled';
+    var dispute = mallDisputeForOrder(order.id);
+    var openDispute = dispute && dispute.status === 'open';
+    var busy = String(mallState.orderActionBusy || '') === String(order.id);
+    var storeName = order.storeName || '';
+    var storeId = order.storeId || 0;
+    var payUrlBtn = order.payUrl
+      ? '<button class="ghost-btn small-btn" type="button" data-action="mall-open-url" data-url="' + esc(order.payUrl) + '">打开付款链接</button>'
+      : '';
+    var actions = '';
+    if (canPay) {
+      actions += order.paymentSubmittedAt
+        ? '<span class="mall-pay-submitted">已提交付款，等待商家确认</span>'
+        : '<button class="primary-btn small-primary" type="button" data-action="mall-payment-submitted" data-order-id="' + esc(order.id) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '提交中…' : '我已付款') + '</button>' + payUrlBtn;
+    }
+    if (canReceive) {
+      actions += '<button class="primary-btn small-primary" type="button" data-action="mall-order-receive" data-order-id="' + esc(order.id) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '处理中…' : '确认收货') + '</button>';
+    }
+    if (canDispute && !openDispute) {
+      actions += '<button class="ghost-btn small-btn" type="button" data-action="mall-dispute-open" data-order-id="' + esc(order.id) + '" data-product="' + esc(order.product || '') + '">申请客服介入</button>';
+    }
+    if (dispute) {
+      actions += '<button class="ghost-btn small-btn" type="button" data-action="mall-dispute-view" data-dispute-id="' + esc(dispute.id) + '">' +
+        (openDispute ? '查看争议进度' : '查看处理结果') + '</button>';
+    }
+    if (storeId) {
+      actions += '<button class="ghost-btn small-btn" type="button" data-action="mall-contact-store" data-store-id="' + esc(storeId) + '" data-store-name="' + esc(storeName) + '">联系商家客服</button>';
+    }
+    var timeParts = [];
+    if (order.createdAt) timeParts.push('下单 ' + shortDateTime(order.createdAt));
+    if (order.paymentSubmittedAt) timeParts.push('已提交付款 ' + shortDateTime(order.paymentSubmittedAt));
+    if (order.paidAt) timeParts.push('商家确认 ' + shortDateTime(order.paidAt));
+    if (order.shippedAt) timeParts.push('发货 ' + shortDateTime(order.shippedAt));
+    if (order.autoCompleteAt && status === 'shipped') timeParts.push('预计自动收货 ' + shortDateTime(order.autoCompleteAt));
+    if (order.completedAt) timeParts.push('完成 ' + shortDateTime(order.completedAt));
+    return '<div class="mall-order-row">' +
+      '<div class="mall-order-main">' +
+        '<div class="mall-order-top"><strong>' + esc(order.product) + '</strong>' +
+          '<span class="mall-order-status ' + esc(status) + '">' + esc(order.statusLabel || mallStatusLabel(status)) + '</span></div>' +
+        (storeName ? '<span class="mall-order-store">店铺：' + esc(storeName) + '</span>' : '') +
+        mallOrderProgressHtml(order) +
+        '<span>订单号 ' + esc(order.orderNo || '—') + '</span>' +
+        '<span>' + esc(order.quantity) + ' × ' + L.money(order.priceCents || 0) + ' · 合计 ' + L.money(order.totalCents || 0) + '</span>' +
+        '<span class="mall-order-contact">联系：' + esc(order.contact || '—') + '</span>' +
+        (order.note ? '<span class="mall-order-contact">备注：' + esc(order.note) + '</span>' : '') +
+        (order.adminNote ? '<span class="mall-order-admin-note">商家备注：' + esc(order.adminNote) + '</span>' : '') +
+        (order.trackingInfo ? '<span class="mall-order-contact">发货信息：' + esc(order.trackingInfo) + '</span>' : '') +
+        (status === 'shipped' ? '<span class="mall-order-contact">发货后 48 小时自动收货' + (order.autoCompleteAt ? '（' + esc(shortDateTime(order.autoCompleteAt)) + '）' : '') + '</span>' : '') +
+        (timeParts.length ? '<span class="mall-order-time">' + esc(timeParts.join(' · ')) + '</span>' : '') +
+        (dispute ? '<span class="mall-dispute-tag ' + esc(dispute.status || 'open') + '">客服介入：' +
+          esc(dispute.status === 'open' ? '处理中（' + (dispute.slaLabel || '1-3 个工作日') + '）' : '已处理') + '</span>' : '') +
+        (actions ? '<div class="mall-order-actions">' + actions + '</div>' : '') +
+      '</div>' +
+    '</div>';
   }
 
   function renderMall() {
@@ -3205,8 +3534,8 @@
         (service.note ? '<span class="mall-service-note">' + esc(service.note) + '</span>' : '') + '</div>' +
       '<div class="mall-gate ' + (logged ? 'is-open' : '') + '">' +
         (logged
-          ? '<strong>已登录 @' + esc(auth.username) + '</strong><span>' + badgeHtml(auth.badge, auth.badgeLabel) + ' 可以直接下单</span>'
-          : '<strong>游客可以浏览</strong><span>登录后才能下单、查看收款码和订单记录。</span>') +
+          ? '<strong>用户ID：' + esc(auth.publicId || auth.username) + '</strong><span>' + badgeHtml(auth.badge, auth.badgeLabel) + ' 可以直接下单</span>'
+          : '<strong>游客ID：' + esc(guestIdentity.publicId || readGuestId() || '生成中…') + '</strong><span>登录后才能下单、查看收款码和订单记录。</span>') +
       '</div>' +
       (logged ? '' : '<button class="primary-btn" type="button" data-action="open-account">登录 / 注册</button>') +
     '</section>';
@@ -3219,42 +3548,18 @@
     } else if (mallState.catalogError && !mallState.catalog.length) {
       html += '<div class="card mall-state-card"><div class="form-error" role="alert">' + esc(mallState.catalogError) + '</div>' +
         '<button class="ghost-btn" type="button" data-action="refresh-mall-catalog">重新加载</button></div>';
+    } else if (mallState.stores.length) {
+      var activeStore = mallStoreById(mallState.activeStoreId);
+      if (activeStore) {
+        html += renderMallStoreDetail(activeStore);
+      } else {
+        html += '<div class="mall-store-list">' + renderMallStoreList() + '</div>';
+      }
     } else if (!mallState.catalog.length) {
       html += '<div class="card mall-state-card"><div class="mini-empty">暂时还没有上架商品，稍后再来看看。</div></div>';
     } else {
       html += '<div class="mall-product-list">' + mallState.catalog.map(function (product) {
-        var image = product.imagePath
-          ? '<img src="' + esc(product.imagePath) + '" alt="' + esc(product.name) + '" loading="lazy">'
-          : '<span class="mall-product-placeholder">鲸</span>';
-        var stockTracked = !!product.trackStock;
-        var stockLeft = Math.max(0, Number(product.stock) || 0);
-        var soldOut = stockTracked && stockLeft <= 0;
-        var stockTag = stockTracked
-          ? '<span class="mall-stock-tag' + (soldOut ? ' out' : '') + '">' +
-            (soldOut ? '已售罄' : '库存 ' + stockLeft) + '</span>'
-          : '';
-        var official = product.orderUrl
-          ? '<button class="ghost-btn small-btn" type="button" data-action="mall-open-url" data-url="' + esc(product.orderUrl) + '">官方下单</button>'
-          : '';
-        var pay = product.payUrl
-          ? '<button class="ghost-btn small-btn" type="button" data-action="mall-open-url" data-url="' + esc(product.payUrl) + '">个人付款</button>'
-          : '';
-        var qr = product.qrAvailable
-          ? '<button class="ghost-btn small-btn" type="button" data-action="mall-show-qr" data-id="' + esc(product.id) + '">收款码</button>'
-          : '';
-        return '<article class="mall-product-card card">' +
-          '<div class="mall-product-media">' + image + '</div>' +
-          '<div class="mall-product-main">' +
-            '<div class="mall-product-title"><h3>' + esc(product.name) + '</h3>' +
-              '<span class="mall-price">' + L.money(product.priceCents) + '<small>/' + esc(product.unit || '件') + '</small></span></div>' +
-            (stockTag ? '<div class="mall-product-stock">' + stockTag + '</div>' : '') +
-            (product.description ? '<p class="mall-product-desc">' + esc(product.description) + '</p>' : '') +
-            '<div class="mall-product-actions">' +
-              '<button class="primary-btn small-primary" type="button" data-action="mall-order" data-id="' + esc(product.id) + '"' +
-                (paused || soldOut ? ' disabled' : '') + '>' + (paused ? '暂停接单' : (soldOut ? '已售罄' : '立即下单')) + '</button>' + official + pay + qr +
-            '</div>' +
-          '</div>' +
-        '</article>';
+        return mallProductCardHtml(product, paused);
       }).join('') + '</div>';
       if (mallState.catalogError) {
         html += '<div class="form-error" role="alert">' + esc(mallState.catalogError) + '</div>';
@@ -3301,27 +3606,19 @@
         html += '<div class="mini-empty">还没有订单，选一个商品下单吧。</div>';
       } else {
         html += mallState.myOrders.map(function (order) {
-          var status = order.status || 'pending';
-          return '<div class="mall-order-row">' +
-            '<div class="mall-order-main">' +
-              '<div class="mall-order-top"><strong>' + esc(order.product) + '</strong>' +
-                '<span class="mall-order-status ' + esc(status) + '">' + esc(order.statusLabel || mallStatusLabel(status)) + '</span></div>' +
-              '<span>订单号 ' + esc(order.orderNo || '—') + '</span>' +
-              '<span>' + esc(order.quantity) + ' × ' + L.money(order.priceCents || 0) + ' · 合计 ' + L.money(order.totalCents || 0) + '</span>' +
-              '<span class="mall-order-contact">联系：' + esc(order.contact || '—') + '</span>' +
-              (order.note ? '<span class="mall-order-contact">备注：' + esc(order.note) + '</span>' : '') +
-              (order.adminNote ? '<span class="mall-order-admin-note">管理员备注：' + esc(order.adminNote) + '</span>' : '') +
-              '<span class="mall-order-time">' + esc(shortDateTime(order.createdAt)) + '</span>' +
-            '</div>' +
-          '</div>';
+          return mallOrderHtml(order);
         }).join('');
       }
       html += '</div></section>';
+      html += '<section class="me-section"><div class="section-head"><h2>我的客服争议</h2>' +
+        '<button class="text-btn brand" type="button" data-action="mall-dispute-list">查看全部</button></div>' +
+        '<div class="card mall-disputes-summary"><div class="mini-empty">订单异常可申请客服介入，双方提供证据，普通订单 1-3 个工作日、大额 3-7 个工作日处理。</div></div></section>';
     }
 
     $('#mallContent').innerHTML = html;
     if (!mallState.catalogLoaded && !mallState.catalogLoading && !mallState.catalogError) loadMallCatalog();
     if (logged && !mallState.ordersLoaded && !mallState.loading) loadMallOrders();
+    if (logged && !mallState.disputesLoaded && !mallState.disputesLoading) loadMallDisputes();
   }
 
   function loadMallCatalog(force) {
@@ -3336,6 +3633,11 @@
       mallState.catalogLoading = false;
       mallState.catalogLoaded = true;
       mallState.catalog = Array.isArray(res && res.items) ? res.items : [];
+      mallState.stores = Array.isArray(res && res.stores) ? res.stores : [];
+      if (mallState.activeStoreId && !mallStoreById(mallState.activeStoreId)) {
+        mallState.activeStoreId = '';
+        mallState.activeCategory = '';
+      }
       if (res && res.service) mallState.service = res.service;
       if (ui.tab === 'mall') renderMall();
     }).catch(function (err) {
@@ -3366,6 +3668,228 @@
       mallState.ordersError = apiErrorText(err);
     }).then(function () {
       if (ui.tab === 'mall') renderMall();
+    });
+  }
+
+  function loadMallDisputes() {
+    if (!isLoggedIn() || mallState.disputesLoading) return Promise.resolve();
+    mallState.disputesLoading = true;
+    return apiRequest('GET', '/api/mall/disputes/mine').then(function (res) {
+      mallState.disputes = Array.isArray(res && res.items) ? res.items : [];
+      mallState.disputesLoading = false;
+      mallState.disputesLoaded = true;
+    }).catch(function () {
+      mallState.disputesLoading = false;
+      mallState.disputesLoaded = true;
+    }).then(function () {
+      if (ui.tab === 'mall') renderMall();
+      if (isOpen('dispute')) renderDisputeOverlay();
+    });
+  }
+
+  function refreshMallAfterOrderAction() {
+    mallState.ordersLoaded = false;
+    mallState.disputesLoaded = false;
+    return Promise.all([loadMallOrders(), loadMallDisputes(), loadMallCatalog(true)]);
+  }
+
+  function runMallOrderAction(orderId, action) {
+    if (!isLoggedIn()) { showToast('请先登录'); return; }
+    if (mallState.orderActionBusy) return;
+    mallState.orderActionBusy = String(orderId);
+    if (ui.tab === 'mall') renderMall();
+    var path = '/api/mall/orders/' + encodeURIComponent(String(orderId)) + '/' + action;
+    apiRequest('POST', path, {}).then(function () {
+      mallState.orderActionBusy = '';
+      showToast(action === 'payment-submitted' ? '已提交付款，等待商家确认' : '已确认收货');
+      return refreshMallAfterOrderAction();
+    }).catch(function (err) {
+      mallState.orderActionBusy = '';
+      showToast(apiErrorText(err));
+      if (ui.tab === 'mall') renderMall();
+    });
+  }
+
+  function openDisputeOverlay(orderId, product) {
+    if (!isLoggedIn()) { showToast('请先登录'); switchTab('me'); return; }
+    mallState.disputeOrderId = Number(orderId) || 0;
+    mallState.disputeProduct = String(product || '');
+    mallState.disputeReason = '';
+    mallState.disputeDetail = '';
+    mallState.disputeImage = '';
+    mallState.disputeImageName = '';
+    mallState.disputeError = '';
+    mallState.disputeNotice = '';
+    mallState.evidenceImages = {};
+    openOverlay('dispute');
+    renderDisputeOverlay();
+    loadMallDisputes();
+  }
+
+  function openDisputeList() {
+    if (!isLoggedIn()) { showToast('请先登录'); switchTab('me'); return; }
+    mallState.disputeOrderId = 0;
+    mallState.disputeProduct = '';
+    mallState.disputeError = '';
+    mallState.disputeNotice = '';
+    mallState.evidenceImages = {};
+    openOverlay('dispute');
+    renderDisputeOverlay();
+    loadMallDisputes();
+  }
+
+  function disputeRoleLabel(role) {
+    return ({ user: '我', merchant: '商家', admin: '平台客服' })[role] || '用户';
+  }
+
+  function renderDisputeOverlay() {
+    if (!isOpen('dispute')) return;
+    var body = $('#disputeBody');
+    if (!body) return;
+    var title = $('#disputeTitle');
+    if (title) title.textContent = mallState.disputeOrderId ? '申请客服介入' : '我的客服争议';
+    var html = '';
+    if (mallState.disputeNotice) html += '<div class="notice-inline good">' + esc(mallState.disputeNotice) + '</div>';
+    if (mallState.disputeOrderId) {
+      html += '<div class="card dispute-create">' +
+        '<h3>订单：' + esc(mallState.disputeProduct || ('#' + mallState.disputeOrderId)) + '</h3>' +
+        '<p class="field-hint">请说明问题并上传证据。平台会通知双方提供证据：普通订单 1-3 个工作日、大额订单 3-7 个工作日处理，周末处理周期顺延。</p>' +
+        '<label class="field-block"><span class="field-label">争议原因（必填）</span>' +
+        '<input class="field-input" id="disputeReason" type="text" maxlength="120" placeholder="例如：未按约定发货 / 商品与描述不符" value="' + esc(mallState.disputeReason || '') + '"></label>' +
+        '<label class="field-block"><span class="field-label">问题经过（至少 5 个字）</span>' +
+        '<textarea class="field-input" id="disputeDetail" rows="4" maxlength="2000" placeholder="时间、约定内容、和商家的沟通情况">' + esc(mallState.disputeDetail || '') + '</textarea></label>' +
+        '<label class="field-block"><span class="field-label">证据图片（选填，最大 12MB，自动压缩）</span>' +
+        '<input class="field-input" id="disputeImage" type="file" accept="image/jpeg,image/png"></label>' +
+        (mallState.disputeImage ? '<div class="dispute-image-preview"><img src="' + esc(mallState.disputeImage) + '" alt="证据预览">' +
+          '<button class="text-btn danger" type="button" data-action="dispute-remove-image">移除</button></div>' : '') +
+        (mallState.disputeError ? '<div class="form-error" role="alert">' + esc(mallState.disputeError) + '</div>' : '') +
+        '<button class="primary-btn" type="button" data-action="submit-dispute"' + (mallState.disputeBusy ? ' disabled' : '') + '>' +
+        (mallState.disputeBusy ? '正在提交…' : '提交给客服处理') + '</button>' +
+      '</div>';
+    }
+    html += '<div class="dispute-history"><h3>我的争议记录</h3>';
+    if (mallState.disputesLoading && !mallState.disputesLoaded) {
+      html += '<div class="mini-empty">正在加载争议记录…</div>';
+    } else if (!mallState.disputes.length) {
+      html += '<div class="mini-empty">还没有争议记录。订单有问题时可在订单卡片点“申请客服介入”。</div>';
+    } else {
+      html += mallState.disputes.map(function (d) {
+        var ev = (d.evidence || []).map(function (item) {
+          return '<div class="dispute-evidence-item"><div class="dispute-evidence-head"><strong>' +
+            esc(disputeRoleLabel(item.authorRole)) + '</strong><span>' + esc(shortDateTime(item.createdAt || '')) + '</span></div>' +
+            (item.content ? '<p>' + esc(item.content).replace(/\n/g, '<br>') + '</p>' : '') +
+            (item.imagePath ? '<img class="dispute-evidence-image" src="' + esc(item.imagePath) + '" alt="证据图片" loading="lazy">' : '') +
+          '</div>';
+        }).join('');
+        var evidenceForm = '';
+        if (d.status === 'open') {
+          var img = mallState.evidenceImages[String(d.id)] || '';
+          evidenceForm = '<div class="dispute-evidence-form">' +
+            '<label class="field-block"><span class="field-label">补充证据说明</span>' +
+            '<textarea class="field-input" id="disputeEvidence-' + esc(d.id) + '" rows="2" maxlength="2000" placeholder="补充聊天记录、付款凭证等说明"></textarea></label>' +
+            '<label class="field-block"><span class="field-label">补充证据图片（选填）</span>' +
+            '<input class="field-input" type="file" accept="image/jpeg,image/png" data-dispute-image-input="' + esc(d.id) + '"></label>' +
+            (img ? '<div class="dispute-image-preview"><img src="' + esc(img) + '" alt="补充证据预览"></div>' : '') +
+            '<button class="ghost-btn small-btn" type="button" data-action="submit-dispute-evidence" data-dispute-id="' + esc(d.id) + '">' +
+            (mallState.evidenceBusy ? '提交中…' : '提交补充证据') + '</button>' +
+          '</div>';
+        }
+        return '<div class="card dispute-card">' +
+          '<div class="mall-order-top"><strong>' + esc(d.order ? d.order.product : ('订单 #' + d.orderId)) + '</strong>' +
+            '<span class="mall-dispute-tag ' + esc(d.status || 'open') + '">' + esc(d.status === 'open' ? '处理中' : '已处理') + '</span></div>' +
+          '<span class="field-hint">订单号 ' + esc(d.order && d.order.orderNo || '—') + ' · 店铺 ' + esc(d.store && d.store.name || '—') + '</span>' +
+          '<p><strong>原因：</strong>' + esc(d.reason || '') + '</p>' +
+          '<p>' + esc(d.detail || '').replace(/\n/g, '<br>') + '</p>' +
+          '<p class="field-hint">' + esc(d.slaLabel || '预计 1-3 个工作日处理') +
+            (d.dueAt ? ' · 最晚 ' + esc(shortDateTime(d.dueAt)) : '') + '</p>' +
+          (d.status === 'resolved'
+            ? '<div class="notice-inline good"><strong>处理结果：</strong>' + esc(d.resolution || '已处理') +
+              (d.resolutionAction ? '（' + esc(({ continue: '继续履约', complete: '订单完成', cancel: '订单取消并退款' })[d.resolutionAction] || d.resolutionAction) + '）' : '') + '</div>'
+            : '') +
+          '<div class="dispute-evidence-list">' + (ev || '<div class="mini-empty">暂无证据</div>') + '</div>' +
+          evidenceForm +
+        '</div>';
+      }).join('');
+    }
+    html += '</div>';
+    body.innerHTML = html;
+  }
+
+  function captureDisputeInputs() {
+    var reason = $('#disputeReason');
+    var detail = $('#disputeDetail');
+    if (reason) mallState.disputeReason = reason.value;
+    if (detail) mallState.disputeDetail = detail.value;
+  }
+
+  function submitDispute() {
+    if (mallState.disputeBusy || !mallState.disputeOrderId) return;
+    captureDisputeInputs();
+    var reason = String(mallState.disputeReason || '').trim();
+    var detail = String(mallState.disputeDetail || '').trim();
+    mallState.disputeError = '';
+    if (reason.length < 2) { mallState.disputeError = '请填写争议原因（至少 2 个字）'; renderDisputeOverlay(); return; }
+    if (detail.length < 5) { mallState.disputeError = '请描述问题经过（至少 5 个字）'; renderDisputeOverlay(); return; }
+    mallState.disputeBusy = true;
+    renderDisputeOverlay();
+    var payload = { reason: reason, detail: detail };
+    if (mallState.disputeImage) payload.imageData = mallState.disputeImage;
+    apiRequest('POST', '/api/mall/orders/' + encodeURIComponent(String(mallState.disputeOrderId)) + '/disputes', payload).then(function () {
+      mallState.disputeBusy = false;
+      mallState.disputeOrderId = 0;
+      mallState.disputeProduct = '';
+      mallState.disputeReason = '';
+      mallState.disputeDetail = '';
+      mallState.disputeImage = '';
+      mallState.disputeImageName = '';
+      mallState.disputeNotice = '争议已提交，客服会通知双方提供证据并在 1-3 个工作日内处理（大额 3-7 个工作日，周末顺延）。';
+      mallState.disputesLoaded = false;
+      return Promise.all([loadMallDisputes(), refreshMallAfterOrderAction()]);
+    }).catch(function (err) {
+      mallState.disputeBusy = false;
+      mallState.disputeError = apiErrorText(err);
+      if (isOpen('dispute')) renderDisputeOverlay();
+    });
+  }
+
+  function submitDisputeEvidence(disputeId) {
+    if (mallState.evidenceBusy) return;
+    var input = $('#disputeEvidence-' + disputeId);
+    var content = String(input ? input.value : '').trim();
+    var image = mallState.evidenceImages[String(disputeId)] || '';
+    if (!content && !image) { showToast('请填写补充说明或上传图片'); return; }
+    mallState.evidenceBusy = true;
+    renderDisputeOverlay();
+    var payload = { content: content };
+    if (image) payload.imageData = image;
+    apiRequest('POST', '/api/mall/disputes/' + encodeURIComponent(String(disputeId)) + '/evidence', payload).then(function () {
+      mallState.evidenceBusy = false;
+      delete mallState.evidenceImages[String(disputeId)];
+      showToast('补充证据已提交');
+      mallState.disputesLoaded = false;
+      return loadMallDisputes();
+    }).catch(function (err) {
+      mallState.evidenceBusy = false;
+      showToast(apiErrorText(err));
+      renderDisputeOverlay();
+    });
+  }
+
+  function handleDisputeImage(input, disputeId) {
+    var file = input && input.files && input.files[0];
+    if (!file) return;
+    if (input && input.id === 'disputeImage') captureDisputeInputs();
+    compressProofImage(file).then(function (data) {
+      if (disputeId) mallState.evidenceImages[String(disputeId)] = data;
+      else mallState.disputeImage = data;
+      if (isOpen('dispute')) renderDisputeOverlay();
+      showToast('证据图片已处理');
+    }).catch(function (err) {
+      if (disputeId) showToast(err && err.message ? err.message : '图片处理失败');
+      else {
+        mallState.disputeError = err && err.message ? err.message : '图片处理失败';
+        renderDisputeOverlay();
+      }
     });
   }
 
@@ -3638,16 +4162,29 @@
 
   function supportStatusHtml() {
     var status = supportState.status || 'ai';
-    var labels = { ai: 'AI 客服', waiting: '等待人工', level2: '二级处理', human: '人工处理中', closed: '已关闭' };
+    var merchant = supportState.scope === 'merchant';
+    var labels = merchant
+      ? { ai: '商家客服', waiting: '等待商家客服', human: '商家客服已回复', closed: '已关闭' }
+      : { ai: 'AI 客服', waiting: '等待人工', level2: '二级处理', human: '人工处理中', closed: '已关闭' };
     var hints = {
-      ai: 'AI 会先回答；需要管理员处理时可以转人工。',
-      waiting: '已转人工客服，请稍候，管理员会尽快回复。',
+      ai: merchant ? '这里是店铺客服，留言后商家上线会回复。' : 'AI 会先回答；需要管理员处理时可以转人工。',
+      waiting: merchant ? '已留言，等待商家客服回复。' : '已转人工客服，请稍候，管理员会尽快回复。',
       level2: '等待时间较长，已升级为二级处理，管理员仍会回复你。',
-      human: '人工客服正在处理，请留在本页面查看回复。',
+      human: merchant ? '商家客服已回复，请留在本页面查看。' : '人工客服正在处理，请留在本页面查看回复。',
       closed: '会话已关闭。发送新消息会重新开始咨询。'
     };
-    var canHuman = status === 'ai' || status === 'closed';
-    return '<div class="support-status-row"><span class="support-chip ' + esc(status) + '">' + esc(supportState.statusLabel || labels[status] || status) + '</span>' +
+    var canHuman = !merchant && (status === 'ai' || status === 'closed');
+    var choice = '';
+    if (!merchant && supportState.scope === 'admin' && supportState.offlineChoice === 'choose') {
+      choice = '<div class="support-offline-card" id="supportOfflineChoice">' +
+        '<strong>人工客服已下班</strong>' +
+        '<p>当前没有人工客服在线，请选择：</p>' +
+        '<div class="support-offline-actions">' +
+          '<button class="primary-btn small-primary" type="button" data-action="support-choose-ai">转 AI 客服</button>' +
+          '<button class="ghost-btn small-btn" type="button" data-action="support-choose-feedback">提交反馈</button>' +
+        '</div></div>';
+    }
+    return choice + '<div class="support-status-row"><span class="support-chip ' + esc(status) + '">' + esc(supportState.statusLabel || labels[status] || status) + '</span>' +
       (canHuman
         ? '<button class="ghost-btn small-btn" type="button" data-action="support-human"' + (supportState.requesting ? ' disabled' : '') + '>' +
           (supportState.requesting ? '请求中…' : '转人工客服') + '</button>'
@@ -3667,6 +4204,9 @@
   }
 
   function supportContactHtml() {
+    if (supportState.scope === 'merchant') {
+      return '<div class="support-contact-grid" id="supportContactBox" hidden></div>';
+    }
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
     if (qr.indexOf('?') < 0) qr += '?v=1.6.2';
@@ -3712,12 +4252,16 @@
     var body = $('#supportBody');
     if (!body) return;
     var messages = supportState.messages || [];
+    var merchant = supportState.scope === 'merchant';
+    var emptyHint = merchant
+      ? '你好，这里是店铺客服。请描述你的订单问题，商家上线后会回复你。'
+      : '你好，我是鲸记·打单客服。可以咨询账号、认证、商城或记账问题。';
     body.innerHTML = '<div id="supportStatusBox">' + supportStatusHtml() + '</div>' +
       supportContactHtml() +
       '<div class="support-chat" id="supportMessages">' +
         (messages.length
           ? messages.map(supportMessageHtml).join('')
-          : '<div class="support-msg ai"><div class="support-msg-head">AI 客服</div><p>你好，我是鲸记·打单客服。可以咨询账号、认证、商城或记账问题。</p></div>') +
+          : '<div class="support-msg ai"><div class="support-msg-head">' + (merchant ? '商家客服' : 'AI 客服') + '</div><p>' + emptyHint + '</p></div>') +
       '</div>' +
       (supportState.error ? '<div class="form-error" role="alert">' + esc(supportState.error) + '</div>' : '') +
       '<div class="support-composer">' +
@@ -3772,6 +4316,9 @@
     if (!initial && (supportState.pollLoading || supportState.loading)) return Promise.resolve();
     if (!initial && (supportState.sending || supportState.requesting)) return Promise.resolve();
     var path = '/api/support/thread?clientId=' + encodeURIComponent(getDeviceId());
+    if (supportState.scope === 'merchant') {
+      path += '&scope=merchant&storeId=' + encodeURIComponent(String(supportState.storeId || 0));
+    }
     if (!initial && supportState.lastMessageId) path += '&after=' + encodeURIComponent(String(supportState.lastMessageId));
     if (initial) supportState.loading = true;
     else supportState.pollLoading = true;
@@ -3783,6 +4330,10 @@
       supportState.threadId = Number(res && res.threadId) || 0;
       supportState.status = String(res && res.status || 'ai');
       supportState.statusLabel = String(res && res.statusLabel || '');
+      if (res && res.scope) supportState.scope = String(res.scope);
+      if (res && res.storeId) supportState.storeId = Number(res.storeId) || supportState.storeId;
+      if (res && res.store && res.store.name) supportState.storeName = String(res.store.name);
+      if (res && res.humanOnline !== undefined) supportState.humanOnline = !!res.humanOnline;
       supportState.aiEnabled = res && res.aiEnabled !== false;
       supportState.contact = supportContactFrom(res);
       supportState.humanRequestedAt = String(res && res.humanRequestedAt || '');
@@ -3834,6 +4385,45 @@
     supportState.humanRequestedAt = '';
     supportState.level2At = '';
     supportState.contact = { expedite: '', level2: '', level2Online: false, qrPath: '' };
+    supportState.scope = 'admin';
+    supportState.storeId = 0;
+    supportState.storeName = '';
+    supportState.humanOnline = true;
+    supportState.humanAvailable = true;
+    supportState.offlineChoice = '';
+    var title = $('#supportTitle');
+    if (title) title.textContent = '在线客服';
+    openOverlay('support');
+    renderSupportOverlay();
+    loadSupportThread(true, false);
+  }
+
+  function openStoreSupport(storeId, storeName) {
+    clearSupportPoll();
+    supportState.open = true;
+    supportState.threadId = 0;
+    supportState.scope = 'merchant';
+    supportState.storeId = Number(storeId) || 0;
+    supportState.storeName = String(storeName || '');
+    supportState.status = 'waiting';
+    supportState.statusLabel = '等待商家客服';
+    supportState.messages = [];
+    supportState.lastMessageId = 0;
+    supportState.draft = '';
+    supportState.loading = false;
+    supportState.sending = false;
+    supportState.requesting = false;
+    supportState.error = '';
+    supportState.notice = '';
+    supportState.pollLoading = false;
+    supportState.humanRequestedAt = '';
+    supportState.level2At = '';
+    supportState.contact = { expedite: '', level2: '', level2Online: false, qrPath: '' };
+    supportState.humanOnline = true;
+    supportState.humanAvailable = true;
+    supportState.offlineChoice = '';
+    var title = $('#supportTitle');
+    if (title) title.textContent = '联系商家客服' + (supportState.storeName ? ' · ' + supportState.storeName : '');
     openOverlay('support');
     renderSupportOverlay();
     loadSupportThread(true, false);
@@ -3849,7 +4439,12 @@
     supportState.sending = true;
     supportState.error = '';
     renderSupportOverlay();
-    apiRequest('POST', '/api/support/messages', { clientId: getDeviceId(), content: content }).then(function (res) {
+    var payload = { clientId: getDeviceId(), content: content };
+    if (supportState.scope === 'merchant') {
+      payload.scope = 'merchant';
+      payload.storeId = supportState.storeId;
+    }
+    apiRequest('POST', '/api/support/messages', payload).then(function (res) {
       supportState.sending = false;
       supportState.draft = '';
       supportState.threadId = Number(res && res.threadId) || supportState.threadId;
@@ -3878,6 +4473,10 @@
 
   function requestSupportHuman() {
     if (supportState.requesting || supportState.sending) return;
+    if (supportState.scope === 'merchant') {
+      showToast('商家客服请直接留言，上线后会回复');
+      return;
+    }
     var input = $('#supportInput');
     if (input) supportState.draft = String(input.value || '');
     supportState.requesting = true;
@@ -3897,6 +4496,17 @@
       }
       supportState.humanRequestedAt = String(res && res.humanRequestedAt || '');
       supportState.level2At = String(res && res.level2At || '');
+      if (res && res.humanOnline !== undefined) supportState.humanOnline = !!res.humanOnline;
+      if (res && res.humanAvailable === false) {
+        supportState.humanAvailable = false;
+        supportState.offlineChoice = 'choose';
+        supportState.error = '';
+        updateSupportUi(true);
+        showToast('人工客服当前已下班，请选择 AI 客服或提交反馈');
+        return;
+      }
+      supportState.humanAvailable = true;
+      supportState.offlineChoice = '';
       supportState.error = '';
       updateSupportUi(true);
       scheduleSupportPoll();
@@ -5395,6 +6005,10 @@
       feedbackState.open = false;
     } else if (name === 'support') {
       closeSupport();
+    } else if (name === 'dispute') {
+      closeOverlay('dispute');
+      mallState.disputeOrderId = 0;
+      mallState.disputeError = '';
     } else if (name === 'mallQr') {
       closeOverlay('mallQr');
       revokeMallQr();
@@ -5426,6 +6040,7 @@
     if (isOpen('feedback')) { handleClose('feedback'); return true; }
     if (isOpen('verification')) { handleClose('verification'); return true; }
     if (isOpen('support')) { handleClose('support'); return true; }
+    if (isOpen('dispute')) { handleClose('dispute'); return true; }
     if (isOpen('mallQr')) { handleClose('mallQr'); return true; }
     if (isOpen('mallOrder')) { handleClose('mallOrder'); return true; }
     if (isOpen('record')) { requestCloseRecord(); return true; }
@@ -5485,6 +6100,31 @@
     else if (action === 'submit-mall-apply') submitMallApplication();
     else if (action === 'refresh-mall-catalog') refreshMallCatalog();
     else if (action === 'refresh-mall-orders') loadMallOrders();
+    else if (action === 'mall-store-open') {
+      mallState.activeStoreId = String(trigger && trigger.getAttribute('data-store-id') || '');
+      mallState.activeCategory = '';
+      renderMall();
+    }
+    else if (action === 'mall-store-back') {
+      mallState.activeStoreId = '';
+      mallState.activeCategory = '';
+      renderMall();
+    }
+    else if (action === 'mall-category') {
+      mallState.activeCategory = String(trigger && trigger.getAttribute('data-category') || '');
+      renderMall();
+    }
+    else if (action === 'mall-contact-store') {
+      openStoreSupport(trigger && trigger.getAttribute('data-store-id'), trigger && trigger.getAttribute('data-store-name'));
+    }
+    else if (action === 'mall-payment-submitted') runMallOrderAction(trigger && trigger.getAttribute('data-order-id'), 'payment-submitted');
+    else if (action === 'mall-order-receive') runMallOrderAction(trigger && trigger.getAttribute('data-order-id'), 'receive');
+    else if (action === 'mall-dispute-open') openDisputeOverlay(trigger && trigger.getAttribute('data-order-id'), trigger && trigger.getAttribute('data-product'));
+    else if (action === 'mall-dispute-list') openDisputeList();
+    else if (action === 'mall-dispute-view') openDisputeList();
+    else if (action === 'submit-dispute') submitDispute();
+    else if (action === 'dispute-remove-image') { captureDisputeInputs(); mallState.disputeImage = ''; renderDisputeOverlay(); }
+    else if (action === 'submit-dispute-evidence') submitDisputeEvidence(trigger && trigger.getAttribute('data-dispute-id'));
     else if (action === 'mall-open-url') {
       var mallUrl = trigger && trigger.getAttribute('data-url');
       if (mallUrl && /^https:\/\//i.test(mallUrl)) openExternalUrl(mallUrl);
@@ -5496,6 +6136,16 @@
     else if (action === 'open-support') openSupport();
     else if (action === 'support-send') sendSupportMessage();
     else if (action === 'support-human') requestSupportHuman();
+    else if (action === 'support-choose-ai') {
+      supportState.offlineChoice = 'ai';
+      supportState.humanAvailable = false;
+      updateSupportUi(false);
+      showToast('已切换到 AI 客服，可以直接发送消息');
+    }
+    else if (action === 'support-choose-feedback') {
+      closeSupport();
+      openFeedback();
+    }
     else if (action === 'open-account') { switchTab('me'); var acct = $('#acctUser'); if (acct) { try { acct.focus(); } catch (err) { /* ignore */ } } }
     else if (action === 'switch-me') switchTab('me');
     else if (action === 'open-web') openExternalUrl(meta.webUrl || (PUBLIC_BASE_URL + '/'));
@@ -5641,6 +6291,7 @@
     overlays.mallOrder = $('#mallOrderOverlay');
     overlays.mallQr = $('#mallQrOverlay');
     overlays.support = $('#supportOverlay');
+    overlays.dispute = $('#disputeOverlay');
 
     var mallOrderBody = $('#mallOrderBody');
     if (mallOrderBody) mallOrderBody.addEventListener('input', function (event) {
@@ -5820,6 +6471,14 @@
     $('#userSave').addEventListener('click', saveUserForm);
 
     document.addEventListener('change', function (e) {
+      if (e.target && e.target.id === 'disputeImage') {
+        handleDisputeImage(e.target, '');
+        return;
+      }
+      if (e.target && e.target.getAttribute && e.target.getAttribute('data-dispute-image-input')) {
+        handleDisputeImage(e.target, e.target.getAttribute('data-dispute-image-input'));
+        return;
+      }
       if (e.target && e.target.id === 'profileAvatarFile') {
         handleProfileAvatarFile(e.target);
         return;
@@ -5952,6 +6611,8 @@
     var savedChannel = safeStorageGet(LAST_CHANNEL_KEY);
     if (savedChannel && L.CHANNELS.indexOf(savedChannel) >= 0) ui.lastChannel = savedChannel;
     bindEvents();
+    installRiskReporters();
+    loadGuestIdentity(false);
     window.__onBack = handleBack;
     window.__onUpdateResult = handleNativeUpdateResult;
     var entryTab = '';

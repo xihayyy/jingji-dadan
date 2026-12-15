@@ -13,9 +13,13 @@
 - **统计**：净收入、订单数、平均每单、实付手续费、收入拆分、接单人占比、项目排行和每周收入图。
 - **市场价**：内置 14 条王者代练参考区间，可维护自定义区间；记账时可按中位价填入收入。
 - **商城（独立模块）**：**主导航第一位、打开 App 默认进入商城**；商品预览、预约下单；**下单必须登录/注册**；支持合作入驻申请，游客也可以留下联系方式，管理员在管理端查看。管理端「商城」提供微信扫码入口二维码，扫码直接进入商城。
+- **店铺与商家端**：商城按店铺展示，支持官方自营 / 高评推荐 / 新店初到三种品级，左侧分类、右侧商品；管理员可添加店铺和商家，商家登录后只能管理自己店铺的商品、库存、订单与客服，不能进入平台管理功能。管理端可对店铺执行限制下架、封禁和降低推荐位；封禁后商家不能登录和操作，限制下架或封禁的店铺不会出现在用户商城。
+- **订单与争议**：订单进度包含未付款、等待商家发货、发货成功、已完成；商家确认收款并发货，发货成功 48 小时后自动收货；用户可提交争议与证据，管理员处理争议并记录 1–3 个工作日或大额 3–7 个工作日的处理时限。
+- **数字 ID 与风险预警**：游客和正式用户使用 6–12 位随机数字 ID；客户端运行异常上报管理端风险预警名单，管理员可查看事件并标记处理。
 - **商品与库存管理**：管理端商城支持商品分类、库存账号、单账号初始库存、按账号入库 / 盘点 / 出库、批量入库和销售统计；启用库存管理的商品下单时按账号库存扣减，取消订单自动回补。
 - **社区（独立模块）**：游客可浏览，登录用户可发帖、回复、删除自己的帖子；显示认证标签。
 - **在线客服**：内置 AI 客服和人工升级；用户端客服页展示内置「加快处理问题」企业微信二维码；升级二级处理后展示二级人工客服联系方式。只有指定负责人账号可以设置联系方式、切换二级客服上线 / 下班和回复 / 关闭二级会话，其他管理员只读。
+- **人工客服下班分流**：人工客服下线或访问失败时，用户可选择转 AI 客服或提交反馈；商家客服与平台客服队列彼此隔离。
 - **账号与同步**：注册必须填邮箱；登录后账本自动同步云端，约 5 秒拉取其他设备的修改。找回密码支持「用户名 + 代练通 ID」或「微信号 + 任意已绑定渠道邮箱」。
 - **游客体验**：未登录用户首次打开会看到 3 天体验提示；提示到期后仍可继续在本机记账和导出数据。
 - **消息与反馈**：管理员发送的通知、VIP 天数和邮件状态可在消息中心查看；反馈可查看管理员回复，已解决记录按保留时间清理。
@@ -32,17 +36,17 @@
 - 微信扫码进入商城：<https://jingji-dadan.go.altare.global/mall>（二维码图片：<https://jingji-dadan.go.altare.global/mall-qr.png>）
 - 管理员页面：<https://jingji-dadan.go.altare.global/admin>
 
-**当前版本：v1.6.2**
+**当前版本：v1.7.0**
 
-- 主 App 安装包：[`jingji-dadan-1.6.2.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-1.6.2.apk?v=1.6.2)
-  - SHA256：`c198ae9f2dd62326f1786728354d318e23f18bc04ca77267cb5f51bf56449259`
-- 管理端安装包：`jingji-dadan-admin-1.03.apk`（单独交付）
-  - 版本号 v1.03，versionCode 103，包名 `com.dafeiyu.jingjidadan.admin`
-  - SHA256：`448a4e31d81d13a54a67f9ed3440ddb8fc90f7c46719c711c083093abd8d70b7`（不公开放到下载目录）
+- 主 App 安装包：[`jingji-dadan-1.7.0.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-1.7.0.apk?v=1.7.0)
+  - SHA256：`46bf313796d4fa06c664d2e18e15f4956ebdf8a510930c42e6ee8d31a8ba2436`
+- 管理端安装包：`jingji-dadan-admin-1.05.apk`（单独交付）
+  - 版本号 v1.05，versionCode 105，包名 `com.dafeiyu.jingjidadan.admin`
+  - SHA256：`8f8d7c9bca914d401532664c7d4577206860e445c07fe421744b148663e8cc3e`（不公开放到下载目录）
 
-主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 9，versionName 1.6.2。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 10，versionName 1.7.0。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
 
-1.6.2 修复部分 Android 真机启动时「原生完整性校验不可用」的问题：原生库改用 ARM raw syscall，不再依赖 libc 符号，同时提供 `arm64-v8a` / `armeabi-v7a`，采用 16KB 页对齐。红魔、努比亚等 arm64 骁龙设备使用 `arm64-v8a`。已安装 1.6.1 但启动校验失败的手机，直接覆盖安装 1.6.2 即可，本机账本数据保留。
+1.7.0 新增随机数字 ID、运行异常风险预警、店铺与商品分类、商家端、订单进度与 48 小时自动收货、争议证据与客服处理；管理端可限制下架、封禁店铺或降低推荐位；人工客服下班时用户可选择转 AI 客服或提交反馈。
 
 iPhone / iPad 没有 iOS 安装包，使用网页版 / PWA：Safari 打开 <https://jingji-dadan.go.altare.global>，点「分享 → 添加到主屏幕」。网页版与安卓 App 登录同一账号可同步账本。
 
@@ -85,23 +89,23 @@ DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/se
    ```
 
 3. 把 `server/server.py` 上传到 `/data/server.py`；把 `app/` 网页文件上传到 `/data/www/`；把 `admin/` 上传到 `/data/www/admin/`。
-4. 把主 App APK 以 base64 上传到 `/data/binary/downloads/jingji-dadan-1.6.2.apk.b64`（启动时自动还原到 `/data/www/downloads/`），并上传 `/data/app_guard.key` 与 `/data/admin_owner_guard.json`（只上传哈希配置，不要上传真实验证资料），再更新 `/data/release.json`：
+4. 把主 App APK 以 base64 上传到 `/data/binary/downloads/jingji-dadan-1.7.0.apk.b64`（启动时自动还原到 `/data/www/downloads/`），并上传 `/data/app_guard.key` 与 `/data/admin_owner_guard.json`（只上传哈希配置，不要上传真实验证资料），再更新 `/data/release.json`：
 
    ```json
    {
-     "version": "1.6.2",
-     "versionCode": 9,
-     "apkUrl": "/downloads/jingji-dadan-1.6.2.apk?v=1.6.2",
-     "apkName": "jingji-dadan-1.6.2.apk",
+    "version": "1.7.0",
+    "versionCode": 10,
+    "apkUrl": "/downloads/jingji-dadan-1.7.0.apk?v=1.7.0",
+    "apkName": "jingji-dadan-1.7.0.apk",
      "notes": "本次更新内容",
      "publishedAt": "2026-12-15T00:00:00Z",
      "sha256": "安装包 SHA256",
      "allowedReleases": [
        {
-         "version": "1.6.2",
-         "versionCode": 9,
-         "sha256": "c198ae9f2dd62326f1786728354d318e23f18bc04ca77267cb5f51bf56449259",
-         "apkUrl": "/downloads/jingji-dadan-1.6.2.apk?v=1.6.2"
+        "version": "1.7.0",
+        "versionCode": 10,
+        "sha256": "46bf313796d4fa06c664d2e18e15f4956ebdf8a510930c42e6ee8d31a8ba2436",
+        "apkUrl": "/downloads/jingji-dadan-1.7.0.apk?v=1.7.0"
        }
      ]
    }
@@ -127,7 +131,7 @@ DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/se
 - 服务端：Python 标准库 + SQLite，同时托管网页、管理员页面和版本发布信息。
 - 构建依赖 Android SDK 平台 jar、build-tools `dx`、JDK 与 `tools/vendor` 中的 apksigner。
 
-`tools/build_apk.sh` 输出 `dist/jingji-dadan-1.6.2.apk`；`tools/build_admin_apk.sh` 输出 `dist/jingji-dadan-admin-1.03.apk`。
+`tools/build_apk.sh` 输出 `dist/jingji-dadan-1.7.0.apk`；`tools/build_admin_apk.sh` 输出 `dist/jingji-dadan-admin-1.05.apk`。
 
 ## 开源许可
 

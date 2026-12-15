@@ -654,7 +654,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(body["items"]), 1)
         self.assertEqual(body["items"][0]["id"], order_id)
         self.assertEqual(body["items"][0]["quantity"], 2)
-        self.assertEqual(body["items"][0]["status"], "pending")
+        self.assertEqual(body["items"][0]["status"], "unpaid")
 
         other_name, other_token = self.make_user("mallother")
         status, _headers, body = self.request("GET", "/api/mall/orders/mine", token=other_token)
@@ -867,12 +867,16 @@ class ServerTest(unittest.TestCase):
 
     # ---------- 管理员 ----------
     def admin_login(self):
+        cached = getattr(type(self), "_cached_admin_token", "")
+        if cached:
+            return cached
         status, _headers, body = self.request("POST", "/api/login", {
             "username": self.admin_username,
             "password": self.admin_password,
         })
         self.assertEqual(status, 200, body)
         self.assertEqual(body.get("role"), "admin")
+        type(self)._cached_admin_token = body["token"]
         return body["token"]
 
     def owner_admin_login(self):
@@ -1731,6 +1735,338 @@ class ServerTest(unittest.TestCase):
         status, body = self.support_thread("guest-support-" + secrets.token_hex(6))
         self.assertEqual(status, 200, body)
         self.assertEqual(body["status"], "ai")
+
+    # ---------- v1.7.0：数字 ID / 风险预警 / 店铺商家 / 订单与争议 ----------
+    def test_guest_numeric_id_and_runtime_risk_alert(self):
+        device_id = "device-" + secrets.token_hex(8)
+        status, _headers, body = self.request("POST", "/api/guest/id", {"deviceId": device_id})
+        self.assertEqual(status, 200, body)
+        guest_id = body.get("guestId")
+        self.assertRegex(str(guest_id), r"^\d{6,12}$")
+        status, _headers, body = self.request("POST", "/api/guest/id", {"deviceId": device_id})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("guestId"), guest_id, "同一设备应保持同一个游客数字 ID")
+
+        status, _headers, body = self.request("POST", "/api/risk/events", {
+            "clientId": device_id,
+            "events": [{
+                "kind": "runtime",
+                "message": "TypeError: 测试异常",
+                "detail": "at test.js:1:1",
+                "page": "mall",
+                "appVersion": "1.7.0",
+            }],
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("accepted"), 1)
+
+        admin = self.admin_login()
+        status, _headers, body = self.request(
+            "GET", "/api/admin/risk-users?status=open&q=" + str(guest_id), token=admin
+        )
+        self.assertEqual(status, 200, body)
+        item = next((row for row in body["items"] if row["publicId"] == guest_id), None)
+        self.assertIsNotNone(item, body)
+        self.assertGreaterEqual(item["riskScore"], 1)
+        risk_id = item["id"]
+        status, _headers, body = self.request(
+            "GET", "/api/admin/risk-users/%d/events" % risk_id, token=admin
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(body["events"]), 1)
+        self.assertIn("TypeError", body["events"][0]["message"])
+        status, _headers, body = self.request(
+            "POST", "/api/admin/risk-users/%d/clear" % risk_id,
+            {"action": "clear"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "GET", "/api/admin/risk-users?status=cleared&q=" + str(guest_id), token=admin
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(any(row["id"] == risk_id for row in body["items"]))
+
+    def test_admin_creates_user_store_merchant_and_enforces_merchant_scope(self):
+        admin = self.admin_login()
+        username = "newuser_" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/users", {
+            "username": username, "password": "secret123", "email": username + "@example.com",
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        created = body.get("item") or body.get("user") or body
+        public_id = created.get("publicId")
+        self.assertRegex(str(public_id), r"^\d{6,12}$")
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": username, "password": "secret123",
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("role"), "user")
+        self.assertEqual(body.get("publicId"), public_id)
+
+        store_name = "测试店铺-" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/mall-stores", {
+            "name": store_name, "grade": "recommended", "description": "测试店铺简介",
+            "sortOrder": 5, "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        store_id = body["item"]["id"]
+        self.assertEqual(body["item"]["gradeLabel"], "高评推荐")
+
+        merchant_name = "merchant_" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/merchants", {
+            "username": merchant_name, "password": "secret123", "storeId": store_id,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        merchant_public_id = body["item"]["publicId"]
+        self.assertRegex(str(merchant_public_id), r"^\d{6,12}$")
+
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": merchant_name, "password": "secret123", "portal": "merchant",
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("role"), "merchant")
+        self.assertEqual(body.get("storeId"), store_id)
+        merchant_token = body["token"]
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": merchant_name, "password": "secret123", "portal": "admin",
+        })
+        self.assertEqual(status, 403, body)
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-products", {
+                "name": "店铺测试商品-" + secrets.token_hex(4),
+                "priceCents": 2500, "unit": "件", "category": "测试分类",
+                "active": True,
+            }, token=merchant_token,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"].get("storeId"), store_id)
+        for path in ("/api/admin/users", "/api/admin/mall-stores", "/api/admin/merchants",
+                     "/api/admin/risk-users", "/api/admin/disputes"):
+            status, _headers, _body = self.request("GET", path, token=merchant_token)
+            self.assertEqual(status, 403, path)
+
+        support_client = "merchant-support-" + secrets.token_hex(8)
+        status, _headers, body = self.request("POST", "/api/support/messages", {
+            "clientId": support_client, "content": "商家客服队列隔离测试",
+            "scope": "merchant", "storeId": store_id,
+        })
+        self.assertEqual(status, 200, body)
+        support_thread_id = body.get("threadId")
+        self.assertGreater(support_thread_id, 0)
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/threads?status=all", token=merchant_token,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(any(row["id"] == support_thread_id for row in body["items"]))
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/threads?status=all", token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertFalse(any(row["id"] == support_thread_id for row in body["items"]))
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/threads/%d" % support_thread_id, token=admin,
+        )
+        self.assertEqual(status, 404, body)
+
+    def test_mall_order_progress_dispute_evidence_and_resolution(self):
+        admin = self.admin_login()
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        store = body["stores"][0]
+        product_name = "流程测试商品-" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/mall-products", {
+            "name": product_name, "priceCents": 5000, "unit": "件",
+            "category": "测试分类", "storeId": store["id"],
+            "trackStock": True, "stockQuantity": 3, "stockAccountName": "流程测试号 A",
+            "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        product_id = body["item"]["id"]
+        _username, user_token = self.make_user("mallflow")
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": product_id, "quantity": 1, "contact": "wx-flow",
+        }, token=user_token)
+        self.assertEqual(status, 200, body)
+        order_id = body["id"]
+        self.assertEqual(body["status"], "unpaid")
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/payment-submitted" % order_id, {}, token=user_token
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["item"].get("paymentSubmittedAt"))
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % order_id,
+            {"action": "confirm_payment"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "awaiting_ship")
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % order_id,
+            {"action": "ship", "trackingInfo": "SF123456789"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "shipped")
+        self.assertTrue(body["item"].get("autoCompleteAt"))
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/receive" % order_id, {}, token=user_token
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "completed")
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": product_id, "quantity": 1, "contact": "wx-flow-2",
+        }, token=user_token)
+        self.assertEqual(status, 200, body)
+        order2 = body["id"]
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/disputes" % order2, {
+                "reason": "未收到发货信息",
+                "detail": "付款后等待三天仍没有发货记录，请人工客服核实处理。",
+            }, token=user_token,
+        )
+        self.assertEqual(status, 200, body)
+        dispute = body["item"]
+        dispute_id = dispute["id"]
+        self.assertEqual(dispute["status"], "open")
+        self.assertTrue(dispute.get("slaLabel"))
+        self.assertTrue(dispute.get("dueAt"))
+        status, _headers, body = self.request(
+            "POST", "/api/admin/disputes/%d/evidence" % dispute_id,
+            {"content": "平台已联系商家核实发货记录"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/disputes/%d/resolve" % dispute_id,
+            {"action": "cancel", "resolution": "核实后取消订单并原路退款"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "resolved")
+        self.assertEqual(body["item"]["resolutionAction"], "cancel")
+        status, _headers, body = self.request(
+            "GET", "/api/mall/orders/mine", token=user_token
+        )
+        self.assertEqual(status, 200, body)
+        target = next(row for row in body["items"] if row["id"] == order2)
+        self.assertEqual(target["status"], "canceled")
+
+    def test_admin_can_limit_ban_and_demote_store(self):
+        admin = self.admin_login()
+        store_a_name = "管控测试A-" + secrets.token_hex(4)
+        store_b_name = "管控测试B-" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/mall-stores", {
+            "name": store_a_name, "grade": "recommended", "description": "A",
+            "sortOrder": 500, "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        store_a = body["item"]["id"]
+        status, _headers, body = self.request("POST", "/api/admin/mall-stores", {
+            "name": store_b_name, "grade": "new", "description": "B",
+            "sortOrder": 400, "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        store_b = body["item"]["id"]
+
+        merchant_name = "modmerchant_" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/merchants", {
+            "username": merchant_name, "password": "secret123", "storeId": store_a,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": merchant_name, "password": "secret123", "portal": "merchant",
+        })
+        self.assertEqual(status, 200, body)
+        merchant_token = body["token"]
+        product_name = "管控测试商品-" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/mall-products", {
+            "name": product_name, "priceCents": 3000, "unit": "件",
+            "category": "测试分类", "active": True,
+        }, token=merchant_token)
+        self.assertEqual(status, 200, body)
+        product_id = body["item"]["id"]
+        _username, user_token = self.make_user("modstore")
+
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        store_ids = [row["id"] for row in body["stores"]]
+        self.assertLess(store_ids.index(store_a), store_ids.index(store_b))
+        self.assertTrue(any(row["id"] == product_id for row in body["items"]))
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stores/%d/moderation" % store_a,
+            {"action": "demote", "step": 200}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["recommendWeight"], -200)
+        self.assertEqual(body["item"]["effectiveSortOrder"], 300)
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        store_ids = [row["id"] for row in body["stores"]]
+        self.assertGreater(store_ids.index(store_a), store_ids.index(store_b))
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stores/%d/moderation" % store_a,
+            {"action": "reset_rank"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["recommendWeight"], 0)
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stores/%d/moderation" % store_a,
+            {"action": "limit", "reason": "测试限制下架"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "limited")
+        self.assertEqual(body["item"]["statusReason"], "测试限制下架")
+        self.assertFalse(body["item"]["catalogVisible"])
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertFalse(any(row["id"] == store_a for row in body["stores"]))
+        self.assertFalse(any(row["id"] == product_id for row in body["items"]))
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": product_id, "quantity": 1, "contact": "wx-limit",
+        }, token=user_token)
+        self.assertEqual(status, 404, body)
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": merchant_name, "password": "secret123", "portal": "merchant",
+        })
+        self.assertEqual(status, 200, body)
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stores/%d/moderation" % store_a,
+            {"action": "restore"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "normal")
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertTrue(any(row["id"] == store_a for row in body["stores"]))
+
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stores/%d/moderation" % store_a,
+            {"action": "ban", "reason": "测试封禁"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "banned")
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": merchant_name, "password": "secret123", "portal": "merchant",
+        })
+        self.assertEqual(status, 403, body)
+        status, _headers, body = self.request(
+            "GET", "/api/admin/mall-products", token=merchant_token,
+        )
+        self.assertEqual(status, 403, body)
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertFalse(any(row["id"] == product_id for row in body["items"]))
+        status, _headers, body = self.request("POST", "/api/mall/orders", {
+            "productId": product_id, "quantity": 1, "contact": "wx-ban",
+        }, token=user_token)
+        self.assertEqual(status, 404, body)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stores/%d/moderation" % store_a,
+            {"action": "demote"}, token=merchant_token,
+        )
+        self.assertEqual(status, 403, body)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-stores/%d/moderation" % store_a,
+            {"action": "restore"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
 
     # ---------- CORS（安卓 WebView 跨域） ----------
     def test_cors_preflight_and_headers(self):
