@@ -1,3 +1,33 @@
+## 鲸记·打单 v1.8.0 / 管理端 v1.06（2026-12-15）
+
+### 新增与修复
+- **认证申请提交修复**：修复服务端部分 POST 接口未读取请求体、在 HTTP/1.1 长连接中留下请求体并污染下一个请求行的问题；此前会导致认证申请提交出现 `501` 并被前端显示为「无法连接账号服务器」。服务端现在会在请求结束后统一排空未读取的请求体，并新增长连接回归测试。
+- **商品图片和收款码上传**：管理端 Android 文件选择器已接入 WebView `onShowFileChooser` / `onActivityResult`，允许图片 MIME 为空时按扩展名识别，修复无法选择、无法上传商品图片和收款码的问题。
+- **通知权限与订单通知**：主 App 和管理端 Android 请求 `POST_NOTIFICATIONS`（Android 13+），下单成功或订单状态变化时发送本地通知；管理端轮询新订单并通知管理员 / 商家。
+- **统一人工客服**：移除二级人工处理与二级客服入口；转人工后统一进入人工客服队列，用户端只展示一张人工客服联系方式卡片；任意管理员可保存联系方式、切换上下线和回复 / 关闭会话。历史 `level2` 会话自动迁移并映射为 `human`。
+- **热修说明**：认证连接错位修复已先行热修到线上；完整 v1.8.0 发布包含该修复。
+
+### 安装包
+- 主 App `jingji-dadan-1.8.0.apk`（versionCode 11，versionName 1.8.0，包名 `com.dafeiyu.jingjidadan`）
+  - SHA256：`561ff1da7e522bfb89fd64aa0e43bfde23d844d1bfd83f040954fcaebc1bc9a1`
+  - 下载：`/downloads/jingji-dadan-1.8.0.apk?v=1.8.0`
+- 管理端 `jingji-dadan-admin-1.06.apk`（versionCode 106，versionName 1.06，包名 `com.dafeiyu.jingjidadan.admin`，单独交付，不放到公开下载目录）
+  - SHA256：`c819e1d6ee0555eb9200807fa18925c8f2a4173b486a2ca4c229ff2f1bae46e5`
+
+### 验证
+- `node tests/logic.test.js`：21 passed
+- `node tests/dom.test.js`：33 passed
+- `node tests/account.test.js`：8 passed
+- `node tests/admin.test.js`：16 passed
+- `python3 tests/test_server.py`：48 tests OK（新增 keep-alive 请求体残留回归测试）
+- 已实测正式服：`POST /api/messages/read` 后在同一长连接上提交认证申请不再出现 `501`；服务端在长连接复用时能正确解析后续请求。
+- 本轮未重新进行 OPPO 真机安装回归，也未在红魔、努比亚或 iPhone / iPad 真机上测试。
+
+### 说明
+- 线上只允许 v1.8.0 启动，旧版本会收到版本错误并引导更新。
+- 主 App 与管理端 APK 使用同一签名，可直接覆盖安装；管理端 APK 单独交付。
+- 认证申请保持原有审核流程；历史二级客服数据在服务端启动迁移时统一为人工客服。
+
 ## 鲸记·打单 v1.7.0 / 管理端 v1.05（2026-12-15）
 
 ### 新增

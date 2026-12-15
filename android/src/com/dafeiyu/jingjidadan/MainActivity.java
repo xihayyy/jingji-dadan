@@ -3,6 +3,9 @@ package com.dafeiyu.jingjidadan;
 import android.Manifest;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageInfo;
@@ -42,6 +45,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.Charset;
@@ -67,12 +71,14 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_FILE = 1001;
     private static final int REQ_EXPORT_FILE = 1002;
     private static final int REQ_DOWNLOAD_STORAGE = 1003;
+    private static final int REQ_NOTIFICATION = 1004;
+    private static final String ORDER_CHANNEL_ID = "orders";
     private static final String UPDATE_API = API_BASE_URL + "/api/version";
     private static final String APP_CHALLENGE_API = API_BASE_URL + "/api/app/challenge";
     private static final String APP_VERIFY_API = API_BASE_URL + "/api/app/verify";
     private static final String APP_APPEAL_API = API_BASE_URL + "/api/app/appeal";
     private static final String OFFICIAL_OPEN_URL = API_BASE_URL + "/open";
-    private static final String USER_AGENT = "JingjiDadan/1.6.2";
+    private static final String USER_AGENT = "JingjiDadan/1.8.0";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -106,6 +112,7 @@ public class MainActivity extends Activity {
         applySystemBars();
         nativePrefs = getSharedPreferences("jingji_native", MODE_PRIVATE);
         performanceMode = nativePrefs.getString("performance_mode", "balanced");
+        ensureOrderNotificationChannel();
 
         collectDisplayInfo();
         applyPerformanceMode();
@@ -908,6 +915,65 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void ensureOrderNotificationChannel() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            Class<?> channelClass = Class.forName("android.app.NotificationChannel");
+            Object channel = channelClass.getConstructor(String.class, CharSequence.class, int.class)
+                    .newInstance(ORDER_CHANNEL_ID, "订单通知", 3);
+            Method createChannel = manager.getClass().getMethod("createNotificationChannel", channelClass);
+            createChannel.invoke(manager, channel);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean notificationsEnabled() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !notificationsEnabled()) {
+            if (!nativePrefs.getBoolean("notification_permission_asked", false)) {
+                nativePrefs.edit().putBoolean("notification_permission_asked", true).apply();
+                requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, REQ_NOTIFICATION);
+            }
+            return;
+        }
+        ensureOrderNotificationChannel();
+    }
+
+    private void deliverLocalNotification(final String title, final String body, final String tag) {
+        if (!notificationsEnabled()) return;
+        try {
+            ensureOrderNotificationChannel();
+            Intent launch = new Intent(MainActivity.this, MainActivity.class);
+            launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pending = PendingIntent.getActivity(
+                    MainActivity.this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT);
+            Notification.Builder builder = new Notification.Builder(MainActivity.this);
+            builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(title == null || title.length() == 0 ? "鲸记·打单" : title)
+                    .setContentText(body == null ? "" : body)
+                    .setStyle(new Notification.BigTextStyle().bigText(body == null ? "" : body))
+                    .setAutoCancel(true)
+                    .setContentIntent(pending);
+            if (Build.VERSION.SDK_INT >= 26) {
+                Method setChannelId = builder.getClass().getMethod("setChannelId", String.class);
+                setChannelId.invoke(builder, ORDER_CHANNEL_ID);
+            }
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            String safeTag = tag == null || tag.length() == 0 ? "order" : tag;
+            manager.notify(safeTag, 1001, builder.build());
+        } catch (Exception ignored) {
+        }
+    }
+
     private class Bridge {
         @JavascriptInterface
         public String apiBase() {
@@ -1069,6 +1135,32 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public boolean notificationsEnabled() {
+            return MainActivity.this.notificationsEnabled();
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    MainActivity.this.requestNotificationPermission();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void notifyUser(final String title, final String body, final String tag) {
+            if (!notificationsEnabled()) return;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    deliverLocalNotification(title, body, tag);
+                }
+            });
+        }
     }
 
     private void fetchLatestRelease() {
@@ -1227,6 +1319,12 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_NOTIFICATION) {
+            boolean granted = grantResults != null && grantResults.length > 0 &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (!granted) toast("未开启通知权限，可在系统设置中开启");
+            return;
+        }
         if (requestCode != REQ_DOWNLOAD_STORAGE) return;
         String url = pendingDownloadUrl;
         String name = pendingDownloadName;

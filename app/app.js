@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '1.7.0';
+  var APP_VERSION = '1.8.0';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -26,6 +26,10 @@
   var AUTH_KEY = 'jingji.auth.v1';
   var SYNC_KEY = 'jingji.sync.v1';
   var SYNC_POLL_MS = 60000;
+  var ORDER_POLL_MS = 30000;
+  var ORDER_NOTIFY_STATUS_KEY = 'jingji.mall.orderNotifyStatus.v1';
+  var notificationPermissionAsked = false;
+  var orderPollTimer = null;
   var API_BASE = '';
   try {
     if (window.__native && typeof window.__native.apiBase === 'function') {
@@ -240,7 +244,7 @@
     open: false, threadId: 0, status: 'ai', statusLabel: 'AI 客服', messages: [],
     lastMessageId: 0, draft: '', loading: false, sending: false, requesting: false,
     error: '', notice: '', aiEnabled: true, humanRequestedAt: '', level2At: '',
-    contact: { expedite: '', level2: '', level2Online: false, qrPath: '' },
+    contact: { expedite: '', humanContact: '', humanOnline: true, qrPath: '' },
     scope: 'admin', storeId: 0, storeName: '',
     humanOnline: true, humanAvailable: true, offlineChoice: '',
     pollTimer: null, pollLoading: false
@@ -258,6 +262,129 @@
     toastTimer = window.setTimeout(function () {
       el.classList.remove('show');
     }, 2400);
+  }
+
+  /* ---------- 订单通知 ---------- */
+  function ensureOrderNotificationPermission() {
+    if (notificationPermissionAsked) return;
+    notificationPermissionAsked = true;
+    try {
+      if (window.__native && typeof window.__native.requestNotificationPermission === 'function') {
+        window.__native.requestNotificationPermission();
+        return;
+      }
+    } catch (err) { /* fall through */ }
+    try {
+      if (window.Notification && window.Notification.permission === 'default' &&
+          typeof window.Notification.requestPermission === 'function') {
+        var pending = window.Notification.requestPermission();
+        if (pending && typeof pending.catch === 'function') pending.catch(function () {});
+      }
+    } catch (err) { /* ignore */ }
+  }
+
+  function notifyLocal(title, body, tag) {
+    var delivered = false;
+    try {
+      if (window.__native && typeof window.__native.notifyUser === 'function') {
+        window.__native.notifyUser(String(title || ''), String(body || ''), String(tag || ''));
+        delivered = true;
+      }
+    } catch (err) { /* fall through */ }
+    if (delivered) return true;
+    try {
+      if (window.Notification && window.Notification.permission === 'granted') {
+        new window.Notification(String(title || '鲸记·打单'), {
+          body: String(body || ''),
+          tag: tag ? String(tag) : undefined
+        });
+        return true;
+      }
+    } catch (err) { /* fall through */ }
+    showToast((title ? title + '：' : '') + String(body || ''));
+    return false;
+  }
+
+  function rememberOrderStatus(order) {
+    if (!order || order.id == null) return;
+    var map = readOrderNotifyMap();
+    map[String(order.id)] = String(order.status || '');
+    safeStorageSet(ORDER_NOTIFY_STATUS_KEY, JSON.stringify(map));
+  }
+
+  function readOrderNotifyMap() {
+    var raw = readJsonStorage(ORDER_NOTIFY_STATUS_KEY);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    var clean = {};
+    for (var key in raw) {
+      if (Object.prototype.hasOwnProperty.call(raw, key)) clean[String(key)] = String(raw[key] || '');
+    }
+    return clean;
+  }
+
+  function orderStatusNotifyText(status) {
+    var labels = {
+      unpaid: '订单待付款',
+      awaiting_ship: '订单已进入等待商家发货',
+      shipped: '商家已发货，请及时查看并确认收货',
+      completed: '订单已完成',
+      canceled: '订单已取消'
+    };
+    return labels[status] || ('订单状态已更新：' + status);
+  }
+
+  function notifyOrderStatus(order, status, isNew) {
+    var no = (order && (order.orderNo || order.id)) || '';
+    var title = isNew ? '新订单已创建' : '订单状态更新';
+    var body = isNew
+      ? ('订单 ' + no + ' 已提交，等待商家确认收款')
+      : ('订单 ' + no + '：' + orderStatusNotifyText(status));
+    notifyLocal(title, body, 'order-' + (order && order.id != null ? order.id : no) + '-' + (status || ''));
+  }
+
+  function processOrderNotifications(items) {
+    var previous = readOrderNotifyMap();
+    var hasBaseline = Object.keys(previous).length > 0;
+    var next = {};
+    (items || []).forEach(function (order) {
+      if (!order || order.id == null) return;
+      var id = String(order.id);
+      var status = String(order.status || '');
+      next[id] = status;
+      if (!Object.prototype.hasOwnProperty.call(previous, id)) {
+        if (hasBaseline) notifyOrderStatus(order, status, true);
+      } else if (previous[id] !== status) {
+        notifyOrderStatus(order, status, false);
+      }
+    });
+    safeStorageSet(ORDER_NOTIFY_STATUS_KEY, JSON.stringify(next));
+  }
+
+  function scheduleOrderPoll() {
+    if (!isLoggedIn() || appGuardLocked) return;
+    if (orderPollTimer) window.clearTimeout(orderPollTimer);
+    orderPollTimer = window.setTimeout(function () {
+      orderPollTimer = null;
+      if (!isLoggedIn() || appGuardLocked) return;
+      var task = mallState.loading ? Promise.resolve() : loadMallOrders();
+      task.then(function () {
+        if (isLoggedIn() && !appGuardLocked) scheduleOrderPoll();
+      }, function () {
+        if (isLoggedIn() && !appGuardLocked) scheduleOrderPoll();
+      });
+    }, ORDER_POLL_MS);
+  }
+
+  function startOrderPolling() {
+    if (!isLoggedIn()) return;
+    scheduleOrderPoll();
+  }
+
+  function stopOrderPolling() {
+    if (orderPollTimer) {
+      window.clearTimeout(orderPollTimer);
+      orderPollTimer = null;
+    }
   }
 
   function setError(el, message) {
@@ -801,6 +928,7 @@
       window.clearTimeout(sync.pollTimer);
       sync.pollTimer = null;
     }
+    stopOrderPolling();
   }
 
   function sessionExpired() {
@@ -960,6 +1088,7 @@
   function startAccountPolling() {
     if (!isLoggedIn()) return;
     schedulePoll(0);
+    startOrderPolling();
   }
 
   function bootstrapExistingSession() {
@@ -3662,6 +3791,7 @@
       mallState.loading = false;
       mallState.ordersLoaded = true;
       if (res && res.service) mallState.service = res.service;
+      processOrderNotifications(mallState.myOrders);
     }).catch(function (err) {
       mallState.loading = false;
       mallState.ordersLoaded = true;
@@ -4030,6 +4160,7 @@
 
   function submitMallOrder() {
     if (mallState.orderBusy || !mallState.orderProduct) return;
+    ensureOrderNotificationPermission();
     var qtyEl = $('#mallOrderQty');
     var contactEl = $('#mallOrderContact');
     var noteEl = $('#mallOrderNote');
@@ -4065,6 +4196,8 @@
       mallState.orderError = '';
       mallState.orderSuccess = res || {};
       mallState.ordersLoaded = false;
+      rememberOrderStatus(res || {});
+      notifyLocal('下单成功', '订单号 ' + ((res && res.orderNo) || '已生成') + ' 已提交，等待商家确认收款', 'order-created-' + ((res && res.id) || (res && res.orderNo) || ''));
       if (res && res.stockTracked && mallState.orderProduct) {
         var stockLeft = Number(res.stockLeft);
         if (isFinite(stockLeft)) mallState.orderProduct.stock = Math.max(0, stockLeft);
@@ -4162,14 +4295,14 @@
 
   function supportStatusHtml() {
     var status = supportState.status || 'ai';
+    if (status === 'level2') status = 'human';
     var merchant = supportState.scope === 'merchant';
     var labels = merchant
       ? { ai: '商家客服', waiting: '等待商家客服', human: '商家客服已回复', closed: '已关闭' }
-      : { ai: 'AI 客服', waiting: '等待人工', level2: '二级处理', human: '人工处理中', closed: '已关闭' };
+      : { ai: 'AI 客服', waiting: '等待人工客服', human: '人工客服处理中', closed: '已关闭' };
     var hints = {
       ai: merchant ? '这里是店铺客服，留言后商家上线会回复。' : 'AI 会先回答；需要管理员处理时可以转人工。',
       waiting: merchant ? '已留言，等待商家客服回复。' : '已转人工客服，请稍候，管理员会尽快回复。',
-      level2: '等待时间较长，已升级为二级处理，管理员仍会回复你。',
       human: merchant ? '商家客服已回复，请留在本页面查看。' : '人工客服正在处理，请留在本页面查看回复。',
       closed: '会话已关闭。发送新消息会重新开始咨询。'
     };
@@ -4195,10 +4328,12 @@
   function supportContactFrom(res) {
     var contact = res && res.contact;
     if (!contact || typeof contact !== 'object') return supportState.contact;
+    var humanContact = String(contact.humanContact || contact.expedite || '');
+    var online = contact.humanOnline !== undefined ? !!contact.humanOnline : (res && res.humanOnline !== false);
     return {
-      expedite: String(contact.expedite || ''),
-      level2: String(contact.level2 || ''),
-      level2Online: !!contact.level2Online,
+      expedite: String(contact.expedite || humanContact),
+      humanContact: humanContact,
+      humanOnline: online,
       qrPath: String(contact.qrPath || '')
     };
   }
@@ -4209,30 +4344,22 @@
     }
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
-    if (qr.indexOf('?') < 0) qr += '?v=1.6.2';
+    if (qr.indexOf('?') < 0) qr += '?v=1.8.0';
+    var humanContact = String(contact.humanContact || contact.expedite || '');
+    var online = contact.humanOnline !== false && supportState.humanOnline !== false;
     var html = '';
-    if (contact.expedite) {
-      html += '<section class="support-contact-card">' +
-        '<div class="support-contact-head"><strong>加快处理问题</strong><span class="support-contact-badge">联系方式</span></div>' +
-        '<div class="support-contact-body">' +
-          '<img class="support-contact-qr" src="' + esc(qr) + '" alt="加快处理问题企业微信二维码" loading="lazy">' +
-          '<p>' + esc(contact.expedite) + '</p>' +
-        '</div></section>';
-    }
-    var escalated = supportState.status === 'level2' ||
-      (supportState.status === 'human' && supportState.level2At);
-    if (escalated && contact.level2) {
-      if (contact.level2Online) {
-        html += '<section class="support-contact-card level2">' +
-          '<div class="support-contact-head"><strong>二级人工客服</strong><span class="support-contact-badge online">已上线</span></div>' +
+    if (humanContact) {
+      if (online) {
+        html += '<section class="support-contact-card">' +
+          '<div class="support-contact-head"><strong>人工客服</strong><span class="support-contact-badge online">在线</span></div>' +
           '<div class="support-contact-body">' +
-            '<img class="support-contact-qr" src="' + esc(qr) + '" alt="二级人工客服企业微信二维码" loading="lazy">' +
-            '<p>' + esc(contact.level2) + '</p>' +
+            '<img class="support-contact-qr" src="' + esc(qr) + '" alt="人工客服企业微信二维码" loading="lazy">' +
+            '<p>' + esc(humanContact) + '</p>' +
           '</div></section>';
       } else {
-        html += '<section class="support-contact-card level2 offline">' +
-          '<div class="support-contact-head"><strong>二级人工客服</strong><span class="support-contact-badge offline">已下班</span></div>' +
-          '<p class="support-contact-off">二级人工客服当前已下班，请先留言，上线后会继续处理。</p>' +
+        html += '<section class="support-contact-card offline">' +
+          '<div class="support-contact-head"><strong>人工客服</strong><span class="support-contact-badge offline">已下班</span></div>' +
+          '<p class="support-contact-off">人工客服当前已下班，请先留言，上线后会继续处理。</p>' +
         '</section>';
       }
     }
@@ -4291,7 +4418,7 @@
 
   function supportCanPoll() {
     return supportState.open && isOpen('support') && !document.hidden &&
-      (supportState.status === 'waiting' || supportState.status === 'level2' || supportState.status === 'human');
+      (supportState.status === 'waiting' || supportState.status === 'human');
   }
 
   function clearSupportPoll() {
@@ -4328,7 +4455,7 @@
       if (!supportState.open) return;
       var incoming = Array.isArray(res && res.messages) ? res.messages : [];
       supportState.threadId = Number(res && res.threadId) || 0;
-      supportState.status = String(res && res.status || 'ai');
+      supportState.status = String(res && res.status || 'ai') === 'level2' ? 'human' : String(res && res.status || 'ai');
       supportState.statusLabel = String(res && res.statusLabel || '');
       if (res && res.scope) supportState.scope = String(res.scope);
       if (res && res.storeId) supportState.storeId = Number(res.storeId) || supportState.storeId;
@@ -4384,7 +4511,7 @@
     supportState.pollLoading = false;
     supportState.humanRequestedAt = '';
     supportState.level2At = '';
-    supportState.contact = { expedite: '', level2: '', level2Online: false, qrPath: '' };
+    supportState.contact = { expedite: '', humanContact: '', humanOnline: true, qrPath: '' };
     supportState.scope = 'admin';
     supportState.storeId = 0;
     supportState.storeName = '';
@@ -4418,7 +4545,7 @@
     supportState.pollLoading = false;
     supportState.humanRequestedAt = '';
     supportState.level2At = '';
-    supportState.contact = { expedite: '', level2: '', level2Online: false, qrPath: '' };
+    supportState.contact = { expedite: '', humanContact: '', humanOnline: true, qrPath: '' };
     supportState.humanOnline = true;
     supportState.humanAvailable = true;
     supportState.offlineChoice = '';
@@ -4448,7 +4575,7 @@
       supportState.sending = false;
       supportState.draft = '';
       supportState.threadId = Number(res && res.threadId) || supportState.threadId;
-      supportState.status = String(res && res.status || 'ai');
+      supportState.status = String(res && res.status || 'ai') === 'level2' ? 'human' : String(res && res.status || 'ai');
       supportState.statusLabel = String(res && res.statusLabel || '');
       supportState.aiEnabled = res && res.aiEnabled !== false;
       supportState.contact = supportContactFrom(res);
@@ -4485,7 +4612,7 @@
     apiRequest('POST', '/api/support/human', { clientId: getDeviceId() }).then(function (res) {
       supportState.requesting = false;
       supportState.threadId = Number(res && res.threadId) || supportState.threadId;
-      supportState.status = String(res && res.status || 'waiting');
+      supportState.status = String(res && res.status || 'waiting') === 'level2' ? 'human' : String(res && res.status || 'waiting');
       supportState.statusLabel = String(res && res.statusLabel || '');
       supportState.aiEnabled = res && res.aiEnabled !== false;
       supportState.contact = supportContactFrom(res);
@@ -6318,6 +6445,7 @@
       if (ui.tab !== 'community') switchTab('community'); else renderCommunity();
     });
     document.addEventListener('click', handleDocumentClick);
+    document.addEventListener('click', function () { ensureOrderNotificationPermission(); });
 
     $('#recDate').addEventListener('change', function (e) {
       if (!recordDraft) return;
@@ -6624,6 +6752,9 @@
     } catch (err) { entryTab = ''; }
     switchTab(entryTab === 'ledger' ? 'ledger' : 'mall');
     refreshPerformanceState();
+    if (window.__native && typeof window.__native.requestNotificationPermission === 'function') {
+      window.setTimeout(ensureOrderNotificationPermission, 600);
+    }
     loadMeta();
     loadAnnouncements();
     window.setTimeout(maybeAutoCheckUpdates, 900);

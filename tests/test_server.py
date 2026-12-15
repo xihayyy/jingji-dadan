@@ -857,6 +857,68 @@ class ServerTest(unittest.TestCase):
         )
         self.assertEqual(status, 200, body)
 
+    def test_mall_product_image_and_qr_upload(self):
+        admin = self.admin_login()
+        status, _headers, body = self.request("POST", "/api/admin/mall-stores", {
+            "name": "图片测试店铺-" + secrets.token_hex(4),
+            "grade": "official", "description": "图片上传测试", "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        store_id = body["item"]["id"]
+        png_raw = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n7sAAAAASUVORK5CYII=")
+        jpg_raw = b"\xff\xd8\xff\xe0" + b"0" * 32
+        png_data = "data:image/png;base64," + base64.b64encode(png_raw).decode()
+        jpg_data = "data:image/jpeg;base64," + base64.b64encode(jpg_raw).decode()
+
+        status, _headers, body = self.request("POST", "/api/admin/mall-products", {
+            "name": "图片收款码测试商品-" + secrets.token_hex(4),
+            "priceCents": 1000, "unit": "件", "storeId": store_id,
+            "imageData": png_data, "qrData": jpg_data, "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        item = body["item"]
+        product_id = item["id"]
+        self.assertRegex(item.get("imagePath", ""), r"^/mall-media/product_[0-9a-f]{32}\.png$")
+        self.assertTrue(item.get("qrAvailable"))
+        image_path = item["imagePath"]
+
+        status, headers, body = self.request("GET", image_path)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(headers.get("Content-Type"), "image/png")
+        self.assertEqual(body, png_raw)
+        status, headers, body = self.request(
+            "GET", "/api/admin/mall-products/%d/qr" % product_id, token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(headers.get("Content-Type"), "image/jpeg")
+        self.assertEqual(body, jpg_raw)
+
+        # 登录用户可查看前台收款码；游客查看需要登录。
+        _username, user_token = self.make_user("mallqr")
+        status, headers, body = self.request(
+            "GET", "/api/mall/products/%d/qr" % product_id, token=user_token)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body, jpg_raw)
+        status, _headers, _body = self.request("GET", "/api/mall/products/%d/qr" % product_id)
+        self.assertEqual(status, 401)
+
+        # 更新商品图片和收款码后，旧文件被替换，新文件可访问。
+        new_png_raw = png_raw + b"\x00"
+        new_png_data = "data:image/png;base64," + base64.b64encode(new_png_raw).decode()
+        status, _headers, body = self.request("PUT", "/api/admin/mall-products/%d" % product_id, {
+            "name": item["name"], "priceCents": 1000, "unit": "件", "storeId": store_id,
+            "imageData": new_png_data, "removeQr": True, "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        updated = body["item"]
+        self.assertNotEqual(updated.get("imagePath"), image_path)
+        self.assertFalse(updated.get("qrAvailable"))
+        status, _headers, body = self.request("GET", updated["imagePath"])
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body, new_png_raw)
+        status, _headers, _body = self.request("GET", image_path)
+        self.assertEqual(status, 404)
+
     def test_admin_mall_endpoints_require_admin(self):
         for path in ("/api/admin/mall-applications", "/api/admin/mall-orders"):
             status, _headers, _body = self.request("GET", path)
@@ -1544,13 +1606,13 @@ class ServerTest(unittest.TestCase):
         )
         self.assertEqual(status, 403)
 
-    # ---------- 客服：关键词、AI、人工请求、二级升级与关闭 ----------
+    # ---------- 客服：关键词、AI、统一人工请求与关闭 ----------
     def support_thread(self, client, token=None):
         path = "/api/support/thread?clientId=" + urllib.parse.quote(client)
         status, _headers, body = self.request("GET", path, token=token)
         return status, body
 
-    def test_support_keyword_ai_human_escalation_and_admin_reply(self):
+    def test_support_keyword_ai_human_and_admin_reply(self):
         admin = self.admin_login()
         status, _headers, body = self.request(
             "GET", "/api/admin/support/settings", token=admin,
@@ -1562,18 +1624,33 @@ class ServerTest(unittest.TestCase):
         self.assertFalse(body.get("canManageLevel2"))
         self.assertNotIn(self.owner_username, json.dumps(body))
         self.assertTrue(body.get("contact", {}).get("expedite"))
-        self.assertTrue(body.get("contact", {}).get("level2"))
+        self.assertTrue(body.get("contact", {}).get("humanContact"))
+        self.assertEqual(body.get("contact", {}).get("level2"), "")
         self.assertFalse(body.get("contact", {}).get("level2Online"))
 
-        # 其他管理员不能修改二级客服的联系方式或上下线状态。
+        # 统一人工客服：任意管理员都可以设置联系方式与人工客服上线/下班。
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/settings", token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("contact", {}).get("humanOnline"))
         status, _headers, body = self.request("POST", "/api/admin/support/settings", {
-            "level2Online": True,
+            "humanOnline": False,
         }, token=admin)
-        self.assertEqual(status, 403, body)
+        self.assertEqual(status, 200, body)
+        self.assertFalse(body.get("humanOnline"))
+        self.assertFalse(body.get("contact", {}).get("humanOnline"))
         status, _headers, body = self.request("POST", "/api/admin/support/settings", {
-            "expediteContact": "不允许修改",
+            "humanOnline": True,
         }, token=admin)
-        self.assertEqual(status, 403, body)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("humanOnline"))
+        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
+            "expediteContact": "统一人工客服：请扫码添加企业微信",
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("contact", {}).get("expedite"), "统一人工客服：请扫码添加企业微信")
+        self.assertEqual(body.get("contact", {}).get("humanContact"), "统一人工客服：请扫码添加企业微信")
 
         status, _headers, body = self.request("POST", "/api/admin/support/keywords", {
             "keyword": "发货时间", "reply": "关键词回复：一般在下单后 24 小时内处理。",
@@ -1586,7 +1663,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(body.get("status"), "ai")
         self.assertEqual(body.get("messages"), [])
-        self.assertTrue(body.get("contact", {}).get("expedite"))
+        self.assertEqual(
+            body.get("contact", {}).get("humanContact"),
+            "统一人工客服：请扫码添加企业微信",
+        )
+        self.assertEqual(body.get("contact", {}).get("level2"), "")
         self.assertFalse(body.get("contact", {}).get("level2Online"))
 
         calls_before = len(MockDeepSeekHandler.calls)
@@ -1614,9 +1695,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(body.get("status"), "waiting")
         self.assertTrue(any(item.get("role") == "system" for item in body["messages"]))
+        self.assertFalse(any("二级" in item.get("content", "") for item in body["messages"]))
         thread_id = body["threadId"]
         self.assertGreater(thread_id, 0)
 
+        # 超过原来的等待时间也不再升级为二级处理，仍留在统一人工队列。
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE support_threads SET human_requested_at = human_requested_at - 601 WHERE id = ?",
@@ -1625,9 +1708,9 @@ class ServerTest(unittest.TestCase):
             conn.commit()
         status, body = self.support_thread(client)
         self.assertEqual(status, 200, body)
-        self.assertEqual(body.get("status"), "level2")
-        self.assertTrue(body.get("level2At"))
-        self.assertTrue(any("二级处理" in item.get("content", "") for item in body["messages"]))
+        self.assertEqual(body.get("status"), "waiting")
+        self.assertEqual(body.get("level2At"), "")
+        self.assertFalse(any("二级处理" in item.get("content", "") for item in body["messages"]))
 
         status, _headers, body = self.request(
             "GET", "/api/admin/support/threads?status=all", token=admin,
@@ -1635,53 +1718,20 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         item = next((row for row in body["items"] if row["id"] == thread_id), None)
         self.assertIsNotNone(item, body)
-        self.assertEqual(item.get("status"), "level2")
+        self.assertEqual(item.get("status"), "waiting")
+        self.assertFalse(item.get("level2Only"))
         status, _headers, body = self.request(
             "GET", "/api/admin/support/threads/%d" % thread_id, token=admin,
         )
         self.assertEqual(status, 200, body)
         self.assertGreaterEqual(len(body.get("messages", [])), 4)
-        self.assertTrue(body.get("level2Only"))
-        self.assertFalse(body.get("canReply"))
+        self.assertFalse(body.get("level2Only"))
+        self.assertTrue(body.get("canReply"))
 
-        # 非指定管理员不能回复二级会话。
+        # 任意管理员均可回复统一人工客服会话。
         status, _headers, body = self.request(
             "POST", "/api/admin/support/threads/%d/reply" % thread_id,
             {"content": "管理员已接入，请稍等。"}, token=admin,
-        )
-        self.assertEqual(status, 403, body)
-
-        owner = self.owner_admin_login()
-        status, _headers, body = self.request(
-            "GET", "/api/admin/support/settings", token=owner,
-        )
-        self.assertEqual(status, 200, body)
-        self.assertTrue(body.get("canManageLevel2"))
-        status, _headers, body = self.request(
-            "GET", "/api/admin/support/threads/%d" % thread_id, token=owner,
-        )
-        self.assertEqual(status, 200, body)
-        self.assertTrue(body.get("canReply"))
-
-        # 只有指定账号可以上线/下班；用户端会同步收到状态。
-        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
-            "level2Online": True,
-        }, token=owner)
-        self.assertEqual(status, 200, body)
-        self.assertTrue(body.get("contact", {}).get("level2Online"))
-        status, body = self.support_thread(client)
-        self.assertEqual(status, 200, body)
-        self.assertTrue(body.get("contact", {}).get("level2Online"))
-
-        status, _headers, body = self.request(
-            "POST", "/api/admin/support/threads/%d/close" % thread_id,
-            {}, token=admin,
-        )
-        self.assertEqual(status, 403, body)
-
-        status, _headers, body = self.request(
-            "POST", "/api/admin/support/threads/%d/reply" % thread_id,
-            {"content": "管理员已接入，请稍等。"}, token=owner,
         )
         self.assertEqual(status, 200, body)
         status, body = self.support_thread(client)
@@ -1689,26 +1739,55 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(body.get("status"), "human")
         self.assertIn("管理员已接入，请稍等。", [m["content"] for m in body["messages"]])
 
-        # 二级会话即使已被指定账号接手，仍不对其他管理员开放回复。
+        # 兼容旧版数据库里的二级会话：按普通人工会话读取和处理。
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE support_threads SET status = 'level2', level2_at = ? WHERE id = ?",
+                (int(time.time()), thread_id),
+            )
+            conn.commit()
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/threads/%d" % thread_id, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get("status"), "human")
+        self.assertFalse(body.get("level2Only"))
+        self.assertTrue(body.get("canReply"))
+        status, _headers, body = self.request(
+            "GET", "/api/admin/support/threads?status=human", token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(any(row["id"] == thread_id and row["status"] == "human" for row in body["items"]))
         status, _headers, body = self.request(
             "POST", "/api/admin/support/threads/%d/reply" % thread_id,
-            {"content": "其他管理员尝试回复"}, token=admin,
+            {"content": "兼容二级历史会话回复"}, token=admin,
         )
-        self.assertEqual(status, 403, body)
+        self.assertEqual(status, 200, body)
+        status, body = self.support_thread(client)
+        self.assertEqual(status, 200, body)
+        self.assertIn("兼容二级历史会话回复", [m["content"] for m in body["messages"]])
 
         status, _headers, body = self.request(
             "POST", "/api/admin/support/threads/%d/close" % thread_id,
-            {}, token=owner,
+            {}, token=admin,
         )
         self.assertEqual(status, 200, body)
         status, body = self.support_thread(client)
         self.assertEqual(body.get("status"), "closed")
 
         status, _headers, body = self.request("POST", "/api/admin/support/settings", {
-            "level2Online": False,
-        }, token=owner)
+            "humanOnline": False,
+        }, token=admin)
         self.assertEqual(status, 200, body)
-        self.assertFalse(body.get("contact", {}).get("level2Online"))
+        self.assertFalse(body.get("humanOnline"))
+        status, body = self.support_thread(client)
+        self.assertEqual(status, 200, body)
+        self.assertFalse(body.get("contact", {}).get("humanOnline"))
+        status, _headers, body = self.request("POST", "/api/admin/support/settings", {
+            "humanOnline": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("humanOnline"))
 
         status, _headers, body = self.request("DELETE", "/api/admin/support/keywords/%d" % keyword_id, token=admin)
         self.assertEqual(status, 200, body)
@@ -2069,6 +2148,25 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
 
     # ---------- CORS（安卓 WebView 跨域） ----------
+    def test_keep_alive_reuses_connection_after_unread_post_body(self):
+        """未读取请求体的接口不能让连接缓冲区污染下一个请求（认证提交 501 根因）。"""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(
+                "POST", "/api/logout", body=b"{}",
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+            )
+            first = conn.getresponse()
+            first.read()
+            self.assertEqual(first.status, 200)
+            conn.request("GET", "/api/health", headers={"Accept": "application/json"})
+            second = conn.getresponse()
+            data = json.loads(second.read().decode("utf-8"))
+            self.assertEqual(second.status, 200)
+            self.assertTrue(data.get("ok"))
+        finally:
+            conn.close()
+
     def test_cors_preflight_and_headers(self):
         origin = "https://dadan.local"
         status, headers, _body = self.request(

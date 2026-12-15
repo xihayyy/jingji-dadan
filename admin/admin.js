@@ -1,4 +1,4 @@
-/* 鲸记·打单 管理端 v1.05 */
+/* 鲸记·打单 管理端 v1.06 */
 (function () {
   'use strict';
 
@@ -6,6 +6,9 @@
   var AUTH_KEY = 'jingji.admin.auth.v1';
   var PAGE_SIZE = 50;
   var POLL_MS = 20000;
+  var ADMIN_ORDER_NOTIFY_KEY = 'jingji.admin.orderNotifyId.v1';
+  var adminNotificationAsked = false;
+  var orderNotifyTimer = null;
 
   var auth = { token: '', username: '', role: '', publicId: '', storeId: 0, storeName: '' };
   var overview = null;
@@ -84,6 +87,47 @@
     toastTimer = window.setTimeout(function () {
       el.classList.remove('show');
     }, 3000);
+  }
+
+  /* ---------- 新订单通知 ---------- */
+  function requestAdminNotificationPermission() {
+    if (adminNotificationAsked) return;
+    adminNotificationAsked = true;
+    try {
+      if (window.__native && typeof window.__native.requestNotificationPermission === 'function') {
+        window.__native.requestNotificationPermission();
+        return;
+      }
+    } catch (err) { /* fall through */ }
+    try {
+      if (window.Notification && window.Notification.permission === 'default' &&
+          typeof window.Notification.requestPermission === 'function') {
+        var pending = window.Notification.requestPermission();
+        if (pending && typeof pending.catch === 'function') pending.catch(function () {});
+      }
+    } catch (err) { /* ignore */ }
+  }
+
+  function notifyAdminLocal(title, body, tag) {
+    var delivered = false;
+    try {
+      if (window.__native && typeof window.__native.notifyUser === 'function') {
+        window.__native.notifyUser(String(title || ''), String(body || ''), String(tag || ''));
+        delivered = true;
+      }
+    } catch (err) { /* fall through */ }
+    if (delivered) return true;
+    try {
+      if (window.Notification && window.Notification.permission === 'granted') {
+        new window.Notification(String(title || '鲸记·打单管理端'), {
+          body: String(body || ''),
+          tag: tag ? String(tag) : undefined
+        });
+        return true;
+      }
+    } catch (err) { /* fall through */ }
+    toast((title ? title + '：' : '') + String(body || ''));
+    return false;
   }
 
   function clockText() {
@@ -284,6 +328,7 @@
   function showLogin(message) {
     window.clearTimeout(pollTimer);
     pollTimer = null;
+    stopOrderNotifyPoll();
     $('#loginView').hidden = false;
     $('#appView').hidden = true;
     setError($('#loginError'), message || '');
@@ -412,6 +457,7 @@
 
   function submitLogin() {
     if (loginBusy) return;
+    requestAdminNotificationPermission();
     var username = String(($('#loginUser') || {}).value || '').trim();
     var password = String(($('#loginPass') || {}).value || '');
     var wechat = String(($('#loginWechat') || {}).value || '').trim();
@@ -467,6 +513,7 @@
       });
       resetState();
       showApp();
+      startOrderNotifyPoll();
       if (auth.role === 'merchant') showOrders(); else showDashboard();
     }).catch(function (err) {
       setError(errorEl, errorText(err));
@@ -1019,7 +1066,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.05</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.06</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、正式用户与游客账号、反馈、认证、福利和公告。页面每 20 秒自动刷新预警和概览；账号列表和详情请点「刷新」获取最新数据。</p>' +
       '</section>' +
@@ -1226,7 +1273,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.05</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.06</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1345,7 +1392,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.05</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.06</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1541,7 +1588,7 @@
     var selected = welfareState.selected;
     var mailChecked = overview && overview.mailConfigured === true ? ' checked' : '';
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.05</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.06</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利会进入用户的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -1628,7 +1675,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.05</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.06</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告发布后会在用户端顶部横幅和消息中心显示；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -2137,7 +2184,7 @@
 
   function compressImageFile(file, maxSide, maxBytes) {
     return new Promise(function (resolve, reject) {
-      if (!file || !/^image\//.test(file.type || '')) {
+      if (!file || (!/^image\//.test(file.type || '') && !/\.(jpe?g|png|webp)$/i.test(String(file.name || '')))) {
         reject(new Error('请选择 JPG、PNG 或 WebP 图片'));
         return;
       }
@@ -2156,6 +2203,7 @@
           canvas.width = Math.max(1, Math.round((image.width || 1) * scale));
           canvas.height = Math.max(1, Math.round((image.height || 1) * scale));
           var context = canvas.getContext('2d');
+          if (!context) { reject(new Error('当前设备无法处理图片')); return; }
           context.fillStyle = '#ffffff';
           context.fillRect(0, 0, canvas.width, canvas.height);
           context.drawImage(image, 0, 0, canvas.width, canvas.height);
@@ -2298,9 +2346,9 @@
       onConfirm: saveProductFromModal
     });
     var imgInput = $('#productImageFile');
-    if (imgInput) imgInput.addEventListener('change', function () { productFileChosen('image', this.files && this.files[0]); });
+    if (imgInput) imgInput.addEventListener('change', function () { var file = this.files && this.files[0]; productFileChosen('image', file); this.value = ''; });
     var qrInput = $('#productQrFile');
-    if (qrInput) qrInput.addEventListener('change', function () { productFileChosen('qr', this.files && this.files[0]); });
+    if (qrInput) qrInput.addEventListener('change', function () { var file = this.files && this.files[0]; productFileChosen('qr', file); this.value = ''; });
     var stockAccount = $('#productStockAccount');
     if (stockAccount) {
       stockAccount.addEventListener('change', function () {
@@ -2803,8 +2851,7 @@
         ? ('用户ID ' + esc(item.user.publicId || item.user.id || ''))
         : ('游客ID ' + esc(item.guestPublicId || item.clientHash || ''));
       return '<button type="button" class="support-thread-item" data-action="support-open-thread" data-id="' + esc(item.id) + '">' +
-        '<div class="support-thread-top"><strong>' + who + '</strong><span class="chip support-chip-' + esc(item.status) + '">' + esc(item.statusLabel || item.status) + '</span>' +
-          (item.level2Only ? '<span class="chip gold">二级专用</span>' : '') + '</div>' +
+        '<div class="support-thread-top"><strong>' + who + '</strong><span class="chip support-chip-' + esc(item.status) + '">' + esc(item.statusLabel || item.status) + '</span></div>' +
         '<p>' + esc(item.lastMessage && item.lastMessage.content ? item.lastMessage.content : '还没有消息') + '</p>' +
         '<time>' + esc(shortTime(item.updatedAt)) + '</time></button>';
     }).join('') + '</div>';
@@ -2817,31 +2864,24 @@
     var user = thread.user
       ? ('用户ID ' + esc(thread.user.publicId || thread.user.id || ''))
       : ('游客ID ' + esc(thread.guestPublicId || thread.clientHash || ''));
-    var canReply = thread.canReply !== false;
     return '<div class="support-detail-head"><button type="button" class="ghost-btn sm" data-action="support-back">← 会话列表</button>' +
       '<strong>' + user + '</strong><span class="chip support-chip-' + esc(thread.status) + '">' + esc(thread.statusLabel || thread.status) + '</span>' +
-      (thread.level2Only ? '<span class="chip gold">二级专用</span>' : '') +
-      (canReply ? '<button type="button" class="ghost-btn sm" data-action="support-close-thread" data-id="' + esc(thread.id) + '">关闭会话</button>' : '') +
+      '<button type="button" class="ghost-btn sm" data-action="support-close-thread" data-id="' + esc(thread.id) + '">关闭会话</button>' +
       '</div>' +
       '<div class="support-chat" id="supportChat">' + (messages.length ? messages.map(supportMsgHtml).join('') : '<div class="empty-card">还没有消息。</div>') + '</div>' +
-      (canReply
-        ? '<div class="support-compose"><textarea class="field-textarea compact" id="supportReply" rows="2" maxlength="2000" placeholder="回复用户，发送后状态变为人工处理中">' + esc(supportAdminState.replyDraft || '') + '</textarea>' +
-          '<button class="primary-btn sm-btn" type="button" data-action="support-reply"' + (supportAdminState.replyBusy ? ' disabled' : '') + '>' +
-          (supportAdminState.replyBusy ? '正在发送…' : '发送回复') + '</button></div>'
-        : '<div class="support-lock-note">二级人工客服仅限指定负责人账号处理；其他管理员只能查看，不能回复或关闭此会话。</div>');
+      '<div class="support-compose"><textarea class="field-textarea compact" id="supportReply" rows="2" maxlength="2000" placeholder="回复用户，发送后状态变为人工处理中">' + esc(supportAdminState.replyDraft || '') + '</textarea>' +
+        '<button class="primary-btn sm-btn" type="button" data-action="support-reply"' + (supportAdminState.replyBusy ? ' disabled' : '') + '>' +
+        (supportAdminState.replyBusy ? '正在发送…' : '发送回复') + '</button></div>';
   }
 
   function supportContactsHtml() {
     var settings = supportAdminState.settings || {};
     var contact = settings.contact;
     if (!contact) return '<div class="loading-card">正在加载人工客服设置…</div>';
-    var canManage = !!settings.canManageLevel2;
-    var online = !!contact.level2Online;
-    var disabled = canManage ? '' : ' disabled';
     var humanOnline = settings.humanOnline !== false;
     return '<div class="support-settings">' +
       '<div class="support-online-row">' +
-        '<div><strong>平台人工客服状态</strong>' +
+        '<div><strong>人工客服状态</strong>' +
           '<p class="panel-sub">下线后，用户点击“转人工客服”会看到 AI 客服 / 提交反馈二选一；不影响 AI 自动回复。</p></div>' +
         '<div class="support-online-actions">' +
           '<button class="' + (humanOnline ? 'primary-btn' : 'ghost-btn') + ' sm-btn" type="button" data-action="support-human-online" data-online="1">上线</button>' +
@@ -2849,38 +2889,19 @@
         '</div>' +
       '</div>' +
       '<div class="panel-head"><h2>人工客服联系方式</h2>' +
-        '<span class="chip ' + (online ? 'brand' : 'muted') + '">' + (online ? '二级客服已上线' : '二级客服已下班') + '</span></div>' +
-      '<p class="panel-sub">内置企业微信二维码会随联系方式一起展示。二级人工客服的上线/下班与联系方式仅限指定负责人账号管理，其他管理员只能查看，不能调用。</p>' +
-      (canManage
-        ? ''
-        : '<p class="support-lock-note">当前管理员账号不能修改人工客服设置，也不能回复二级客服会话。</p>') +
+        '<span class="chip ' + (humanOnline ? 'brand' : 'muted') + '">' + (humanOnline ? '人工客服已上线' : '人工客服已下班') + '</span></div>' +
+      '<p class="panel-sub">人工客服已统一，不再区分二级处理；所有管理员都能回复人工会话。内置企业微信二维码会随联系方式一起展示。</p>' +
       '<div class="support-contact-admin-grid">' +
         '<div class="support-contact-admin-preview">' +
-          '<img src="/support-contact-qr.png?v=1.6.1" alt="内置企业微信二维码">' +
+          '<img src="/support-contact-qr.png?v=1.8.0" alt="内置企业微信二维码">' +
           '<span class="field-hint">内置企业微信二维码</span>' +
         '</div>' +
         '<div class="support-contact-admin-fields">' +
-          '<label class="field-block compact"><span class="field-label">加快处理问题联系方式</span>' +
-            '<textarea class="field-textarea compact" id="supportExpediteContact" rows="3" maxlength="300"' + disabled +
-              ' placeholder="用户端客服页始终展示的加急联系方式">' + esc(contact.expedite || '') + '</textarea></label>' +
-          '<label class="field-block compact"><span class="field-label">二级人工客服联系方式</span>' +
-            '<textarea class="field-textarea compact" id="supportLevel2Contact" rows="3" maxlength="300"' + disabled +
-              ' placeholder="二级处理时展示的联系方式">' + esc(contact.level2 || '') + '</textarea></label>' +
+          '<label class="field-block compact"><span class="field-label">人工客服联系方式</span>' +
+            '<textarea class="field-textarea compact" id="supportExpediteContact" rows="3" maxlength="300" placeholder="用户端人工客服卡片展示的联系方式">' + esc(contact.humanContact || contact.expedite || '') + '</textarea></label>' +
         '</div>' +
       '</div>' +
-      '<div class="support-online-row">' +
-        '<div><strong>二级人工客服状态</strong>' +
-          '<p class="panel-sub">上线后，二级处理的用户会看到联系方式；下班后只显示已下班提示。AI 客服不受影响。</p></div>' +
-        (canManage
-          ? '<div class="support-online-actions">' +
-              '<button class="' + (online ? 'primary-btn' : 'ghost-btn') + ' sm-btn" type="button" data-action="support-level2-online" data-online="1">上线</button>' +
-              '<button class="' + (online ? 'ghost-btn' : 'primary-btn') + ' sm-btn" type="button" data-action="support-level2-online" data-online="0">下班</button>' +
-            '</div>'
-          : '') +
-      '</div>' +
-      (canManage
-        ? '<button class="primary-btn sm-btn" type="button" data-action="support-save-contacts">保存联系方式</button>'
-        : '') +
+      '<button class="primary-btn sm-btn" type="button" data-action="support-save-contacts">保存联系方式</button>' +
     '</div>';
   }
 
@@ -2912,12 +2933,12 @@
         '<span class="chip ' + (settings.aiConfigured ? 'brand' : 'danger-chip') + '">' + (settings.aiConfigured ? '服务端已配置 AI' : '服务端未配置 AI') + '</span></div>' +
         '<p class="panel-sub">DeepSeek API Key 只保存在服务器的受限文件中，不会返回管理端、不会出现在日志或页面。未配置或关闭时，用户可点击「转人工客服」。</p>' +
         '<label class="check-line"><input id="supportAiEnabled" type="checkbox"' + (settings.aiEnabled !== false ? ' checked' : '') + '><span>启用 AI 客服</span></label>' +
-        '<p class="panel-sub">人工请求超过 ' + Math.round((Number(settings.humanWaitSeconds) || 600) / 60) + ' 分钟无人回复会自动升级为二级处理，并继续等待管理员反馈。</p>' +
+        '<p class="panel-sub">人工请求进入统一人工客服队列，所有管理员都可以回复；不再单独区分二级处理。</p>' +
         '<button class="primary-btn sm-btn" type="button" data-action="support-save-settings">保存 AI 开关</button></div>';
     }
     if (supportAdminState.currentId) return supportThreadDetailHtml();
     var counts = supportAdminState.counts || {};
-    var statusTabs = [['active', '全部进行中'], ['waiting', '等待人工'], ['level2', '二级处理'], ['human', '人工处理中'], ['closed', '已关闭']];
+    var statusTabs = [['active', '全部进行中'], ['waiting', '等待人工'], ['human', '人工处理中'], ['closed', '已关闭']];
     return '<div class="role-tabs support-status-tabs">' + statusTabs.map(function (tab) {
       return '<button type="button" class="view-tab' + (supportAdminState.status === tab[0] ? ' active' : '') + '" data-action="support-status" data-status="' + tab[0] + '">' +
         tab[1] + (counts[tab[0]] ? ' <span>' + esc(counts[tab[0]]) + '</span>' : '') + '</button>';
@@ -2940,7 +2961,7 @@
     $('#main').innerHTML = '<section class="page-head"><div><h1>' + (merchant ? '店铺客服' : '客服') + '</h1>' +
       '<p>' + (merchant
         ? '这里是本店铺独立客服，用户来自本店商品的订单咨询；只显示本店会话。'
-        : 'AI 客服先接待；用户请求人工后在这里回复。超过等待时间会自动升级为二级处理；二级会话仅指定管理员可处理。') + '</p></div>' +
+        : 'AI 客服先接待；用户请求人工后在这里回复。人工客服已统一为一个队列，所有管理员都能处理。') + '</p></div>' +
       '<button class="ghost-btn sm" type="button" data-action="support-refresh">刷新</button></section>' +
       '<section class="panel"><div class="role-tabs" id="supportTabs">' + supportTabsHtml() + '</div>' +
       '<div id="supportArea"><div class="loading-card">正在加载客服数据…</div></div></section>';
@@ -3150,14 +3171,10 @@
 
   function saveSupportContacts() {
     var expedite = String(($('#supportExpediteContact') || {}).value || '').trim();
-    var level2 = String(($('#supportLevel2Contact') || {}).value || '').trim();
-    if (!expedite) { toast('请填写加快处理问题联系方式'); return; }
-    if (expedite.length > 300) { toast('加快处理联系方式最多 300 个字'); return; }
-    if (!level2) { toast('请填写二级人工客服联系方式'); return; }
-    if (level2.length > 300) { toast('二级人工客服联系方式最多 300 个字'); return; }
+    if (!expedite) { toast('请填写人工客服联系方式'); return; }
+    if (expedite.length > 300) { toast('人工客服联系方式最多 300 个字'); return; }
     api('POST', '/api/admin/support/settings', {
-      expediteContact: expedite,
-      level2Contact: level2
+      expediteContact: expedite
     }).then(function (res) {
       supportAdminState.settings = res || {};
       toast('人工客服联系方式已保存');
@@ -3165,13 +3182,6 @@
     }).catch(function (err) { toast(errorText(err)); });
   }
 
-  function setSupportLevel2Online(online) {
-    api('POST', '/api/admin/support/settings', { level2Online: !!online }).then(function (res) {
-      supportAdminState.settings = res || {};
-      toast(online ? '二级人工客服已上线' : '二级人工客服已下班');
-      renderSupportArea();
-    }).catch(function (err) { toast(errorText(err)); });
-  }
 
   function setSupportHumanOnline(online) {
     api('POST', '/api/admin/support/settings', { humanOnline: !!online }).then(function (res) {
@@ -3512,6 +3522,72 @@
     return tabs.map(function (tab) {
       return '<button type="button" class="view-tab' + (ordersState.status === tab[0] ? ' active' : '') + '" data-action="orders-status" data-status="' + tab[0] + '">' + tab[1] + '</button>';
     }).join('');
+  }
+
+  function orderNotifyStorageKey() {
+    return ADMIN_ORDER_NOTIFY_KEY + '.' + (auth.role || 'admin') + '.' + (Number(auth.storeId) || 0);
+  }
+
+  function pollNewOrdersForNotify() {
+    if (!auth.token) return Promise.resolve();
+    return api('GET', '/api/admin/mall-orders?status=all').then(function (res) {
+      if (!auth.token) return;
+      var items = Array.isArray(res && res.items) ? res.items : [];
+      var maxId = 0;
+      items.forEach(function (item) {
+        var id = Number(item && item.id) || 0;
+        if (id > maxId) maxId = id;
+      });
+      var key = orderNotifyStorageKey();
+      var saved = null;
+      try { saved = window.localStorage.getItem(key); } catch (err) { saved = null; }
+      if (saved === null) {
+        try { window.localStorage.setItem(key, String(maxId)); } catch (err) { /* ignore */ }
+        return;
+      }
+      var lastId = Number(saved) || 0;
+      var fresh = items.filter(function (item) {
+        return (Number(item && item.id) || 0) > lastId;
+      }).sort(function (a, b) {
+        return (Number(a.id) || 0) - (Number(b.id) || 0);
+      });
+      if (fresh.length) {
+        var latest = fresh[fresh.length - 1];
+        if (fresh.length === 1) {
+          notifyAdminLocal('新订单通知',
+            '订单 ' + (latest.orderNo || latest.id) + ' · ' + (latest.product || '商城商品') +
+            ' · 数量 ' + (latest.quantity || 0) + ' · ' + money(latest.totalCents || 0),
+            'new-order-' + latest.id);
+        } else {
+          notifyAdminLocal('新订单通知', '收到 ' + fresh.length + ' 个新订单，请尽快查看处理。',
+            'new-orders-' + latest.id);
+        }
+        try { window.localStorage.setItem(key, String(maxId)); } catch (err) { /* ignore */ }
+      } else if (maxId > lastId) {
+        try { window.localStorage.setItem(key, String(maxId)); } catch (err) { /* ignore */ }
+      }
+    }).catch(function () { /* 轮询失败时下次继续 */ });
+  }
+
+  function scheduleOrderNotifyPoll(delay) {
+    if (!auth.token) return;
+    window.clearTimeout(orderNotifyTimer);
+    orderNotifyTimer = window.setTimeout(function () {
+      orderNotifyTimer = null;
+      if (!auth.token) return;
+      pollNewOrdersForNotify();
+      scheduleOrderNotifyPoll(POLL_MS);
+    }, delay);
+  }
+
+  function startOrderNotifyPoll() {
+    if (!auth.token) return;
+    scheduleOrderNotifyPoll(1500);
+  }
+
+  function stopOrderNotifyPoll() {
+    window.clearTimeout(orderNotifyTimer);
+    orderNotifyTimer = null;
   }
 
   function showOrders() {
@@ -4387,8 +4463,6 @@
       saveSupportSettings();
     } else if (action === 'support-save-contacts') {
       saveSupportContacts();
-    } else if (action === 'support-level2-online') {
-      setSupportLevel2Online(target.getAttribute('data-online') === '1');
     } else if (action === 'support-human-online') {
       setSupportHumanOnline(target.getAttribute('data-online') === '1');
     } else if (action === 'change-my-password') {
@@ -4399,6 +4473,7 @@
   }
 
   function bind() {
+    document.addEventListener('click', function () { requestAdminNotificationPermission(); });
     document.addEventListener('click', function (event) {
       var raw = event.target;
       var target = raw && raw.closest ? raw : null;
@@ -4523,6 +4598,8 @@
     });
   }
 
+  window.__adminPollOrders = pollNewOrdersForNotify;
+
   function init() {
     bind();
     var saved = readAuth();
@@ -4536,6 +4613,7 @@
         storeName: String(saved.storeName || '')
       };
       showApp();
+      startOrderNotifyPoll();
       if (auth.role === 'merchant') showOrders(); else showDashboard();
     } else {
       showLogin('');

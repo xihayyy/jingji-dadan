@@ -12,7 +12,7 @@ AAPT="$(command -v aapt)"
 JAVAC="$(command -v javac)"
 DX="/usr/lib/android-sdk/build-tools/debian/dx"
 ZIPALIGN="$(command -v zipalign)"
-VERSION="1.05"
+VERSION="1.06"
 APK_NAME="jingji-dadan-admin-$VERSION.apk"
 PACKAGE_PATH="com/dafeiyu/jingjidadan/admin"
 

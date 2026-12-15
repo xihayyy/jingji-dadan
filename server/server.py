@@ -1161,6 +1161,13 @@ def ensure_default_data(conn):
     conn.execute(
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('support_human_online', '1')"
     )
+    # 统一人工客服：旧版二级人工会话合并进普通人工队列，历史消息保留。
+    conn.execute(
+        "UPDATE support_threads SET status = 'human' WHERE status = 'level2'"
+    )
+    conn.execute(
+        "UPDATE support_threads SET level2_at = 0 WHERE level2_at <> 0"
+    )
     try:
         conn.execute(
             "UPDATE support_threads SET guest_public_id = COALESCE("
@@ -2290,18 +2297,14 @@ def mall_auto_complete_loop():
 SUPPORT_STATUS_LABELS = {
     "ai": "AI 客服",
     "waiting": "等待人工客服",
-    "level2": "二级处理中",
     "human": "人工客服处理中",
     "closed": "已关闭",
 }
 
-# 二级人工客服由指定管理员账号专用；账号和登录验证资料只保存在服务端配置中。
+# 统一人工客服：所有管理员共享同一个人工会话队列和联系方式。
 SUPPORT_CONTACT_QR_PATH = "/support-contact-qr.png"
 SUPPORT_EXPEDITE_CONTACT_DEFAULT = (
-    "如需加快处理，请扫描企业微信二维码添加客服，并发送订单号或问题说明。"
-)
-SUPPORT_LEVEL2_CONTACT_DEFAULT = (
-    "二级人工客服已上线，请扫描企业微信二维码添加，并说明是二级工单。"
+    "如需人工客服，请扫描企业微信二维码添加客服，并发送订单号或问题说明。"
 )
 
 
@@ -2460,25 +2463,19 @@ def support_expedite_contact():
                or SUPPORT_EXPEDITE_CONTACT_DEFAULT).strip()[:300] or SUPPORT_EXPEDITE_CONTACT_DEFAULT
 
 
-def support_level2_contact():
-    return str(get_setting("support_level2_contact", SUPPORT_LEVEL2_CONTACT_DEFAULT)
-               or SUPPORT_LEVEL2_CONTACT_DEFAULT).strip()[:300] or SUPPORT_LEVEL2_CONTACT_DEFAULT
-
-
-def support_level2_online():
-    return str(get_setting("support_level2_online", "0") or "0").strip() not in ("0", "false", "off")
-
-
 def support_human_online():
     return str(get_setting("support_human_online", "1") or "1").strip() not in ("0", "false", "off")
 
 
 def support_contact_payload():
+    contact = support_expedite_contact()
     return {
-        "expedite": support_expedite_contact(),
-        "level2": support_level2_contact(),
-        "level2Online": support_level2_online(),
+        "expedite": contact,
+        "humanContact": contact,
         "humanOnline": support_human_online(),
+        # 兼容旧版客户端：不再存在独立的二级人工客服。
+        "level2": "",
+        "level2Online": False,
         "qrPath": SUPPORT_CONTACT_QR_PATH,
     }
 
@@ -2519,36 +2516,8 @@ def support_keyword_reply(text):
 
 
 def refresh_support_escalation():
-    now = now_ts()
-    with DB_LOCK:
-        rows = DB.execute(
-            "SELECT id, human_requested_at, last_admin_at FROM support_threads "
-            "WHERE status = 'waiting' AND human_requested_at > 0 "
-            "AND COALESCE(scope, 'admin') = 'admin'"
-        ).fetchall()
-    for row in rows:
-        requested = safe_int(row["human_requested_at"])
-        if now - requested < SUPPORT_HUMAN_WAIT_SECONDS:
-            continue
-        if safe_int(row["last_admin_at"]) >= requested:
-            continue
-        with DB_LOCK:
-            changed = DB.execute(
-                "UPDATE support_threads SET status = 'level2', level2_at = ?, updated_at = ? "
-                "WHERE id = ? AND status = 'waiting'",
-                (now, now, row["id"]),
-            ).rowcount
-            if changed:
-                DB.execute(
-                    "INSERT INTO support_messages (thread_id, role, content, created_at) "
-                    "VALUES (?, 'system', ?, ?)",
-                    (
-                        row["id"],
-                        "人工客服暂时未接入，已升级为二级处理，正在等待管理员反馈。",
-                        now,
-                    ),
-                )
-
+    """统一人工客服后不再自动升级为二级处理；保留空实现兼容旧调用。"""
+    return
 
 def deepseek_answer(user_text, history):
     key = deepseek_api_key()
@@ -2657,6 +2626,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, function):
         try:
+            self._body_consumed = False
             self._enforce_app_gate()
             function()
         except ApiError as err:
@@ -2678,6 +2648,32 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(500, {"error": "服务器暂时出错，请稍后再试"})
             except Exception:
                 pass
+        finally:
+            # HTTP/1.1 长连接下，未读取的请求体会残留到连接缓冲区，
+            # 污染下一次请求行（例如 "{}POST /api/..."），让后续请求直接失败。
+            self._drain_request_body()
+
+    def _drain_request_body(self):
+        if getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        length = self.headers.get("Content-Length")
+        if length is None:
+            return
+        try:
+            size = int(length)
+        except ValueError:
+            self.close_connection = True
+            return
+        if size <= 0:
+            return
+        if size > MAX_BODY:
+            self.close_connection = True
+            return
+        try:
+            self.rfile.read(size)
+        except Exception:
+            self.close_connection = True
 
     # ---------- 请求解析 ----------
     def _url(self):
@@ -2719,6 +2715,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "请通过官方 App 启动校验后再使用", code="app_auth_required")
 
     def _read_json(self):
+        self._body_consumed = True
         length = self.headers.get("Content-Length")
         if length is None:
             raise ApiError(411, "缺少请求内容")
@@ -2729,6 +2726,7 @@ class Handler(BaseHTTPRequestHandler):
         if size <= 0:
             raise ApiError(400, "请求内容为空")
         if size > MAX_BODY:
+            self.close_connection = True
             raise ApiError(413, "数据太大")
         raw = self.rfile.read(size)
         try:
@@ -5886,7 +5884,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "收款码文件不存在")
         self._send_bytes(200, body, content_type, cache="private, no-store")
 
-    # ---------- 客服：AI 优先、人工请求与二级升级 ----------
+    # ---------- 客服：AI 优先、统一人工客服 ----------
     def _support_client(self, value, required=True):
         text = normalize_device_id(value)
         if text:
@@ -5997,6 +5995,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             messages = []
         status = str(row["status"] if row is not None else "ai") or "ai"
+        if status == "level2":
+            status = "human"
         scope = str((row["scope"] if row is not None else "admin") or "admin")
         store_id = safe_int(row["store_id"]) if row is not None and "store_id" in row.keys() else 0
         human_online = support_human_online() if scope == "admin" else True
@@ -6031,7 +6031,7 @@ class Handler(BaseHTTPRequestHandler):
             "store": store_payload,
             "guestPublicId": str(row["guest_public_id"] or "") if row is not None else "",
             "humanRequestedAt": iso_utc(safe_int(row["human_requested_at"])) if row is not None and safe_int(row["human_requested_at"]) else "",
-            "level2At": iso_utc(safe_int(row["level2_at"])) if row is not None and safe_int(row["level2_at"]) else "",
+            "level2At": "",
             "lastAdminAt": iso_utc(safe_int(row["last_admin_at"])) if row is not None and safe_int(row["last_admin_at"]) else "",
             "aiEnabled": support_ai_enabled(),
             "contact": support_contact_payload(),
@@ -6154,7 +6154,9 @@ class Handler(BaseHTTPRequestHandler):
         thread, _client_hash = self._support_ensure_thread(user, client, "admin", 0)
         now = now_ts()
         status = str(thread["status"] or "ai")
-        if status not in ("waiting", "level2", "human"):
+        if status == "level2":
+            status = "human"
+        if status not in ("waiting", "human"):
             with DB_LOCK:
                 DB.execute(
                     "UPDATE support_threads SET status = 'waiting', human_requested_at = ?, "
@@ -6166,7 +6168,7 @@ class Handler(BaseHTTPRequestHandler):
                     "VALUES (?, 'system', ?, ?)",
                     (
                         thread["id"],
-                        "已收到人工客服请求，正在等待人工接入。若长时间无人回复，系统会自动升级为二级处理。",
+                        "已收到人工客服请求，正在等待人工客服接入。",
                         now,
                     ),
                 )
@@ -6186,30 +6188,43 @@ class Handler(BaseHTTPRequestHandler):
         counts = {key: 0 for key in SUPPORT_STATUS_LABELS}
         for row in rows:
             key = str(row["status"] or "ai")
-            counts[key] = int(row["count"] or 0)
+            if key == "level2":
+                key = "human"
+            if key in counts:
+                counts[key] += int(row["count"] or 0)
         return counts
 
     def _api_admin_support_threads(self, query):
         staff, scope, store_id = self._staff_context()
         refresh_support_escalation()
         wanted = str((query.get("status") or ["active"])[0] or "active").strip().lower()
+        if wanted == "level2":
+            wanted = "human"
         counts = self._support_status_counts(scope, store_id)
         with DB_LOCK:
             if wanted == "active":
                 rows = DB.execute(
                     "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
                     "AND store_id = ? AND status <> 'closed' "
-                    "ORDER BY CASE status WHEN 'level2' THEN 0 WHEN 'waiting' THEN 1 "
-                    "WHEN 'human' THEN 2 ELSE 3 END, updated_at DESC LIMIT 200",
+                    "ORDER BY CASE status WHEN 'waiting' THEN 0 "
+                    "WHEN 'human' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200",
                     (scope, store_id),
                 ).fetchall()
             elif wanted in SUPPORT_STATUS_LABELS:
-                rows = DB.execute(
-                    "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
-                    "AND store_id = ? AND status = ? "
-                    "ORDER BY updated_at DESC LIMIT 200",
-                    (scope, store_id, wanted),
-                ).fetchall()
+                if wanted == "human":
+                    rows = DB.execute(
+                        "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
+                        "AND store_id = ? AND status IN ('human', 'level2') "
+                        "ORDER BY updated_at DESC LIMIT 200",
+                        (scope, store_id),
+                    ).fetchall()
+                else:
+                    rows = DB.execute(
+                        "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
+                        "AND store_id = ? AND status = ? "
+                        "ORDER BY updated_at DESC LIMIT 200",
+                        (scope, store_id, wanted),
+                    ).fetchall()
             else:
                 rows = DB.execute(
                     "SELECT * FROM support_threads WHERE COALESCE(scope, 'admin') = ? "
@@ -6226,6 +6241,8 @@ class Handler(BaseHTTPRequestHandler):
                     (row["id"],),
                 ).fetchone()
             status = str(row["status"] or "ai")
+            if status == "level2":
+                status = "human"
             items.append({
                 "id": row["id"],
                 "status": status,
@@ -6239,8 +6256,8 @@ class Handler(BaseHTTPRequestHandler):
                 "createdAt": iso_utc(safe_int(row["created_at"])),
                 "updatedAt": iso_utc(safe_int(row["updated_at"])) if safe_int(row["updated_at"]) else "",
                 "humanRequestedAt": iso_utc(safe_int(row["human_requested_at"])) if safe_int(row["human_requested_at"]) else "",
-                "level2At": iso_utc(safe_int(row["level2_at"])) if safe_int(row["level2_at"]) else "",
-                "level2Only": safe_int(row["level2_at"]) > 0,
+                "level2At": "",
+                "level2Only": False,
                 "lastMessage": {
                     "role": last["role"] if last else "",
                     "content": (last["content"] if last else "")[:240],
@@ -6276,8 +6293,10 @@ class Handler(BaseHTTPRequestHandler):
             ).fetchall()
         user = self._user_brief(row["user_id"]) if row["user_id"] else None
         status = str(row["status"] or "ai")
-        level2_only = safe_int(row["level2_at"]) > 0
-        can_reply = True if scope == "merchant" else ((not level2_only) or support_level2_owner(admin))
+        if status == "level2":
+            status = "human"
+        level2_only = False
+        can_reply = True
         self._send_json(200, {
             "ok": True,
             "id": row["id"],
@@ -6290,8 +6309,8 @@ class Handler(BaseHTTPRequestHandler):
             "scope": row_scope,
             "storeId": row_store,
             "humanRequestedAt": iso_utc(safe_int(row["human_requested_at"])) if safe_int(row["human_requested_at"]) else "",
-            "level2At": iso_utc(safe_int(row["level2_at"])) if safe_int(row["level2_at"]) else "",
-            "level2Only": level2_only,
+            "level2At": "",
+            "level2Only": False,
             "canReply": can_reply,
             "messages": [self._support_message_item(item) for item in messages],
         })
@@ -6305,7 +6324,7 @@ class Handler(BaseHTTPRequestHandler):
         now = now_ts()
         with DB_LOCK:
             row = DB.execute(
-                "SELECT id, level2_at, scope, store_id FROM support_threads WHERE id = ?",
+                "SELECT id, scope, store_id FROM support_threads WHERE id = ?",
                 (thread_id,),
             ).fetchone()
             if row is None:
@@ -6316,11 +6335,6 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "客服会话不存在")
             if scope == "merchant" and (row_scope != "merchant" or row_store != store_id):
                 raise ApiError(404, "客服会话不存在")
-            if scope == "admin" and safe_int(row["level2_at"]) > 0 and not support_level2_owner(admin):
-                raise ApiError(
-                    403,
-                    "二级人工客服仅限指定负责人账号处理，其他管理员无法回复",
-                )
             DB.execute(
                 "INSERT INTO support_messages (thread_id, role, content, created_at) "
                 "VALUES (?, 'admin', ?, ?)",
@@ -6338,7 +6352,7 @@ class Handler(BaseHTTPRequestHandler):
         now = now_ts()
         with DB_LOCK:
             row = DB.execute(
-                "SELECT id, level2_at, scope, store_id FROM support_threads WHERE id = ?",
+                "SELECT id, scope, store_id FROM support_threads WHERE id = ?",
                 (thread_id,),
             ).fetchone()
             if row is None:
@@ -6349,11 +6363,6 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "客服会话不存在")
             if scope == "merchant" and (row_scope != "merchant" or row_store != store_id):
                 raise ApiError(404, "客服会话不存在")
-            if scope == "admin" and safe_int(row["level2_at"]) > 0 and not support_level2_owner(admin):
-                raise ApiError(
-                    403,
-                    "二级人工客服仅限指定负责人账号处理，其他管理员无法关闭",
-                )
             DB.execute(
                 "UPDATE support_threads SET status = 'closed', last_admin_at = ?, updated_at = ? "
                 "WHERE id = ?",
@@ -6444,7 +6453,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _api_admin_support_settings(self):
-        admin = self._require_admin()
+        self._require_admin()
         self._send_json(200, {
             "ok": True,
             "aiEnabled": support_ai_enabled(),
@@ -6452,32 +6461,22 @@ class Handler(BaseHTTPRequestHandler):
             "humanWaitSeconds": SUPPORT_HUMAN_WAIT_SECONDS,
             "humanOnline": support_human_online(),
             "contact": support_contact_payload(),
-            "canManageLevel2": support_level2_owner(admin),
+            "canManageLevel2": False,
         })
 
     def _api_admin_support_settings_save(self):
-        admin = self._require_admin()
+        self._require_admin()
         body = self._read_json()
-        contact_keys = ("expediteContact", "level2Contact", "level2Online")
-        if any(key in body for key in contact_keys) and not support_level2_owner(admin):
-            raise ApiError(
-                403,
-                "人工客服联系方式与上下线仅限指定负责人账号设置",
-            )
         if "expediteContact" in body:
             expedite = str(body.get("expediteContact") or "").strip()
             if not expedite or len(expedite) > 300:
-                raise ApiError(400, "加快处理联系方式需为 1–300 个字")
+                raise ApiError(400, "人工客服联系方式需为 1–300 个字")
             set_setting("support_expedite_contact", expedite)
-        if "level2Contact" in body:
-            level2 = str(body.get("level2Contact") or "").strip()
-            if not level2 or len(level2) > 300:
-                raise ApiError(400, "二级人工客服联系方式需为 1–300 个字")
-            set_setting("support_level2_contact", level2)
-        if "level2Online" in body:
-            set_setting("support_level2_online", "1" if bool(body.get("level2Online")) else "0")
         if "humanOnline" in body:
             set_setting("support_human_online", "1" if bool(body.get("humanOnline")) else "0")
+        elif "level2Online" in body:
+            # 旧版客户端只有一个二级上下线按钮；合并后直接映射为人工客服上下线。
+            set_setting("support_human_online", "1" if bool(body.get("level2Online")) else "0")
         if "aiEnabled" in body:
             set_setting("support_ai_enabled", "1" if bool(body.get("aiEnabled", True)) else "0")
         self._send_json(200, {
@@ -6487,7 +6486,7 @@ class Handler(BaseHTTPRequestHandler):
             "humanWaitSeconds": SUPPORT_HUMAN_WAIT_SECONDS,
             "humanOnline": support_human_online(),
             "contact": support_contact_payload(),
-            "canManageLevel2": support_level2_owner(admin),
+            "canManageLevel2": False,
         })
 
     def _mall_application_admin_item(self, row):

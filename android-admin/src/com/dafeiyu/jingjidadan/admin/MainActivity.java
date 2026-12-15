@@ -2,6 +2,10 @@ package com.dafeiyu.jingjidadan.admin;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Intent;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -13,6 +17,7 @@ import android.telephony.TelephonyManager;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -36,12 +41,19 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ProgressBar progressBar;
+    private ValueCallback<Uri[]> filePathCallback;
+    private SharedPreferences prefs;
     private static final int PHONE_PERMISSION_REQUEST = 731;
+    private static final int REQ_PICK_FILE = 1001;
+    private static final int REQ_NOTIFICATION = 1004;
+    private static final String ORDER_CHANNEL_ID = "orders";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         applySystemBars();
+        prefs = getSharedPreferences("admin_device", MODE_PRIVATE);
+        ensureOrderNotificationChannel();
 
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.parseColor("#F6F4EE"));
@@ -57,7 +69,7 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
+        settings.setAllowContentAccess(true);
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
@@ -69,10 +81,11 @@ public class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         try {
-            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.03");
+            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.06");
         } catch (Exception ignored) {
         }
 
+        webView.addJavascriptInterface(new Bridge(), "__native");
         webView.setWebViewClient(new AdminClient());
         webView.setWebChromeClient(new AdminChromeClient());
 
@@ -203,6 +216,150 @@ public class MainActivity extends Activity {
             progressBar.setProgress(newProgress);
             progressBar.setVisibility(newProgress >= 100 ? View.GONE : View.VISIBLE);
         }
+
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (filePathCallback != null) {
+                filePathCallback.onReceiveValue(null);
+                filePathCallback = null;
+            }
+            filePathCallback = callback;
+            Intent intent = null;
+            if (params != null) {
+                try {
+                    intent = params.createIntent();
+                } catch (Exception err) {
+                    intent = null;
+                }
+            }
+            if (intent == null) {
+                intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("image/*");
+            }
+            try {
+                startActivityForResult(Intent.createChooser(intent, "选择图片"), REQ_PICK_FILE);
+                return true;
+            } catch (Exception err) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                    filePathCallback = null;
+                }
+                Toast.makeText(MainActivity.this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+        }
+    }
+
+    private void ensureOrderNotificationChannel() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            Class<?> channelClass = Class.forName("android.app.NotificationChannel");
+            Object channel = channelClass.getConstructor(String.class, CharSequence.class, int.class)
+                    .newInstance(ORDER_CHANNEL_ID, "订单通知", 3);
+            Method createChannel = manager.getClass().getMethod("createNotificationChannel", channelClass);
+            createChannel.invoke(manager, channel);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean notificationsEnabled() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !notificationsEnabled()) {
+            if (!prefs.getBoolean("notification_permission_asked", false)) {
+                prefs.edit().putBoolean("notification_permission_asked", true).apply();
+                requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, REQ_NOTIFICATION);
+            }
+            return;
+        }
+        ensureOrderNotificationChannel();
+    }
+
+    private void deliverLocalNotification(final String title, final String body, final String tag) {
+        if (!notificationsEnabled()) return;
+        try {
+            ensureOrderNotificationChannel();
+            Intent launch = new Intent(MainActivity.this, MainActivity.class);
+            launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pending = PendingIntent.getActivity(
+                    MainActivity.this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT);
+            Notification.Builder builder = new Notification.Builder(MainActivity.this);
+            builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(title == null || title.length() == 0 ? "鲸记·打单管理端" : title)
+                    .setContentText(body == null ? "" : body)
+                    .setStyle(new Notification.BigTextStyle().bigText(body == null ? "" : body))
+                    .setAutoCancel(true)
+                    .setContentIntent(pending);
+            if (Build.VERSION.SDK_INT >= 26) {
+                Method setChannelId = builder.getClass().getMethod("setChannelId", String.class);
+                setChannelId.invoke(builder, ORDER_CHANNEL_ID);
+            }
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            String safeTag = tag == null || tag.length() == 0 ? "order" : tag;
+            manager.notify(safeTag, 1001, builder.build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    private class Bridge {
+        @JavascriptInterface
+        public boolean notificationsEnabled() {
+            return MainActivity.this.notificationsEnabled();
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    MainActivity.this.requestNotificationPermission();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void notifyUser(final String title, final String body, final String tag) {
+            if (!notificationsEnabled()) return;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    deliverLocalNotification(title, body, tag);
+                }
+            });
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_FILE) return;
+        Uri[] results = null;
+        if (resultCode == RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+                int count = data.getClipData().getItemCount();
+                if (count > 0) {
+                    results = new Uri[count];
+                    for (int i = 0; i < count; i++) {
+                        results[i] = data.getClipData().getItemAt(i).getUri();
+                    }
+                }
+            } else if (data.getData() != null) {
+                results = new Uri[] { data.getData() };
+            }
+        }
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(results);
+            filePathCallback = null;
+        }
     }
 
     private void showErrorPage(String detail) {
@@ -270,6 +427,10 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == PHONE_PERMISSION_REQUEST) {
             injectDeviceIdentity();
+        } else if (requestCode == REQ_NOTIFICATION) {
+            boolean granted = grantResults != null && grantResults.length > 0 &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (!granted) Toast.makeText(this, "未开启通知权限，可在系统设置中开启", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -288,6 +449,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (webView != null) {
+            webView.removeJavascriptInterface("__native");
             webView.destroy();
             webView = null;
         }
