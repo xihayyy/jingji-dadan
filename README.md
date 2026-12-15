@@ -47,9 +47,9 @@
 
 - 主 App 安装包：[`jingji-dadan-2.3.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-2.3.apk?v=2.3)
   - SHA256：`41b37206802f765a7dfcdb3ed342a6ad12e74708f4c6a417e2e945a371c0f60c`
-- 管理端安装包：`jingji-dadan-admin-1.41.apk`（单独交付）
-  - 版本号 v1.41，versionCode 141，包名 `com.dafeiyu.jingjidadan.admin`
-  - SHA256：`c7b0be7136486d1476a934072f568023bfb45d7de93928c066a6eaab8f80a2d5`（不公开放到下载目录）
+- 管理端安装包：`jingji-dadan-admin-1.42.apk`（单独交付）
+  - 版本号 v1.42，versionCode 142，包名 `com.dafeiyu.jingjidadan.admin`
+  - SHA256：`1a9d7885725cce741d2989905f55bd12915cf65c0606980d269de1ef45558604`（不公开放到下载目录）
 
 主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 17，versionName 2.3，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
 

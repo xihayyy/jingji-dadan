@@ -1341,6 +1341,26 @@ async function main() {
     dom.window.close();
   });
 
+  await test('管理端商城预览模式不申请新的游客 ID', async () => {
+    const calls = [];
+    const { dom, d, w } = createApp(null, (win) => {
+      installFetch(win, (call) => {
+        calls.push(call);
+        if (call.url === '/api/guest/id') return { ok: true, publicId: '99887766' };
+        if (call.url === '/api/risk/events') return { ok: true };
+        if (call.url.startsWith('/api/announcements')) return { items: [] };
+        if (call.url === '/api/version') return { version: '2.3', versionCode: 17 };
+        if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
+        return {};
+      });
+    }, 'https://dadan.local/?tab=mall&preview=1');
+    await waitFor(() => /预览模式/.test(el(d, '#mallContent').textContent));
+    assert.equal(calls.some((call) => call.url === '/api/guest/id'), false);
+    click(d, '[data-tab="me"]');
+    assert.match(el(d, '#meContent').textContent, /预览模式 · 不生成游客ID/);
+    dom.window.close();
+  });
+
   await test('商城展示店铺品级和分类，订单可提交付款、确认收货并申请争议补充证据', async () => {
     const orders = [
       {

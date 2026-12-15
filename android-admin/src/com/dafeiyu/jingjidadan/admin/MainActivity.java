@@ -53,7 +53,7 @@ public class MainActivity extends Activity {
     private static final String API_BASE_URL = "https://" + ADMIN_HOST;
     private static final String ADMIN_APP_CHALLENGE_API = API_BASE_URL + "/api/admin-app/challenge";
     private static final String ADMIN_APP_VERIFY_API = API_BASE_URL + "/api/admin-app/verify";
-    private static final String ADMIN_USER_AGENT = "JingjiDadanAdmin/1.41";
+    private static final String ADMIN_USER_AGENT = "JingjiDadanAdmin/1.42";
     private static final String GUARD_RETRY_URL = "jingjiadmin://retry";
     private static final String GUARD_RETRY_LINK = "javascript:void(location.href='" + GUARD_RETRY_URL + "')";
 
@@ -445,6 +445,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void openExternalUrl(String url) {
+        if (!isAllowedUrl(url)) {
+            Toast.makeText(MainActivity.this, "只能打开官方商城页面", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception err) {
+            Toast.makeText(MainActivity.this, "无法打开浏览器，请手动复制链接", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private class AdminClient extends WebViewClient {
 
         @Override
@@ -455,6 +469,13 @@ public class MainActivity extends Activity {
                 return true;
             }
             if (isAllowedUrl(url)) {
+                Uri uri = Uri.parse(url);
+                String path = uri.getPath();
+                if ("/".equals(path) || "/index.html".equals(path) ||
+                        "/mall".equals(path) || "/mall/".equals(path)) {
+                    openExternalUrl(url);
+                    return true;
+                }
                 if (!adminVerified) {
                     verifyOnServer();
                     return true;
@@ -594,6 +615,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String signRequest(String method, String url, String body) {
             return MainActivity.this.signRequest(method, url, body);
+        }
+
+        @JavascriptInterface
+        public void openUrl(final String url) {
+            final String safeUrl = url == null ? "" : url.trim();
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    openExternalUrl(safeUrl);
+                }
+            });
         }
 
         @JavascriptInterface

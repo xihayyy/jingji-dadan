@@ -1038,7 +1038,7 @@ async function main() {
     assert.ok(mallQr);
     assert.equal(mallQr.getAttribute('src'), '/mall-qr.png?v=1.9.0');
     assert.equal(mallQr.getAttribute('alt'), '微信扫码进入超凡先锋商城');
-    assert.ok(d.querySelector('.mall-entry-panel a[href="/mall"]'));
+    assert.ok(d.querySelector('.mall-entry-panel #openMallPreview[href="/?tab=mall&preview=1"]'));
     assert.ok(d.querySelector('.mall-entry-panel a[download]'));
     assert.equal(
       d.querySelector('.mall-entry-link input').value,
@@ -1495,6 +1495,22 @@ async function main() {
     assert.match(el(d, '#modalBody').textContent, /站内下单链接/);
     assert.match(el(d, '#modalBody').textContent, /手续费 0%/);
     assert.match(el(d, '#modalBody').textContent, /支付仍由商家收款码或付款链接完成/);
+    dom.window.close();
+  });
+
+  await test('管理端商品管理器的库存总览正常渲染，不卡在库存本加载中', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="products"]');
+    await waitFor(() => d.querySelector('#productsArea'));
+    await waitFor(() => /星耀上分/.test(el(d, '#productsArea').textContent));
+    click(d, '#productTabs [data-action="product-tab"][data-tab="inventory"]');
+    await waitFor(() => /库存总量/.test(el(d, '#productsArea').textContent));
+    assert.doesNotMatch(el(d, '#productsArea').textContent, /正在加载库存本/);
     dom.window.close();
   });
 

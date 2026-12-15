@@ -286,6 +286,18 @@
     pollTimer: null, pollLoading: false
   };
   var guestIdentity = { publicId: '', loading: false, loaded: false };
+  var previewMode = false;
+
+  function detectPreviewMode() {
+    try {
+      if (!window.URLSearchParams) return false;
+      var params = new URLSearchParams(window.location.search || '');
+      return params.get('preview') === '1';
+    } catch (err) {
+      return false;
+    }
+  }
+
   var riskReport = { queue: [], timer: null, sentAt: {}, suppressed: false };
 
   /* ---------- 基础 ---------- */
@@ -822,6 +834,7 @@
   }
 
   function loadGuestIdentity(force) {
+    if (previewMode) return Promise.resolve(guestIdentity.publicId);
     if (!force) {
       var cached = readGuestId();
       if (cached) {
@@ -1538,8 +1551,9 @@
       var regEmail = (localProfile.emails && localProfile.emails[0]) || '';
       var regWechat = localProfile.wechatId || '';
       html += '<div class="card acct-card">' +
-        '<div class="acct-id-line">游客ID：<strong>' + esc(guestIdentity.publicId || readGuestId() || '生成中…') + '</strong>' +
-        '<span>登录或咨询客服时会用到，本机保持不变</span></div>' +
+        '<div class="acct-id-line">' + (previewMode
+          ? '<strong>预览模式 · 不生成游客ID</strong><span>管理端预览不会创建新的游客身份</span>'
+          : '游客ID：<strong>' + esc(guestIdentity.publicId || readGuestId() || '生成中…') + '</strong><span>登录或咨询客服时会用到，本机保持不变</span>') + '</div>' +
         '<p class="acct-lead">登录后，每次记账都会自动上传到服务器；换一台设备登录同一个账号就能接着记。新账号赠 7 天 VIP，当前设备最多可注册 ' + esc(meta.deviceRegistrationLimit) + ' 个账号。</p>' +
         '<label class="acct-label" for="acctUser">用户名</label>' +
         '<input class="field-input acct-input" id="acctUser" type="text" maxlength="24" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="3–24 位中文、字母、数字或下划线">' +
@@ -3941,7 +3955,9 @@
       '<div class="mall-gate ' + (logged ? 'is-open' : '') + '">' +
         (logged
           ? '<strong>用户ID：' + esc(auth.publicId || auth.username) + '</strong><span>' + badgeHtml(auth.badge, auth.badgeLabel) + ' 可以直接下单</span>'
-          : '<strong>游客ID：' + esc(guestIdentity.publicId || readGuestId() || '生成中…') + '</strong><span>登录后才能下单、查看收款码和订单记录。</span>') +
+          : (previewMode
+            ? '<strong>预览模式</strong><span>不生成新的游客ID</span>'
+            : '<strong>游客ID：' + esc(guestIdentity.publicId || readGuestId() || '生成中…') + '</strong><span>登录后才能下单、查看收款码和订单记录。</span>')) +
         (logged ? '' : '<button class="small-primary mall-login-btn" type="button" data-action="open-account">登录 / 注册</button>') +
       '</div>' +
     '</section>';
@@ -7350,7 +7366,8 @@
     if (savedChannel && L.CHANNELS.indexOf(savedChannel) >= 0) ui.lastChannel = savedChannel;
     bindEvents();
     installRiskReporters();
-    loadGuestIdentity(false);
+    previewMode = detectPreviewMode();
+    if (!previewMode) loadGuestIdentity(false);
     window.__onBack = handleBack;
     window.__onUpdateResult = handleNativeUpdateResult;
     var entryTab = '';

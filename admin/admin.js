@@ -1,4 +1,4 @@
-/* 玉城 管理端 v1.41 */
+/* 玉城 管理端 v1.42 */
 (function () {
   'use strict';
 
@@ -1247,7 +1247,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.41</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、普通用户账号、反馈、认证、福利和公告。游客身份已移到独立的「游客」页面；页面每 20 秒自动刷新预警和概览。</p>' +
       '</section>' +
@@ -1441,7 +1441,7 @@
   /* ---------- 游客用户（独立 UI） ---------- */
   function guestsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.41</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
         '<h1>游客用户</h1>' +
         '<p>游客不注册正式账号，只生成游客 ID。这里只查看服务器保存的游客身份、反馈次数和客服会话次数；游客本机账单不会上传，也不会显示在普通用户列表中。</p>' +
       '</section>' +
@@ -1550,7 +1550,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.41</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1669,7 +1669,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.41</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1849,7 +1849,7 @@
   function welfareShellHtml() {
     var selected = welfareState.selected;
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.41</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利只进入用户 App 内的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -1923,7 +1923,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.41</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告只在 App 内以顶部横幅和消息中心显示，不发邮件、短信或 QQ；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -2091,7 +2091,7 @@
             '<label class="mall-entry-link"><span>商城入口链接</span>' +
             '<input class="field-input" type="text" readonly value="https://jingji-dadan.go.altare.global/mall" aria-label="商城入口链接"></label>' +
             '<div class="mall-entry-actions">' +
-              '<a class="primary-btn" href="/mall" target="_blank" rel="noopener">打开商城</a>' +
+              '<a class="primary-btn" href="/?tab=mall&amp;preview=1" target="_blank" rel="noopener" id="openMallPreview">打开商城</a>' +
               '<a class="ghost-btn" href="/mall-qr.png?v=1.9.0" download="jingji-dadan-mall-qr.png">下载二维码</a>' +
             '</div>' +
             '<p class="panel-sub">手机上也可以长按二维码保存图片。</p>' +
@@ -2275,7 +2275,7 @@
     });
   }
 
-  function inventoryAreaHtml() {
+  function productStockAreaHtml() {
     var items = productState.items || [];
     var totals = productState.totals || {};
     var tracked = items.filter(function (item) { return item.trackStock; });
@@ -2397,7 +2397,7 @@
   }
 
   function productsAreaHtml() {
-    if (productState.tab === 'inventory') return inventoryAreaHtml();
+    if (productState.tab === 'inventory') return productStockAreaHtml();
     if (productState.tab === 'sales') return salesAreaHtml();
     if (productState.tab === 'accounts') return accountsAreaHtml();
     return productsListHtml();
@@ -4773,7 +4773,7 @@
 
   function inventoryShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.41</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.42</p>' +
         '<h1>库存本</h1>' +
         '<p>个人库存与出入库记录，按管理员账号隔离保存，所有管理员初始为空。支持导入超凡库存/库存本导出的 JSON 数据。</p>' +
         '<div class="form-actions inventory-hero-actions">' +
@@ -5762,6 +5762,21 @@
 
   function bind() {
     document.addEventListener('click', function () { requestAdminNotificationPermission(); });
+    document.addEventListener('click', function (event) {
+      var raw = event.target;
+      var link = raw && raw.closest ? raw.closest('#openMallPreview') : null;
+      if (!link) return;
+      if (!/JingjiDadanAdmin\//.test(navigator.userAgent || '')) return;
+      event.preventDefault();
+      var previewUrl = window.location.origin + '/?tab=mall&preview=1';
+      if (window.__native && typeof window.__native.openUrl === 'function') {
+        window.__native.openUrl(previewUrl);
+        return;
+      }
+      copyText(previewUrl).then(function (ok) {
+        toast(ok ? '预览链接已复制，请到手机浏览器打开' : '请在手机浏览器打开商城预览');
+      });
+    });
     document.addEventListener('click', function (event) {
       var raw = event.target;
       var target = raw && raw.closest ? raw : null;
