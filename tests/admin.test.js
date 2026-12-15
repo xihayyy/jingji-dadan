@@ -863,6 +863,9 @@ async function main() {
     await waitFor(() => el(d, '#modalRoot').hidden);
     assert.ok(mock.calls.some((call) => call.method === 'DELETE' && /\/api\/admin\/users\/2$/.test(call.url)));
 
+    assert.equal(d.querySelector('.alert-body').hidden, true);
+    click(d, '[data-action="toggle-alerts"]');
+    await waitFor(() => !d.querySelector('.alert-body').hidden);
     click(d, '[data-action="read-alerts"]');
     await waitFor(() => mock.unread === 0);
     dom.window.close();
@@ -1033,7 +1036,7 @@ async function main() {
     assert.match(el(d, '#main').textContent, /微信扫码进入商城/);
     const mallQr = d.querySelector('.mall-entry-panel .mall-entry-qr');
     assert.ok(mallQr);
-    assert.equal(mallQr.getAttribute('src'), '/mall-qr.png?v=1.6.1');
+    assert.equal(mallQr.getAttribute('src'), '/mall-qr.png?v=1.9.0');
     assert.equal(mallQr.getAttribute('alt'), '微信扫码进入超凡先锋商城');
     assert.ok(d.querySelector('.mall-entry-panel a[href="/mall"]'));
     assert.ok(d.querySelector('.mall-entry-panel a[download]'));

@@ -181,7 +181,7 @@ async function main() {
       installFetch(win, () => ({}));
     }, 'https://dadan.local/index.html');
     const tabs = Array.from(d.querySelectorAll('.tab-btn')).map((node) => node.getAttribute('data-tab'));
-    assert.deepEqual(tabs, ['mall', 'ledger', 'stats', 'community', 'market', 'me']);
+    assert.deepEqual(tabs, ['mall', 'ledger', 'stats', 'community', 'me']);
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
     assert.match(el(d, '#mallContent').textContent, /订单和账本分开管理/);
     assert.ok(el(d, '[data-tab="mall"]').classList.contains('active'));
@@ -194,15 +194,13 @@ async function main() {
     dom.window.close();
   });
 
-  await test('初始首页为空，市场价和两位接单人默认可用', () => {
+  await test('初始首页为空，两位接单人默认可用，市场价入口已折叠隐藏', () => {
     const { dom, d, w } = createApp();
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'ledger');
     assert.match(el(d, '#ledgerContent').textContent, /本月还没有打单记录/);
     assert.equal(d.querySelectorAll('#ledgerContent .filter-chip').length, 3);
-    click(d, '[data-tab="market"]');
-    assert.equal(d.querySelectorAll('.price-item').length, 14);
-    assert.match(el(d, '#marketContent').textContent, /万战/);
-    assert.match(el(d, '#marketContent').textContent, /标类/);
+    assert.equal(d.querySelector('[data-tab="market"]'), null);
+    assert.equal(el(d, '.screen[data-screen="market"]').hidden, true);
     click(d, '[data-tab="me"]');
     assert.equal(d.querySelectorAll('.user-card').length, 2);
     assert.equal(d.querySelectorAll('#meContent .coupon-row').length, 7);
@@ -381,46 +379,35 @@ async function main() {
     dom.window.close();
   });
 
-  await test('市场价可自定义添加、修改和删除', () => {
-    const { dom, d, w } = createApp(seedState());
-    click(d, '[data-tab="market"]');
-    assert.equal(d.querySelectorAll('.price-item').length, 14);
-    click(d, '#btnAddPrice');
-    setInput(w, '#pmService', '自定义项目');
-    setInput(w, '#pmRank', '自定义段位');
-    setInput(w, '#pmUnit', '局');
-    setInput(w, '#pmNote', '测试备注');
-    click(d, '#pmMinBtn');
-    pressCalc(d, ['1', '2']);
-    pressCalc(d, ['ok']);
-    click(d, '#pmMaxBtn');
-    pressCalc(d, ['1', '8']);
-    pressCalc(d, ['ok']);
-    assert.equal(el(d, '#pmMinResult').textContent, '¥12.00');
-    assert.equal(el(d, '#pmMaxResult').textContent, '¥18.00');
-    click(d, '#pmSave');
-    let state = stored(w);
-    assert.equal(state.prices.length, 15);
-    const added = state.prices[state.prices.length - 1];
-    assert.equal(added.service, '自定义项目');
-    assert.equal(added.rank, '自定义段位');
-    assert.equal(added.unit, '局');
-    assert.equal(added.minCents, 1200);
-    assert.equal(added.maxCents, 1800);
-    assert.ok(d.querySelector('[data-price-id="' + added.id + '"]'));
-
-    click(d, '#marketContent [data-price-id="' + added.id + '"]');
-    setInput(w, '#pmNote', '已改备注');
-    click(d, '#pmSave');
-    state = stored(w);
-    assert.equal(state.prices.find((p) => p.id === added.id).note, '已改备注');
-
-    click(d, '#marketContent [data-price-id="' + added.id + '"]');
-    click(d, '#pmDelete');
-    click(d, '#confirmOk');
-    state = stored(w);
-    assert.equal(state.prices.length, 14);
-    assert.ok(!state.prices.some((p) => p.id === added.id));
+  await test('市场价入口已隐藏，记账时才向服务器请求推荐区间', async () => {
+    const calls = [];
+    const { dom, d, w } = createApp(seedState(), (win) => {
+      installFetch(win, (call) => {
+        calls.push(call);
+        if (call.url === '/api/market/prices') {
+          return {
+            ok: true,
+            version: 1,
+            items: [{
+              id: 'server_1', service: '服务器项目', rank: '推荐段位',
+              unit: '局', minCents: 1200, maxCents: 1800, note: '服务端推荐'
+            }]
+          };
+        }
+        return {};
+      });
+    });
+    assert.equal(d.querySelector('[data-tab="market"]'), null);
+    assert.equal(el(d, '.screen[data-screen="market"]').hidden, true);
+    assert.ok(!calls.some((call) => call.url === '/api/market/prices'));
+    click(d, '#fabAdd');
+    await waitFor(() => calls.some((call) => call.url === '/api/market/prices'));
+    click(d, '#recProjectBtn');
+    await waitFor(() => d.querySelector('#marketPickerBody [data-pick-price="server_1"]'));
+    assert.equal(d.querySelector('#marketPickerBody [data-action="add-custom-project"]'), null);
+    click(d, '#marketPickerBody [data-pick-price="server_1"]');
+    assert.equal(el(d, '#recProjectLabel').textContent, '服务器项目 · 推荐段位');
+    assert.match(el(d, '#recRefCard').textContent, /¥12–18 \/局/);
     dom.window.close();
   });
 
@@ -520,7 +507,7 @@ async function main() {
     click(d, '[data-tab="me"]');
     click(d, '#meContent [data-action="export"]');
     assert.ok(exported);
-    assert.match(exported.name, /^鲸记打单-备份-\d{8}-\d{4}\.json$/);
+    assert.match(exported.name, /^玉城-备份-\d{8}-\d{4}\.json$/);
     const payload = JSON.parse(exported.content);
     assert.equal(payload.format, 'jingji-dadan-backup');
     assert.equal(payload.records.length, 1);
@@ -608,7 +595,7 @@ async function main() {
     dom.window.close();
   });
 
-  await test('记账页可添加自定义项目、自由新增接单人并默认公共频道', () => {
+  await test('记账页项目统一来自服务器推荐，仍可新增接单人并默认公共频道', () => {
     const today = L.todayYmd();
     const state = seedState({
       records: [
@@ -621,23 +608,9 @@ async function main() {
 
     click(d, '#recProjectBtn');
     assert.ok(el(d, '#marketPickerOverlay').classList.contains('open'));
-    click(d, '#marketPickerBody [data-action="add-custom-project"]');
-    assert.ok(el(d, '#marketOverlay').classList.contains('open'));
-    assert.equal(el(d, '#pmService').value, '其他');
-    assert.equal(el(d, '#pmUnit').value, '单');
-    setInput(w, '#pmRank', '自选项目');
-    setInput(w, '#pmUnit', '局');
-    click(d, '#pmMinBtn');
-    pressCalc(d, ['1', '5']);
-    pressCalc(d, ['ok']);
-    click(d, '#pmMaxBtn');
-    pressCalc(d, ['2', '5']);
-    pressCalc(d, ['ok']);
-    click(d, '#pmSave');
-    assert.ok(!el(d, '#marketOverlay').classList.contains('open'));
+    assert.equal(d.querySelector('#marketPickerBody [data-action="add-custom-project"]'), null);
+    click(d, '#marketPickerOverlay [data-close="marketPicker"]');
     assert.ok(!el(d, '#marketPickerOverlay').classList.contains('open'));
-    assert.equal(el(d, '#recProjectLabel').textContent, '其他 · 自选项目');
-    assert.equal(el(d, '#recQtyUnit').textContent, '局');
 
     click(d, '#recordOverlay [data-action="add-user"]');
     assert.ok(el(d, '#userOverlay').classList.contains('open'));
@@ -659,16 +632,16 @@ async function main() {
 
     const saved = stored(w);
     assert.equal(saved.records.length, 2);
-    assert.equal(saved.prices.length, 15);
+    assert.equal(saved.prices.length, 14);
     const rec = saved.records.find((r) => r.id !== 'old1');
     assert.equal(rec.userId, newUser.id);
     assert.equal(rec.channelType, '公共频道');
     assert.equal(rec.title, '');
-    assert.equal(rec.service, '其他');
-    assert.equal(rec.rank, '自选项目');
-    assert.equal(rec.unit, '局');
+    assert.equal(rec.service, '');
+    assert.equal(rec.rank, '');
+    assert.equal(rec.unit, '星');
     assert.equal(rec.amountCents, 8800);
-    assert.ok(saved.prices.some((p) => p.id === rec.priceRefId));
+    assert.equal(rec.priceRefId, '');
     assert.equal(d.querySelectorAll('#ledgerContent .filter-chip').length, 4);
     assert.ok(d.querySelector('#ledgerContent .record-avatar.u3'));
     dom.window.close();
@@ -929,28 +902,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v1\.8\.1/);
+    assert.match(el(d, '#meContent').textContent, /v1\.9\.0/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v1.8.2',
-      name: 'v1.8.2',
+      tag_name: 'v1.9.1',
+      name: 'v1.9.1',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-1.8.2.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.8.2/jingji-dadan-1.8.2.apk'
+        name: 'jingji-dadan-1.9.1.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v1.9.1/jingji-dadan-1.9.1.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.8\.2/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v1\.9\.1/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.8.2.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-1.9.1.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -1043,7 +1016,7 @@ async function main() {
     dom.window.close();
   });
 
-  await test('六个独立模块：商城在第一位且游客下单会跳转登录', async () => {
+  await test('五个独立模块：商城在第一位且游客下单会跳转登录', async () => {
     const { dom, d } = createApp(null, (win) => {
       installFetch(win, (call) => {
         if (call.method === 'GET' && call.url === '/api/mall/catalog') {
@@ -1052,7 +1025,7 @@ async function main() {
             service: { status: 'open', label: '正常营业', note: '', acceptOrders: true },
             items: [{
               id: 1, name: '测试商品', description: '', priceCents: 100, unit: '件',
-              imagePath: '', orderUrl: '', payUrl: '', qrAvailable: false, active: true,
+              imagePath: '/mall-media/product_test.jpg', orderUrl: '', payUrl: '', qrAvailable: false, active: true,
               trackStock: false, stock: 0, stockStatus: 'unlimited', category: ''
             }]
           };
@@ -1061,7 +1034,7 @@ async function main() {
       });
     });
     const tabs = Array.from(d.querySelectorAll('.tab-btn')).map((node) => node.getAttribute('data-tab'));
-    assert.deepEqual(tabs, ['mall', 'ledger', 'stats', 'community', 'market', 'me']);
+    assert.deepEqual(tabs, ['mall', 'ledger', 'stats', 'community', 'me']);
     click(d, '[data-tab="mall"]');
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'mall');
     assert.match(el(d, '#mallContent').textContent, /订单和账本分开管理/);
@@ -1069,12 +1042,14 @@ async function main() {
     assert.match(el(d, '#mallContent').textContent, /合作入驻申请/);
     assert.doesNotMatch(el(d, '#ledgerContent').textContent, /预约下单/);
     await waitFor(() => d.querySelector('#mallContent [data-action="mall-order"]'));
+    assert.equal(el(d, '#mallContent .mall-product-media img').getAttribute('src'),
+      'https://jingji-dadan.go.altare.global/mall-media/product_test.jpg');
     click(d, '#mallContent [data-action="mall-order"]');
     assert.equal(el(d, '.screen.active').getAttribute('data-screen'), 'me');
     assert.match(el(d, '#toast').textContent, /请先登录后下单/);
     click(d, '[data-tab="community"]');
     assert.doesNotMatch(el(d, '#communityContent').textContent, /预约下单/);
-    assert.match(el(d, 'header').textContent, /鲸记/);
+    assert.match(el(d, 'header').textContent, /玉城/);
     dom.window.close();
   });
 
@@ -1144,7 +1119,8 @@ async function main() {
     assert.doesNotMatch(el(d, '#supportContactBox').textContent, /二级/);
     assert.equal(d.querySelectorAll('#supportContactBox .support-contact-card').length, 1);
     const qr = el(d, '#supportContactBox .support-contact-qr');
-    assert.match(qr.getAttribute('src'), /support-contact-qr\.png/);
+    assert.match(qr.getAttribute('src'),
+      /^https:\/\/jingji-dadan\.go\.altare\.global\/support-contact-qr\.png/);
 
     click(d, '[data-action="support-human"]');
     await waitFor(() => /等待人工客服/.test(el(d, '#supportStatusBox').textContent));
@@ -1237,7 +1213,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '1.8.1');
+    assert.equal(posted.body.appVersion, '1.9.0');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
@@ -1252,7 +1228,7 @@ async function main() {
         if (call.url === '/api/guest/id') return { ok: true, publicId: '12345678' };
         if (call.url === '/api/risk/events') return { ok: true };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
-        if (call.url === '/api/version') return { version: '1.8.1', versionCode: 12 };
+        if (call.url === '/api/version') return { version: '1.9.0', versionCode: 13 };
         if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
         return {};
       });
@@ -1268,7 +1244,7 @@ async function main() {
     const reported = calls.find((call) => call.url === '/api/risk/events');
     assert.ok(reported.body.clientId);
     assert.match(reported.body.events[0].message, /测试脚本异常/);
-    assert.equal(reported.body.events[0].appVersion, '1.8.1');
+    assert.equal(reported.body.events[0].appVersion, '1.9.0');
     dom.window.close();
   });
 
@@ -1306,7 +1282,7 @@ async function main() {
       }));
       installFetch(win, (call) => {
         calls.push(call);
-        if (call.url === '/api/version') return { version: '1.8.1', versionCode: 12 };
+        if (call.url === '/api/version') return { version: '1.9.0', versionCode: 13 };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
         if (call.url.startsWith('/api/me')) {
           return { version: 0, unchanged: true, username: 'tester', publicId: '87654321' };
@@ -1423,7 +1399,7 @@ async function main() {
         requestNotificationPermission: function () { nativeCalls.push({ permission: true }); }
       };
       installFetch(win, (call) => {
-        if (call.url === '/api/version') return { version: '1.8.1', versionCode: 12 };
+        if (call.url === '/api/version') return { version: '1.9.0', versionCode: 13 };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
         if (call.url.startsWith('/api/me')) {
           return { version: 0, unchanged: true, username: 'tester', publicId: '87654321' };
@@ -1481,7 +1457,7 @@ async function main() {
       win.localStorage.setItem('jingji.guest.id.v1', '87654321');
       installFetch(win, (call) => {
         calls.push(call);
-        if (call.url === '/api/version') return { version: '1.8.1', versionCode: 12 };
+        if (call.url === '/api/version') return { version: '1.9.0', versionCode: 13 };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
         if (call.url === '/api/guest/id') return { ok: true, publicId: '87654321' };
         if (call.url === '/api/mall/catalog') return { stores: [], items: [] };

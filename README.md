@@ -1,8 +1,8 @@
-# 鲸记·打单
+# 玉城
 
 王者荣耀代练收入账本：Android App 和网页版。只记收入、分开记录两位接单人；未登录时数据保存在本机，登录后可云同步。
 
-> 账本、统计、商城、社区、市场价、个人中心是六个独立模块。商城位于主导航第一位，打开 App 默认进入商城；商城下单必须注册账号，商城订单不会写入代练收入记录。
+> 账本、统计、商城、社区、个人中心是五个独立模块。商城位于主导航第一位，打开 App 默认进入商城；商城下单必须注册账号，商城订单不会写入代练收入记录。代练市场价由服务器提供，只在记账表单中按需加载，不单独展示入口。
 
 ## 主要功能
 
@@ -11,7 +11,8 @@
 - **优惠券**：只抵扣手续费，最高抵到 0、不找零；可添加、编辑、删除，历史记录保留当时的抵扣快照。
 - **自动手续费**：代练区按金额和渠道自动分档，标类按比例；快捷 0 / 5% / 10% / 20%。
 - **统计**：净收入、订单数、平均每单、实付手续费、收入拆分、接单人占比、项目排行和每周收入图。
-- **市场价**：内置 14 条王者代练参考区间，可维护自定义区间；记账时可按中位价填入收入。
+- **代练市场价**：参考区间由服务器统一提供（`/api/market/prices`），客户端不在本地维护价格；只有打开「记一笔」时才请求推荐价，可选择项目并按中位价填入收入。市场价不单独展示入口。
+- **商城首页与商品图片**：商城改为主页式两列商品流和店铺列表；商品图、争议证据、客服二维码使用正式服绝对地址，修复 Android WebView 离线壳里图片不显示的问题。
 - **商城（独立模块）**：**主导航第一位、打开 App 默认进入商城**；商品预览、预约下单；**下单必须登录/注册**；支持合作入驻申请，游客也可以留下联系方式，管理员在管理端查看。管理端「商城」提供微信扫码入口二维码，扫码直接进入商城。
 - **站内下单链接**：管理端商品列表可生成 `/?tab=mall&product=商品ID&store=店铺ID` 链接，用户打开后自动进入对应商品下单页；未登录先跳登录，登录成功后继续打开下单弹层。链接下单手续费 0%，界面明确说明支付由商家收款码或付款链接完成。
 - **店铺与商家端**：商城按店铺展示，支持官方自营 / 高评推荐 / 新店初到三种品级，左侧分类、右侧商品；管理员可添加店铺和商家，商家登录后只能管理自己店铺的商品、库存、订单与客服，不能进入平台管理功能。管理端可对店铺执行限制下架、封禁和降低推荐位；封禁后商家不能登录和操作，限制下架或封禁的店铺不会出现在用户商城。
@@ -39,17 +40,17 @@
 - 微信扫码进入商城：<https://jingji-dadan.go.altare.global/mall>（二维码图片：<https://jingji-dadan.go.altare.global/mall-qr.png>）
 - 管理员页面：<https://jingji-dadan.go.altare.global/admin>
 
-**当前版本：v1.8.1**
+**当前版本：v1.9.0（玉城）**
 
-- 主 App 安装包：[`jingji-dadan-1.8.1.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-1.8.1.apk?v=1.8.1)
-  - SHA256：`612a820f34ed0426e199f967c38ce207d4a0827c088f90449dc2fbe979a717b1`
-- 管理端安装包：`jingji-dadan-admin-1.08.apk`（单独交付）
-  - 版本号 v1.08，versionCode 108，包名 `com.dafeiyu.jingjidadan.admin`
-  - SHA256：`5ef28c543aed445c93f947c81778ba5e7be7837635cb4b9ef51970835481afb6`（不公开放到下载目录）
+- 主 App 安装包：[`jingji-dadan-1.9.0.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-1.9.0.apk?v=1.9.0)
+  - SHA256：`7a738a92bbc07f62f70037cdfdfb690807deb6839089d27ddc81019d26f7424b`
+- 管理端安装包：`jingji-dadan-admin-1.09.apk`（单独交付）
+  - 版本号 v1.09，versionCode 109，包名 `com.dafeiyu.jingjidadan.admin`
+  - SHA256：`c1dce56948edc3e6e979324291389f023afc823ac9c84206ea6619b639716055`（不公开放到下载目录）
 
-主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 12，versionName 1.8.1。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 13，versionName 1.9.0，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
 
-1.8.1 新增站内下单链接（手续费 0%，支付由商家收款码/付款链接完成）；管理端折叠菜单、普通用户与游客分离、按用户 ID 增加当前设备注册次数；福利和公告仅站内显示，不发 QQ/163 邮件；新增按管理员隔离的库存本及导入导出。管理端 1.08 修复超凡库存本导入映射，补齐商品规格、单号、来源、作废单与低库存阈值，支持查看每个库存商品下各账号持有数量，并支持商城上架商品时直接从库存本选择并复制各账号库存。保留 1.8.0 的商品图片和收款码上传、订单通知、统一人工客服与长连接请求体修复。
+1.9.0 完成品牌更名「玉城」与灰猫图标，重做主界面（商城首页、两列商品、搜索、店铺卡片），修复 Android WebView 中商品图片等资源不显示的问题；代练市场价改为服务器统一提供并仅在记账时请求；管理端修复删除库存确认弹窗按钮蓝色高亮，管理员预警默认折叠。
 
 iPhone / iPad 没有 iOS 安装包，使用网页版 / PWA：Safari 打开 <https://jingji-dadan.go.altare.global>，点「分享 → 添加到主屏幕」。网页版与安卓 App 登录同一账号可同步账本。
 
@@ -92,29 +93,29 @@ DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/se
    ```
 
 3. 把 `server/server.py` 上传到 `/data/server.py`；把 `app/` 网页文件上传到 `/data/www/`；把 `admin/` 上传到 `/data/www/admin/`。
-4. 把主 App APK 以 base64 上传到 `/data/binary/downloads/jingji-dadan-1.8.1.apk.b64`（启动时自动还原到 `/data/www/downloads/`），并上传 `/data/app_guard.key` 与 `/data/admin_owner_guard.json`（只上传哈希配置，不要上传真实验证资料），再更新 `/data/release.json`：
+4. 把主 App APK 以 base64 上传到 `/data/binary/downloads/jingji-dadan-1.9.0.apk.b64`（启动时自动还原到 `/data/www/downloads/`），并上传 `/data/app_guard.key` 与 `/data/admin_owner_guard.json`（只上传哈希配置，不要上传真实验证资料），再更新 `/data/release.json`：
 
    ```json
    {
-    "version": "1.8.1",
-    "versionCode": 12,
-    "apkUrl": "/downloads/jingji-dadan-1.8.1.apk?v=1.8.1",
-    "apkName": "jingji-dadan-1.8.1.apk",
+    "version": "1.9.0",
+    "versionCode": 13,
+    "apkUrl": "/downloads/jingji-dadan-1.9.0.apk?v=1.9.0",
+    "apkName": "jingji-dadan-1.9.0.apk",
      "notes": "本次更新内容",
      "publishedAt": "2026-12-15T00:00:00Z",
      "sha256": "安装包 SHA256",
      "allowedReleases": [
        {
-        "version": "1.8.1",
-        "versionCode": 12,
-        "sha256": "612a820f34ed0426e199f967c38ce207d4a0827c088f90449dc2fbe979a717b1",
-        "apkUrl": "/downloads/jingji-dadan-1.8.1.apk?v=1.8.1"
+        "version": "1.9.0",
+        "versionCode": 13,
+        "sha256": "7a738a92bbc07f62f70037cdfdfb690807deb6839089d27ddc81019d26f7424b",
+        "apkUrl": "/downloads/jingji-dadan-1.9.0.apk?v=1.9.0"
        }
      ]
    }
    ```
 
-5. 重启服务器并检查 `/api/health`、`/api/meta`、`/api/version`、`/open`、`/mall` 和 `/admin`。
+5. 重启服务器并检查 `/api/health`、`/api/meta`、`/api/version`、`/api/market/prices`、`/open`、`/mall` 和 `/admin`。
 6. **不要上传 `admin_setup.txt`，也不要将管理端 APK 放到公开下载目录。** 管理端 APK 单独交付给管理员。
 
 > `allowedReleases` 只保留当前允许启动的版本；旧版本必须从这里移除后才会被服务器拒绝。Altare 的 `files put` 会替换非 UTF-8 字节，不能直接上传 APK / PNG。先本地转为 base64（保持无换行），上传到 `/data/binary/<相对 /data/www 的路径>.b64`；服务启动时会自动还原到 `/data/www`。图标和 APK 的 URL 带 `?v=版本号`，避免旧 CDN 缓存。`server.py` 本身和文本文件可直接上传。
@@ -134,7 +135,7 @@ DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/se
 - 服务端：Python 标准库 + SQLite，同时托管网页、管理员页面和版本发布信息。
 - 构建依赖 Android SDK 平台 jar、build-tools `dx`、JDK 与 `tools/vendor` 中的 apksigner。
 
-`tools/build_apk.sh` 输出 `dist/jingji-dadan-1.8.1.apk`；`tools/build_admin_apk.sh` 输出 `dist/jingji-dadan-admin-1.08.apk`。
+`tools/build_apk.sh` 输出 `dist/jingji-dadan-1.9.0.apk`；`tools/build_admin_apk.sh` 输出 `dist/jingji-dadan-admin-1.09.apk`。
 
 ## 开源许可
 

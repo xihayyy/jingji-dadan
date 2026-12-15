@@ -8,13 +8,13 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="鲸记·打单">
+  <meta name="apple-mobile-web-app-title" content="玉城">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="manifest" href="manifest.webmanifest?v=1.8.1">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1.8.1">
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=1.8.1">
-  <title>鲸记·打单</title>
-  <link rel="stylesheet" href="style.css?v=1.8.1">
+  <link rel="manifest" href="manifest.webmanifest?v=1.9.0">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=1.9.0">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=1.9.0">
+  <title>玉城</title>
+  <link rel="stylesheet" href="style.css?v=1.9.0">
 </head>
 <body>
   <div id="app">
@@ -24,9 +24,9 @@
           <div class="scroll" id="ledgerScroll">
             <header class="topbar">
               <div class="brand">
-                <span class="brand-mark" aria-hidden="true">王</span>
+                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=1.9.0" alt=""></span>
                 <div class="brand-text">
-                  <strong>鲸记·打单</strong>
+                  <strong>玉城</strong>
                   <small>王者代练收入账本</small>
                 </div>
               </div>
@@ -48,9 +48,10 @@
           <div class="scroll" id="mallScroll">
             <header class="topbar">
               <div class="brand">
+                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=1.9.0" alt=""></span>
                 <div class="brand-text">
-                  <h1>超凡先锋商城</h1>
-                  <small>商城与记账分开 · 下单需注册账号</small>
+                  <h1>玉城</h1>
+                  <small>商城 · 代练服务与好物</small>
                 </div>
               </div>
             </header>
@@ -73,7 +74,7 @@
           </div>
         </section>
 
-        <section class="screen" data-screen="market">
+        <section class="screen" data-screen="market" hidden>
           <div class="scroll" id="marketScroll">
             <header class="topbar">
               <div class="brand">
@@ -122,10 +123,6 @@
         <button class="tab-btn" data-tab="community" type="button" aria-label="社区">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 13h5"/></svg>
           <span>社区</span>
-        </button>
-        <button class="tab-btn" data-tab="market" type="button" aria-label="市场价">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-4 3 3 5-7"/></svg>
-          <span>市场价</span>
         </button>
         <button class="tab-btn" data-tab="me" type="button" aria-label="我的">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
@@ -639,7 +636,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="importFile" accept=".json,application/json" hidden>
 
-  <script src="logic.js?v=1.8.1"></script>
-  <script src="app.js?v=1.8.1"></script>
+  <script src="logic.js?v=1.9.0"></script>
+  <script src="app.js?v=1.9.0"></script>
 </body>
 </html>

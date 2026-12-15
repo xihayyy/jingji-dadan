@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         try {
-            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.08");
+            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.09");
         } catch (Exception ignored) {
         }
 
@@ -293,7 +293,7 @@ public class MainActivity extends Activity {
                     MainActivity.this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT);
             Notification.Builder builder = new Notification.Builder(MainActivity.this);
             builder.setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle(title == null || title.length() == 0 ? "鲸记·打单管理端" : title)
+                    .setContentTitle(title == null || title.length() == 0 ? "玉城管理端" : title)
                     .setContentText(body == null ? "" : body)
                     .setStyle(new Notification.BigTextStyle().bigText(body == null ? "" : body))
                     .setAutoCancel(true)

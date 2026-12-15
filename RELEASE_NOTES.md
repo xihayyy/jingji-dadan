@@ -286,3 +286,35 @@
 
 ### 安装包
 - `jingji-dadan-1.2.1.apk`
+## 玉城 v1.9.0 / 管理端 v1.09（2026-12-15）
+
+### 品牌与界面
+- 主 App 更名为「玉城」，应用图标更换为灰猫与黄色问号；管理端与网页版同步玉城品牌，安装器名称改为「玉城管理端」。
+- 主 App 重做界面：商城作为首页，新增搜索框、店铺推荐、两列商品卡片、紧凑店铺详情与分类栏；底部导航精简为商城 / 账本 / 统计 / 社区 / 我的。
+- 去除旧版装饰性大标题与彩色标签，改为浅灰背景、白卡片、橙红主色和更接近常见电商 App 的布局。
+
+### 修复
+- **商品图片不显示**：Android WebView 离线壳中的相对资源改为正式服绝对地址，覆盖商品图、争议证据图和客服二维码。
+- **管理端删除确认按钮蓝色高亮**：统一移除按钮点击高亮与默认外观，改为绿色键盘聚焦轮廓。
+- **管理员预警默认折叠**：首页只显示紧凑摘要条，点击后展开预警列表与「全部标为已读」。
+
+### 代练市场价
+- 市场价不再常驻页面，移除底部市场价入口并隐藏独立市场价页。
+- 参考区间迁移到服务器 `/api/market/prices`，客户端仅在打开「记一笔」时请求；离线时保留历史本地数据兜底。
+- 记一笔仍可选择服务器项目、查看区间并按中位价填入收入。
+
+### 安装包
+- 主 App `jingji-dadan-1.9.0.apk`（versionCode 13，versionName 1.9.0，应用名「玉城」，包名 `com.dafeiyu.jingjidadan`）
+  - SHA256：`7a738a92bbc07f62f70037cdfdfb690807deb6839089d27ddc81019d26f7424b`
+  - 下载：`/downloads/jingji-dadan-1.9.0.apk?v=1.9.0`
+- 管理端 `jingji-dadan-admin-1.09.apk`（versionCode 109，versionName 1.09，应用名「玉城管理端」，包名 `com.dafeiyu.jingjidadan.admin`，单独交付，不放到公开下载目录）
+  - SHA256：`c1dce56948edc3e6e979324291389f023afc823ac9c84206ea6619b639716055`
+
+### 验证
+- `node tests/logic.test.js`：21 passed
+- `node tests/dom.test.js`：36 passed（新增商品图、客服二维码绝对地址回归）
+- `node tests/account.test.js`：8 passed
+- `node tests/admin.test.js`：20 passed（新增管理员预警默认折叠与展开测试）
+- `python3 tests/test_server.py`：54 tests OK（新增 `/api/market/prices` 测试）
+- 主 App 与管理端 APK 均通过 v1/v2/v3 签名校验。
+- 本轮未在真机上做新版界面和按钮高亮的截图回归。

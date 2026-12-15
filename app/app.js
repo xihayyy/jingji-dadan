@@ -1,14 +1,21 @@
-/* 鲸记·打单 —— 页面交互 */
+/* 玉城 —— 页面交互 */
 (function () {
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '1.8.1';
+  var APP_VERSION = '1.9.0';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
   var RELEASES_URL = GITHUB_REPO_URL + '/releases';
   var PUBLIC_BASE_URL = 'https://jingji-dadan.go.altare.global';
+  function publicAssetUrl(path) {
+    var value = String(path || '').trim();
+    if (!value) return '';
+    if (/^(?:https?:)?\/\//i.test(value) || /^(?:data|blob):/i.test(value)) return value;
+    if (value.charAt(0) === '/') return PUBLIC_BASE_URL + value;
+    return PUBLIC_BASE_URL + '/' + value;
+  }
   var OPEN_URL = PUBLIC_BASE_URL + '/open';
   var DEVICE_ID_KEY = 'jingji.device.v1';
   var GUEST_FIRST_USE_KEY = 'jingji.guest.firstUse.v1';
@@ -180,6 +187,9 @@
   var marketDraft = null;
   var marketEditingId = null;
   var marketFromRecord = false;
+  var marketPrices = [];
+  var marketPricesLoaded = false;
+  var marketPricesLoading = false;
 
   var userEditingId = null;
   var userFromRecord = false;
@@ -234,6 +244,7 @@
     orderActionBusy: '',
     qrProduct: null, qrUrl: '', qrLoading: false, qrError: '',
     stores: [], activeStoreId: '', activeCategory: '',
+    search: '',
     disputes: [], disputesLoaded: false, disputesLoading: false,
     disputeOrderId: 0, disputeProduct: '', disputeOpen: false,
     disputeReason: '', disputeDetail: '', disputeImage: '', disputeImageName: '',
@@ -295,7 +306,7 @@
     if (delivered) return true;
     try {
       if (window.Notification && window.Notification.permission === 'granted') {
-        new window.Notification(String(title || '鲸记·打单'), {
+        new window.Notification(String(title || '玉城'), {
           body: String(body || ''),
           tag: tag ? String(tag) : undefined
         });
@@ -500,7 +511,7 @@
   function guestNoticeBanner() {
     if (isLoggedIn()) return '';
     return '<div class="guest-banner"><strong>游客模式</strong>' +
-      '<span>本地记账、统计、市场价和导出长期可用；云同步、社区发帖、商城预约和认证需登录。</span>' +
+      '<span>本地记账、统计和导出长期可用；云同步、社区发帖、商城预约和认证需登录。</span>' +
       '<button class="text-btn brand" type="button" data-action="switch-me">登录 / 注册</button></div>';
   }
 
@@ -1489,7 +1500,7 @@
         '<div class="field-block">' +
           '<span class="field-label">渠道邮箱（必填，至少添加 1 个）</span>' +
           profileEmailRowsHtml(profileDraft.emails || ['']) +
-          '<p class="field-hint">可添加最多 ' + L.MAX_EMAILS + ' 个绑定在「鲸记·打单」的邮箱。任意一个都能配合微信号找回密码。</p>' +
+          '<p class="field-hint">可添加最多 ' + L.MAX_EMAILS + ' 个绑定在「玉城」的邮箱。任意一个都能配合微信号找回密码。</p>' +
         '</div>' +
         '<label class="field-block">' +
           '<span class="field-label">个性签名</span>' +
@@ -3491,8 +3502,8 @@
 
   function mallProductCardHtml(product, paused) {
     var image = product.imagePath
-      ? '<img src="' + esc(product.imagePath) + '" alt="' + esc(product.name) + '" loading="lazy">'
-      : '<span class="mall-product-placeholder">鲸</span>';
+      ? '<img src="' + esc(publicAssetUrl(product.imagePath)) + '" alt="' + esc(product.name) + '" loading="lazy">'
+      : '<span class="mall-product-placeholder">玉</span>';
     var stockTracked = !!product.trackStock;
     var stockLeft = Math.max(0, Number(product.stock) || 0);
     var soldOut = stockTracked && stockLeft <= 0;
@@ -3510,12 +3521,13 @@
       ? '<button class="ghost-btn small-btn" type="button" data-action="mall-show-qr" data-id="' + esc(product.id) + '">收款码</button>'
       : '';
     return '<article class="mall-product-card card">' +
-      '<div class="mall-product-media">' + image + '</div>' +
+      '<div class="mall-product-media">' + image + (stockTag ? '<span class="mall-product-stock">' + stockTag + '</span>' : '') + '</div>' +
       '<div class="mall-product-main">' +
-        '<div class="mall-product-title"><h3>' + esc(product.name) + '</h3>' +
-          '<span class="mall-price">' + L.money(product.priceCents) + '<small>/' + esc(product.unit || '件') + '</small></span></div>' +
-        (stockTag ? '<div class="mall-product-stock">' + stockTag + '</div>' : '') +
+        '<h3 class="mall-product-name">' + esc(product.name) + '</h3>' +
         (product.description ? '<p class="mall-product-desc">' + esc(product.description) + '</p>' : '') +
+        '<div class="mall-product-price-row">' +
+          '<span class="mall-price">' + L.money(product.priceCents) + '<small>/' + esc(product.unit || '件') + '</small></span>' +
+        '</div>' +
         '<div class="mall-product-actions">' +
           '<button class="primary-btn small-primary" type="button" data-action="mall-order" data-id="' + esc(product.id) + '"' +
             (paused || soldOut ? ' disabled' : '') + '>' + (paused ? '暂停接单' : (soldOut ? '已售罄' : '立即下单')) + '</button>' + official + pay + qr +
@@ -3524,20 +3536,21 @@
     '</article>';
   }
 
-  function renderMallStoreList() {
+  function renderMallStoreList(stores) {
     var html = '';
-    mallState.stores.forEach(function (store) {
+    (stores || mallState.stores).forEach(function (store) {
       var products = store.products || [];
-      var preview = products.slice(0, 2).map(function (p) { return esc(p.name); }).join('、');
       var cats = (store.categories || []).slice(0, 4).map(function (c) { return esc(c.name) + ' ' + esc(c.count); }).join(' · ');
       html += '<button class="card mall-store-card" type="button" data-action="mall-store-open" data-store-id="' + esc(store.id) + '">' +
-        '<div class="mall-store-top"><strong>' + esc(store.name) + '</strong>' +
-          '<span class="' + esc(mallStoreGradeClass(store)) + '">' + esc(mallStoreGradeLabel(store)) + '</span></div>' +
-        (store.description ? '<p class="mall-store-desc">' + esc(store.description) + '</p>' : '') +
-        '<div class="mall-store-meta"><span>' + esc(store.productCount || products.length) + ' 件商品</span>' +
-          (cats ? '<span>' + cats + '</span>' : '') + '</div>' +
-        (preview ? '<p class="mall-store-preview">' + preview + (products.length > 2 ? ' 等' : '') + '</p>' : '') +
-        '<span class="mall-store-enter">进入店铺 →</span>' +
+        '<span class="mall-store-avatar" aria-hidden="true">店</span>' +
+        '<span class="mall-store-info">' +
+          '<span class="mall-store-top"><strong>' + esc(store.name) + '</strong>' +
+            '<span class="' + esc(mallStoreGradeClass(store)) + '">' + esc(mallStoreGradeLabel(store)) + '</span></span>' +
+          '<span class="mall-store-meta"><span>' + esc(store.productCount || products.length) + ' 件商品</span>' +
+            (cats ? '<span>' + cats + '</span>' : '') + '</span>' +
+          (store.description ? '<span class="mall-store-desc">' + esc(store.description) + '</span>' : '') +
+        '</span>' +
+        '<span class="mall-store-enter">进店 ›</span>' +
       '</button>';
     });
     return html;
@@ -3545,11 +3558,16 @@
 
   function renderMallStoreDetail(store) {
     var paused = mallServiceInfo().acceptOrders === false || mallServiceInfo().status === 'paused';
+    var keyword = String(mallState.search || '').trim().toLowerCase();
     var categories = store.categories || [];
     var activeCat = mallState.activeCategory || '';
     if (activeCat && !categories.some(function (c) { return c.name === activeCat; })) activeCat = '';
     var products = (store.products || []).filter(function (p) {
-      return !activeCat || String(p.category || '').trim() === activeCat;
+      var matchCat = !activeCat || String(p.category || '').trim() === activeCat;
+      var matchKeyword = !keyword ||
+        String(p.name || '').toLowerCase().indexOf(keyword) >= 0 ||
+        String(p.description || '').toLowerCase().indexOf(keyword) >= 0;
+      return matchCat && matchKeyword;
     });
     var catsHtml = '<button class="mall-cat-item' + (activeCat === '' ? ' active' : '') + '" type="button" data-action="mall-category" data-category="">' +
       '<span>全部</span><small>' + (store.products || []).length + '</small></button>';
@@ -3558,11 +3576,14 @@
         '<span>' + esc(cat.name) + '</span><small>' + esc(cat.count) + '</small></button>';
     });
     var html = '<div class="mall-store-detail">' +
-      '<button class="text-btn brand" type="button" data-action="mall-store-back">← 返回店铺列表</button>' +
-      '<section class="card mall-store-head">' +
+      '<button class="mall-back-btn" type="button" data-action="mall-store-back">‹ 返回商城</button>' +
+      '<section class="mall-store-head">' +
+        '<span class="mall-store-avatar" aria-hidden="true">店</span>' +
+        '<div class="mall-store-head-main">' +
         '<div class="mall-store-top"><h2>' + esc(store.name) + '</h2>' +
         '<span class="' + esc(mallStoreGradeClass(store)) + '">' + esc(mallStoreGradeLabel(store)) + '</span></div>' +
         (store.description ? '<p>' + esc(store.description) + '</p>' : '') +
+        '</div>' +
         '<button class="ghost-btn small-btn" type="button" data-action="mall-contact-store" data-store-id="' + esc(store.id) + '" data-store-name="' + esc(store.name) + '">联系商家客服</button>' +
       '</section>' +
       '<div class="mall-store-browse">' +
@@ -3570,7 +3591,7 @@
         '<div class="mall-store-products">' +
           (products.length
             ? products.map(function (product) { return mallProductCardHtml(product, paused); }).join('')
-            : '<div class="card mall-state-card"><div class="mini-empty">该分类暂时没有商品。</div></div>') +
+            : '<div class="mall-state-card"><div class="mini-empty">该分类暂时没有商品。</div></div>') +
         '</div>' +
       '</div>' +
     '</div>';
@@ -3661,21 +3682,42 @@
     var logged = isLoggedIn();
     var service = mallServiceInfo();
     var paused = service.acceptOrders === false || service.status === 'paused';
+    var keyword = String(mallState.search || '').trim().toLowerCase();
+    var visibleProducts = mallState.catalog.filter(function (product) {
+      if (!keyword) return true;
+      return String(product.name || '').toLowerCase().indexOf(keyword) >= 0 ||
+        String(product.description || '').toLowerCase().indexOf(keyword) >= 0 ||
+        String(product.category || '').toLowerCase().indexOf(keyword) >= 0 ||
+        String(product.storeName || '').toLowerCase().indexOf(keyword) >= 0;
+    });
+    var visibleStores = mallState.stores.filter(function (store) {
+      if (!keyword) return true;
+      if (String(store.name || '').toLowerCase().indexOf(keyword) >= 0) return true;
+      if (String(store.description || '').toLowerCase().indexOf(keyword) >= 0) return true;
+      return (store.products || []).some(function (product) {
+        return visibleProducts.indexOf(product) >= 0;
+      });
+    });
     var html = announcementBannerHtml();
-    html += '<section class="mall-hero card">' +
-      '<div class="mall-hero-head"><span class="mall-hero-mark">鲸</span><div><h2>鲸记商城</h2>' +
-      '<p>王者代练服务与商品，订单和账本分开管理。</p></div></div>' +
+    html += '<section class="mall-home-head">' +
+      '<p class="mall-home-sub">王者代练服务与商品，订单和账本分开管理。</p>' +
       '<div class="mall-service-row"><span class="mall-service-pill ' + esc(service.status || 'open') + '">' + esc(service.label || '正常营业') + '</span>' +
         (service.note ? '<span class="mall-service-note">' + esc(service.note) + '</span>' : '') + '</div>' +
       '<div class="mall-gate ' + (logged ? 'is-open' : '') + '">' +
         (logged
           ? '<strong>用户ID：' + esc(auth.publicId || auth.username) + '</strong><span>' + badgeHtml(auth.badge, auth.badgeLabel) + ' 可以直接下单</span>'
           : '<strong>游客ID：' + esc(guestIdentity.publicId || readGuestId() || '生成中…') + '</strong><span>登录后才能下单、查看收款码和订单记录。</span>') +
+        (logged ? '' : '<button class="small-primary mall-login-btn" type="button" data-action="open-account">登录 / 注册</button>') +
       '</div>' +
-      (logged ? '' : '<button class="primary-btn" type="button" data-action="open-account">登录 / 注册</button>') +
     '</section>';
 
-    html += '<section class="me-section"><div class="section-head"><h2>商品与服务</h2>' +
+    html += '<div class="mall-search-bar">' +
+      '<span class="mall-search-icon" aria-hidden="true"></span>' +
+      '<input class="mall-search-input" id="mallSearch" type="search" enterkeyhint="search" maxlength="40" ' +
+        'placeholder="搜索代练服务 / 商品 / 店铺" value="' + esc(mallState.search || '') + '">' +
+    '</div>';
+
+    html += '<section class="me-section mall-catalog-section"><div class="section-head"><h2>店铺与商品</h2>' +
       '<button class="text-btn brand" type="button" data-action="refresh-mall-catalog">' +
       (mallState.catalogLoading ? '刷新中…' : '刷新') + '</button></div>';
     if (!mallState.catalogLoaded && !mallState.catalogError) {
@@ -3683,19 +3725,23 @@
     } else if (mallState.catalogError && !mallState.catalog.length) {
       html += '<div class="card mall-state-card"><div class="form-error" role="alert">' + esc(mallState.catalogError) + '</div>' +
         '<button class="ghost-btn" type="button" data-action="refresh-mall-catalog">重新加载</button></div>';
-    } else if (mallState.stores.length) {
-      var activeStore = mallStoreById(mallState.activeStoreId);
-      if (activeStore) {
-        html += renderMallStoreDetail(activeStore);
-      } else {
-        html += '<div class="mall-store-list">' + renderMallStoreList() + '</div>';
-      }
-    } else if (!mallState.catalog.length) {
+    } else if (!mallState.catalog.length && !mallState.stores.length) {
       html += '<div class="card mall-state-card"><div class="mini-empty">暂时还没有上架商品，稍后再来看看。</div></div>';
+    } else if (mallStoreById(mallState.activeStoreId)) {
+      html += renderMallStoreDetail(mallStoreById(mallState.activeStoreId));
     } else {
-      html += '<div class="mall-product-list">' + mallState.catalog.map(function (product) {
-        return mallProductCardHtml(product, paused);
-      }).join('') + '</div>';
+      if (visibleStores.length) {
+        html += '<div class="mall-sub-head"><h3>推荐店铺</h3><span>' + visibleStores.length + ' 家</span></div>' +
+          '<div class="mall-store-list">' + renderMallStoreList(visibleStores) + '</div>';
+      }
+      if (visibleProducts.length) {
+        html += '<div class="mall-sub-head"><h3>全部商品</h3><span>' + visibleProducts.length + ' 件</span></div>' +
+          '<div class="mall-product-grid">' + visibleProducts.map(function (product) {
+            return mallProductCardHtml(product, paused);
+          }).join('') + '</div>';
+      } else if (keyword) {
+        html += '<div class="card mall-state-card"><div class="mini-empty">没有找到“' + esc(mallState.search) + '”相关的商品。</div></div>';
+      }
       if (mallState.catalogError) {
         html += '<div class="form-error" role="alert">' + esc(mallState.catalogError) + '</div>';
       }
@@ -3915,7 +3961,7 @@
           return '<div class="dispute-evidence-item"><div class="dispute-evidence-head"><strong>' +
             esc(disputeRoleLabel(item.authorRole)) + '</strong><span>' + esc(shortDateTime(item.createdAt || '')) + '</span></div>' +
             (item.content ? '<p>' + esc(item.content).replace(/\n/g, '<br>') + '</p>' : '') +
-            (item.imagePath ? '<img class="dispute-evidence-image" src="' + esc(item.imagePath) + '" alt="证据图片" loading="lazy">' : '') +
+            (item.imagePath ? '<img class="dispute-evidence-image" src="' + esc(publicAssetUrl(item.imagePath)) + '" alt="证据图片" loading="lazy">' : '') +
           '</div>';
         }).join('');
         var evidenceForm = '';
@@ -4392,7 +4438,8 @@
     }
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
-    if (qr.indexOf('?') < 0) qr += '?v=1.8.1';
+    qr = publicAssetUrl(qr);
+    if (qr.indexOf('?') < 0) qr += '?v=1.9.0';
     var humanContact = String(contact.humanContact || contact.expedite || '');
     var online = contact.humanOnline !== false && supportState.humanOnline !== false;
     var html = '';
@@ -4430,7 +4477,7 @@
     var merchant = supportState.scope === 'merchant';
     var emptyHint = merchant
       ? '你好，这里是店铺客服。请描述你的订单问题，商家上线后会回复你。'
-      : '你好，我是鲸记·打单客服。可以咨询账号、认证、商城或记账问题。';
+      : '你好，我是玉城客服。可以咨询账号、认证、商城或记账问题。';
     body.innerHTML = '<div id="supportStatusBox">' + supportStatusHtml() + '</div>' +
       supportContactHtml() +
       '<div class="support-chat" id="supportMessages">' +
@@ -4853,12 +4900,12 @@
     var url = meta.openUrl || OPEN_URL;
     if (window.__native && typeof window.__native.shareText === 'function') {
       try {
-        window.__native.shareText('鲸记·打单 — 王者代练收入账本\n' + url);
+        window.__native.shareText('玉城 — 王者代练收入账本\n' + url);
         return;
       } catch (err) { /* fall through */ }
     }
     if (navigator.share) {
-      navigator.share({ title: '鲸记·打单', text: '王者代练收入账本', url: url }).catch(function () {});
+      navigator.share({ title: '玉城', text: '王者代练收入账本', url: url }).catch(function () {});
       return;
     }
     copyText(url, '分享链接已复制');
@@ -4948,13 +4995,13 @@
         '<button class="action-row danger" type="button" data-action="clear-records">' +
           '<span class="action-icon">' + ICONS.trash + '</span>' +
           '<span class="action-info"><span class="action-title">清空账单</span>' +
-          '<span class="action-sub">只清空收入记录，保留接单人、优惠券和市场价</span></span>' +
+          '<span class="action-sub">只清空收入记录，保留接单人和优惠券</span></span>' +
           '<span class="action-chevron">' + ICONS.chevron + '</span>' +
         '</button>' +
         '<button class="action-row danger" type="button" data-action="reset-all">' +
           '<span class="action-icon">' + ICONS.reset + '</span>' +
           '<span class="action-info"><span class="action-title">恢复初始状态</span>' +
-          '<span class="action-sub">清空全部，并恢复默认名称和示例市场价</span></span>' +
+          '<span class="action-sub">清空全部，并恢复两位接单人的默认名称</span></span>' +
           '<span class="action-chevron">' + ICONS.chevron + '</span>' +
         '</button>' +
       '</div>' +
@@ -4981,8 +5028,8 @@
       '<p class="hint-text">反馈提交后会保留工单号；已解决的反馈 168 小时后自动清理。</p></section>';
     html += renderAboutSection();
     html += '<div class="about-card">' +
-      '<div class="about-brand"><span class="brand-mark" aria-hidden="true">王</span>鲸记·打单 v' + APP_VERSION + '</div>' +
-      '只记王者代练收入 · 支持多位接单人分开记账<br>市场价为参考区间，非实时行情 · 商城与记账独立 · 作者 xihayyy' +
+      '<div class="about-brand"><span class="brand-mark" aria-hidden="true">玉</span>玉城 v' + APP_VERSION + '</div>' +
+      '只记王者代练收入 · 支持多位接单人分开记账<br>代练推荐价由服务器按需提供 · 商城与记账独立 · 作者 xihayyy' +
       '</div>';
 
     $('#meContent').innerHTML = html;
@@ -5108,10 +5155,43 @@
 
   function selectedPrice() {
     if (!recordDraft || !recordDraft.priceRefId) return null;
-    for (var i = 0; i < state.prices.length; i++) {
-      if (state.prices[i].id === recordDraft.priceRefId) return state.prices[i];
+    var list = marketPriceList();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === recordDraft.priceRefId) return list[i];
     }
     return null;
+  }
+
+  function marketPriceList() {
+    return marketPrices.length ? marketPrices : (state.prices || []);
+  }
+
+  function loadMarketPricesForRecord() {
+    if (marketPricesLoading) return;
+    if (typeof window.fetch !== 'function') return;
+    marketPricesLoading = true;
+    apiRequest('GET', '/api/market/prices').then(function (res) {
+      var items = res && Array.isArray(res.items) ? res.items : [];
+      if (!items.length) return;
+      marketPrices = items.map(function (item) {
+        return {
+          id: String(item.id || ''),
+          service: String(item.service || ''),
+          rank: String(item.rank || ''),
+          unit: String(item.unit || '星'),
+          minCents: Math.max(0, Math.round(Number(item.minCents) || 0)),
+          maxCents: Math.max(0, Math.round(Number(item.maxCents) || 0)),
+          note: String(item.note || '')
+        };
+      });
+      marketPricesLoaded = true;
+      if (isOpen('marketPicker')) renderMarketPicker();
+      if (recordDraft) updateRecordLive();
+    }).catch(function () {
+      // 记账时网络不可用：继续使用本机已有推荐值，不阻断记账。
+    }).then(function () {
+      marketPricesLoading = false;
+    });
   }
 
   function selectableCoupons() {
@@ -5362,6 +5442,7 @@
     $('#recordDelete').hidden = !record;
     setError($('#recError'), '');
     renderRecordForm();
+    loadMarketPricesForRecord();
     openOverlay('record');
     var body = $('#recordBody');
     if (body) body.scrollTop = 0;
@@ -5813,14 +5894,11 @@
   }
 
   function renderMarketPicker() {
-    var groups = groupPrices(state.prices);
+    var groups = groupPrices(marketPriceList());
     var html = '<button class="picker-none" type="button" data-pick-price=""><span>不指定项目</span>' +
       '<small>只记一笔王者代练</small></button>';
-    html += '<button class="picker-custom" type="button" data-action="add-custom-project">' +
-      '<span><strong>其他 / 自定义项目</strong><small>没有合适的？自己添加一个项目</small></span>' +
-      '<span class="picker-custom-plus" aria-hidden="true">＋</span></button>';
     if (!groups.length) {
-      html += '<div class="picker-empty">还没有市场价项目。<br>可以先到「市场价」页添加，再回来选。</div>';
+      html += '<div class="picker-empty">' + (marketPricesLoading ? '正在从服务器读取代练推荐价…' : '暂时没有可用的服务器推荐价，请稍后再试。') + '</div>';
     } else {
       html += groups.map(function (group) {
         return '<div class="picker-group">' +
@@ -5850,8 +5928,9 @@
       recordDraft.priceRefId = '';
     } else {
       var price = null;
-      for (var i = 0; i < state.prices.length; i++) {
-        if (state.prices[i].id === priceId) { price = state.prices[i]; break; }
+      var list = marketPriceList();
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === priceId) { price = list[i]; break; }
       }
       if (!price) {
         showToast('这个市场价已被删除');
@@ -6046,7 +6125,7 @@
   /* ---------- 备份与重置 ---------- */
   function exportBackup() {
     var payload = {
-      app: '鲸记·打单',
+      app: '玉城',
       format: 'jingji-dadan-backup',
       version: 1,
       exportedAt: new Date().toISOString(),
@@ -6058,7 +6137,7 @@
     };
     var text = JSON.stringify(payload, null, 2);
     var now = new Date();
-    var fileName = '鲸记打单-备份-' + now.getFullYear() + L.pad2(now.getMonth() + 1) + L.pad2(now.getDate()) +
+    var fileName = '玉城-备份-' + now.getFullYear() + L.pad2(now.getMonth() + 1) + L.pad2(now.getDate()) +
       '-' + L.pad2(now.getHours()) + L.pad2(now.getMinutes()) + '.json';
     if (window.__native && typeof window.__native.exportFile === 'function') {
       try {
@@ -6111,7 +6190,7 @@
     if (blockIfGuestExpired()) return;
     showConfirm({
       title: '清空全部账单？',
-      text: '只清空收入记录。接单人名称、优惠券和市场价都会保留。' +
+      text: '只清空收入记录。接单人名称和优惠券都会保留。' +
         (isLoggedIn() ? '已登录账号，云端数据也会同步清空。' : '') +
         '建议先导出备份，清空后无法恢复。',
       okText: '清空账单',
@@ -6131,7 +6210,7 @@
     if (blockIfGuestExpired()) return;
     showConfirm({
       title: '恢复初始状态？',
-      text: '账单、优惠券和自定义市场价都会清空；接单人名称和示例市场价恢复默认。' +
+      text: '账单和优惠券都会清空；接单人名称恢复默认。' +
         (isLoggedIn() ? '已登录账号，云端数据也会同步重置。' : '') +
         '建议先导出备份，此操作无法恢复。',
       okText: '恢复初始状态',
@@ -6472,6 +6551,20 @@
     if (mallOrderBody) mallOrderBody.addEventListener('input', function (event) {
       if (event.target && event.target.id === 'mallOrderQty') updateMallOrderTotal();
     });
+    var mallContent = $('#mallContent');
+    if (mallContent) mallContent.addEventListener('input', function (event) {
+      if (!event.target || event.target.id !== 'mallSearch') return;
+      mallState.search = event.target.value;
+      var caret = event.target.selectionStart;
+      renderMall();
+      var input = $('#mallSearch');
+      if (input) {
+        try {
+          input.focus();
+          if (typeof caret === 'number') input.setSelectionRange(caret, caret);
+        } catch (err) { /* ignore */ }
+      }
+    });
     var supportBody = $('#supportBody');
     if (supportBody) supportBody.addEventListener('input', function (event) {
       if (event.target && event.target.id === 'supportInput') supportState.draft = event.target.value;
@@ -6703,7 +6796,7 @@
           showConfirm({
             title: '导入这份备份？',
             text: '将导入 ' + nextState.records.length + ' 条记录、' + nextState.coupons.length +
-              ' 张优惠券和 ' + nextState.prices.length + ' 个市场价，并替换当前数据。' +
+              ' 张优惠券和 ' + nextState.prices.length + ' 个本地参考项，并替换当前数据。' +
               (isLoggedIn() ? '已登录账号，云端数据也会同步替换。' : ''),
             okText: '导入',
             danger: true,

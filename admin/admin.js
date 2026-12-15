@@ -1,4 +1,4 @@
-/* 鲸记·打单 管理端 v1.08 */
+/* 玉城 管理端 v1.09 */
 (function () {
   'use strict';
 
@@ -20,6 +20,7 @@
   var mallState = { tab: 'applications', apps: [], orders: [], counts: {}, seq: 0 };
   var ordersState = { status: 'all', items: [], seq: 0 };
   var riskState = { status: 'open', q: '', items: [], openCount: 0, clearedCount: 0, seq: 0 };
+  var alertExpanded = false;
   var disputeState = { status: 'open', items: [], seq: 0 };
   var storeState = { stores: [], merchants: [], seq: 0 };
   var loginRole = 'admin';
@@ -151,7 +152,7 @@
     if (delivered) return true;
     try {
       if (window.Notification && window.Notification.permission === 'granted') {
-        new window.Notification(String(title || '鲸记·打单管理端'), {
+        new window.Notification(String(title || '玉城管理端'), {
           body: String(body || ''),
           tag: tag ? String(tag) : undefined
         });
@@ -990,7 +991,11 @@
     if (!overview) return '<div class="loading-card">正在加载管理员预警…</div>';
     var alerts = Array.isArray(overview.alerts) ? overview.alerts : [];
     if (!alerts.length) {
-      return '<section class="panel"><div class="alert-empty"><span class="dot"></span>暂无预警，服务器运行正常。</div></section>';
+      return '<section class="alert-panel alert-panel-collapsed">' +
+        '<div class="alert-summary"><h2>管理员预警</h2>' +
+          '<span class="alert-summary-note"><span class="dot ok"></span>暂无预警</span>' +
+        '</div>' +
+      '</section>';
     }
     var unread = Number(overview.unreadAlertCount) || 0;
     var rows = alerts.slice(0, 8).map(function (alert) {
@@ -1004,12 +1009,19 @@
         '</div>' +
       '</div>';
     }).join('');
-    return '<section class="alert-panel">' +
-      '<div class="panel-head">' +
-        '<h2>管理员预警' + (unread > 0 ? ' <span class="tag danger">' + unread + ' 条未读</span>' : '') + '</h2>' +
-        (unread > 0 ? '<button class="ghost-btn sm" type="button" data-action="read-alerts">全部标为已读</button>' : '') +
+    return '<section class="alert-panel' + (alertExpanded ? ' expanded' : '') + '">' +
+      '<button class="alert-toggle" type="button" data-action="toggle-alerts" aria-expanded="' + (alertExpanded ? 'true' : 'false') + '">' +
+        '<span class="alert-toggle-title">管理员预警' +
+          (unread > 0 ? ' <span class="tag danger">' + unread + ' 条未读</span>' : '') +
+        '</span>' +
+        '<span class="alert-toggle-side">' + (alertExpanded ? '收起' : '展开') +
+          '<span class="alert-chevron' + (alertExpanded ? ' up' : '') + '" aria-hidden="true"></span>' +
+        '</span>' +
+      '</button>' +
+      '<div class="alert-body"' + (alertExpanded ? '' : ' hidden') + '>' +
+        '<div class="alert-list">' + rows + '</div>' +
+        (unread > 0 ? '<div class="alert-actions"><button class="ghost-btn sm" type="button" data-action="read-alerts">全部标为已读</button></div>' : '') +
       '</div>' +
-      '<div class="alert-list">' + rows + '</div>' +
     '</section>';
   }
 
@@ -1138,7 +1150,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、普通用户账号、反馈、认证、福利和公告。游客身份已移到独立的「游客」页面；页面每 20 秒自动刷新预警和概览。</p>' +
       '</section>' +
@@ -1330,7 +1342,7 @@
   /* ---------- 游客用户（独立 UI） ---------- */
   function guestsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
         '<h1>游客用户</h1>' +
         '<p>游客不注册正式账号，只生成游客 ID。这里只查看服务器保存的游客身份、反馈次数和客服会话次数；游客本机账单不会上传，也不会显示在普通用户列表中。</p>' +
       '</section>' +
@@ -1439,7 +1451,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1558,7 +1570,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1738,7 +1750,7 @@
   function welfareShellHtml() {
     var selected = welfareState.selected;
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利只进入用户 App 内的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -1812,7 +1824,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告只在 App 内以顶部横幅和消息中心显示，不发邮件、短信或 QQ；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -1968,14 +1980,14 @@
         '<p class="panel-sub">游客可以直接浏览商品；预约下单需要先登录账号。</p></div>' +
         '<span class="chip brand">长期入口</span></div>' +
         '<div class="mall-entry-body">' +
-          '<img class="mall-entry-qr" src="/mall-qr.png?v=1.6.1" alt="微信扫码进入超凡先锋商城" width="180" height="180">' +
+          '<img class="mall-entry-qr" src="/mall-qr.png?v=1.9.0" alt="微信扫码进入超凡先锋商城" width="180" height="180">' +
           '<div class="mall-entry-info">' +
             '<p>把二维码发给客户、打印张贴或发到微信群，用微信扫一扫即可进入「超凡先锋商城」。</p>' +
             '<label class="mall-entry-link"><span>商城入口链接</span>' +
             '<input class="field-input" type="text" readonly value="https://jingji-dadan.go.altare.global/mall" aria-label="商城入口链接"></label>' +
             '<div class="mall-entry-actions">' +
               '<a class="primary-btn" href="/mall" target="_blank" rel="noopener">打开商城</a>' +
-              '<a class="ghost-btn" href="/mall-qr.png?v=1.6.1" download="jingji-dadan-mall-qr.png">下载二维码</a>' +
+              '<a class="ghost-btn" href="/mall-qr.png?v=1.9.0" download="jingji-dadan-mall-qr.png">下载二维码</a>' +
             '</div>' +
             '<p class="panel-sub">手机上也可以长按二维码保存图片。</p>' +
           '</div>' +
@@ -3147,7 +3159,7 @@
       '<p class="panel-sub">人工客服已统一，不再区分二级处理；所有管理员都能回复人工会话。内置企业微信二维码会随联系方式一起展示。</p>' +
       '<div class="support-contact-admin-grid">' +
         '<div class="support-contact-admin-preview">' +
-          '<img src="/support-contact-qr.png?v=1.08.0" alt="内置企业微信二维码">' +
+          '<img src="/support-contact-qr.png?v=1.09.0" alt="内置企业微信二维码">' +
           '<span class="field-hint">内置企业微信二维码</span>' +
         '</div>' +
         '<div class="support-contact-admin-fields">' +
@@ -4259,7 +4271,7 @@
     openModal({
       title: editing ? '编辑店铺' : '添加店铺',
       bodyHtml: '<label class="field-block compact"><span class="field-label">店铺名称</span>' +
-          '<input class="field-input" id="storeNameInput" type="text" maxlength="60" value="' + esc(store ? store.name : '') + '" placeholder="例如：鲸记官方自营"></label>' +
+          '<input class="field-input" id="storeNameInput" type="text" maxlength="60" value="' + esc(store ? store.name : '') + '" placeholder="例如：玉城官方自营"></label>' +
         '<label class="field-block compact"><span class="field-label">店铺品级</span>' +
           '<select class="field-input" id="storeGradeInput">' +
             [['official', '官方自营'], ['recommended', '高评推荐'], ['new', '新店初到']].map(function (pair) {
@@ -4419,7 +4431,7 @@
 
   function inventoryShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.09</p>' +
         '<h1>库存本</h1>' +
         '<p>个人库存与出入库记录，按管理员账号隔离保存，所有管理员初始为空。支持导入超凡库存/库存本导出的 JSON 数据。</p>' +
         '<div class="form-actions inventory-hero-actions">' +
@@ -5019,6 +5031,10 @@
       }).catch(function (err) {
         toast(errorText(err));
       });
+    } else if (action === 'toggle-alerts') {
+      alertExpanded = !alertExpanded;
+      var alertArea = $('#alertArea');
+      if (alertArea) alertArea.innerHTML = alertAreaHtml();
     } else if (action === 'open-reset') {
       if (currentUser) openResetModal(currentUser);
     } else if (action === 'delete-user') {

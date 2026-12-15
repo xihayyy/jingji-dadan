@@ -78,7 +78,7 @@ public class MainActivity extends Activity {
     private static final String APP_VERIFY_API = API_BASE_URL + "/api/app/verify";
     private static final String APP_APPEAL_API = API_BASE_URL + "/api/app/appeal";
     private static final String OFFICIAL_OPEN_URL = API_BASE_URL + "/open";
-    private static final String USER_AGENT = "JingjiDadan/1.8.1";
+    private static final String USER_AGENT = "JingjiDadan/1.9.0";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -141,7 +141,7 @@ public class MainActivity extends Activity {
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         TextView brand = new TextView(this);
-        brand.setText("鲸记·打单");
+        brand.setText("玉城");
         brand.setTextColor(Color.parseColor("#17352C"));
         brand.setTextSize(24);
         brand.setTypeface(Typeface.DEFAULT_BOLD);
@@ -957,7 +957,7 @@ public class MainActivity extends Activity {
                     MainActivity.this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT);
             Notification.Builder builder = new Notification.Builder(MainActivity.this);
             builder.setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle(title == null || title.length() == 0 ? "鲸记·打单" : title)
+                    .setContentTitle(title == null || title.length() == 0 ? "玉城" : title)
                     .setContentText(body == null ? "" : body)
                     .setStyle(new Notification.BigTextStyle().bigText(body == null ? "" : body))
                     .setAutoCancel(true)
@@ -1065,7 +1065,7 @@ public class MainActivity extends Activity {
                         Intent intent = new Intent(Intent.ACTION_SEND);
                         intent.setType("text/plain");
                         intent.putExtra(Intent.EXTRA_TEXT, text);
-                        startActivity(Intent.createChooser(intent, "分享鲸记·打单"));
+                        startActivity(Intent.createChooser(intent, "分享玉城"));
                     } catch (Exception err) {
                         toast("无法打开分享面板");
                     }
@@ -1083,7 +1083,7 @@ public class MainActivity extends Activity {
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                     intent.setType("application/json");
                     intent.putExtra(Intent.EXTRA_TITLE,
-                            fileName == null || fileName.length() == 0 ? "鲸记打单-备份.json" : fileName);
+                            fileName == null || fileName.length() == 0 ? "玉城-备份.json" : fileName);
                     pendingExportContent = content;
                     pendingExportName = fileName;
                     try {
@@ -1289,7 +1289,7 @@ public class MainActivity extends Activity {
             if (manager == null) throw new IllegalStateException("DownloadManager unavailable");
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setTitle(fileName);
-            request.setDescription("鲸记·打单 更新包");
+            request.setDescription("玉城 更新包");
             request.setMimeType("application/vnd.android.package-archive");
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             request.setAllowedOverMetered(true);

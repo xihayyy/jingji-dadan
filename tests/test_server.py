@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""鲸记·打单 账号同步服务端到端测试（临时目录 + 真实进程）。"""
+"""玉城 账号同步服务端端到端测试（临时目录 + 真实进程）。"""
 import http.client
 import base64
 import hashlib
@@ -73,7 +73,7 @@ class ServerTest(unittest.TestCase):
         cls.www = os.path.join(cls.tmp.name, "www")
         os.makedirs(cls.www)
         with open(os.path.join(cls.www, "index.html"), "w", encoding="utf-8") as handle:
-            handle.write("<!doctype html><title>鲸记·打单</title><h1>鲸记·打单</h1>")
+            handle.write("<!doctype html><title>玉城</title><h1>玉城</h1>")
         cls.binary_payload = b"\x89PNG\r\n\x1a\n\xff\x00\x80binary-test"
         binary_dir = os.path.join(cls.tmp.name, "binary")
         downloads = os.path.join(cls.www, "downloads")
@@ -265,6 +265,18 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertTrue(body.get("ok"))
 
+    def test_market_prices_are_public_server_standard(self):
+        status, _headers, body = self.request("GET", "/api/market/prices")
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.get("ok"))
+        self.assertEqual(body.get("version"), 2)
+        items = body.get("items") or []
+        self.assertGreaterEqual(len(items), 12)
+        first = items[0]
+        for field in ("id", "service", "rank", "unit", "minCents", "maxCents"):
+            self.assertIn(field, first)
+        self.assertLessEqual(first["minCents"], first["maxCents"])
+
     def test_binary_uploads_are_restored(self):
         status, headers, body = self.request("GET", "/icon-192.png")
         self.assertEqual(status, 200)
@@ -289,7 +301,7 @@ class ServerTest(unittest.TestCase):
     def test_static_index_and_headers(self):
         status, headers, body = self.request("GET", "/")
         self.assertEqual(status, 200)
-        self.assertIn("鲸记·打单", body.decode("utf-8"))
+        self.assertIn("玉城", body.decode("utf-8"))
         self.assertEqual(headers.get("Content-Type"), "text/html; charset=utf-8")
         self.assertEqual(headers.get("Cache-Control"), "no-cache")
         status, headers, _body = self.request("HEAD", "/")
