@@ -169,11 +169,14 @@ function createMock() {
   mock.inventory = {
     products: [{
       id: 1, name: '王者陪练券', sku: 'INV-001', category: '服务券', unit: '张',
-      costCents: 1000, priceCents: 2000, stock: 5, lowStock: 2, note: '测试库存',
+      spec: '规格X', costCents: 1000, priceCents: 2000, stock: 5, lowStock: 2, note: '测试库存',
+      accounts: [{ account: '号A', quantity: 3 }, { account: '号B', quantity: 2 }],
+      accountCount: 2, accountStock: 5,
       createdAt: now, updatedAt: now
     }],
     documents: [{
-      id: 1, kind: 'in', docDate: now, partner: '初始库存', note: '', totalCents: 5000,
+      id: 1, kind: 'in', docDate: now, docNo: 'RK-TEST-001', partner: '号A',
+      partyFrom: '号A', note: '', totalCents: 5000, void: false,
       source: 'initial', createdAt: now,
       items: [{ productId: 1, productName: '王者陪练券', unit: '张', quantity: 5, unitCents: 1000, amountCents: 5000 }]
     }]
@@ -395,6 +398,18 @@ function createMock() {
         ok: true, items: mock.products, accounts: [], totals: {},
         service: { status: 'open', label: '正常营业', note: '' }
       });
+    }
+    if (method === 'POST' && pathname === '/api/admin/mall-products') {
+      const created = {
+        id: 200 + mock.products.length, storeId: body.storeId || 5, storeName: '星耀工作室',
+        name: body.name, category: body.category || '', priceCents: body.priceCents || 0,
+        unit: body.unit || '件', stock: (body.stockDistribution || []).reduce((sum, row) => sum + Number(row.quantity || 0), 0),
+        trackStock: !!body.trackStock, soldUnits: 0, totalOrders: 0, salesOrders: 0,
+        sortOrder: body.sortOrder || 0, active: !!body.active, description: body.description || '',
+        imageUrl: '', qrAvailable: false
+      };
+      mock.products.push(created);
+      return respond(200, { ok: true, item: created });
     }
     if (method === 'GET' && (/^\/api\/admin\/users\/\d+$/).test(pathname)) {
       const id = Number(pathname.split('/').pop());
@@ -1368,10 +1383,17 @@ async function main() {
     await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
     click(d, '[data-view="inventory"]');
     await waitFor(() => d.querySelector('#inventoryArea'));
-    await waitFor(() => /初始库存/.test(el(d, '#inventoryArea').textContent));
+    await waitFor(() => /RK-TEST-001/.test(el(d, '#inventoryArea').textContent));
 
     click(d, '#inventoryTabs [data-action="inventory-tab"][data-tab="products"]');
     await waitFor(() => /王者陪练券/.test(el(d, '#inventoryArea').textContent));
+    assert.match(el(d, '#inventoryArea').textContent, /规格X/);
+    click(d, '#inventoryArea [data-action="inventory-product-accounts"]');
+    await waitFor(() => /各账号库存/.test(el(d, '#modalTitle').textContent));
+    assert.match(el(d, '#modalBody').textContent, /号A/);
+    assert.match(el(d, '#modalBody').textContent, /3 张/);
+    click(d, '#modalConfirm');
+    await waitFor(() => d.querySelector('#modalRoot').hidden === true);
 
     click(d, '[data-action="inventory-product-add"]');
     await waitFor(() => d.querySelector('#invProductName'));
@@ -1409,6 +1431,47 @@ async function main() {
     assert.match(el(d, '#inventoryExportText').value, /jingji-inventory/);
     assert.ok(mock.calls.some((call) => call.method === 'GET' &&
       call.url === '/api/admin/inventory/export'));
+    dom.window.close();
+  });
+
+  await test('管理端上架商品可从库存本选择并带入各账号库存', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="products"]');
+    await waitFor(() => d.querySelector('#productsArea [data-action="add-product"]'));
+    click(d, '#productsArea [data-action="add-product"]');
+    await waitFor(() => d.querySelector('#productInventorySource'));
+
+    const source = d.querySelector('#productInventorySource');
+    source.value = '1';
+    source.dispatchEvent(new w.Event('change', { bubbles: true }));
+    assert.equal(el(d, '#productName').value, '王者陪练券');
+    assert.equal(el(d, '#productPrice').value, '20.00');
+    assert.equal(el(d, '#productUnit').value, '张');
+    assert.equal(el(d, '#productCategory').value, '服务券');
+    assert.equal(el(d, '#productTrackStock').checked, true);
+    assert.match(el(d, '#productInventoryStockInfo').textContent, /号A 3\s*张/);
+    assert.match(el(d, '#productInventoryStockInfo').textContent, /号B 2\s*张/);
+
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.calls.some((call) => call.method === 'POST' &&
+      call.url === '/api/admin/mall-products'));
+    const listed = mock.calls.filter((call) => call.method === 'POST' &&
+      call.url === '/api/admin/mall-products').pop();
+    assert.equal(listed.body.name, '王者陪练券');
+    assert.equal(listed.body.priceCents, 2000);
+    assert.equal(listed.body.category, '服务券');
+    assert.equal(listed.body.unit, '张');
+    assert.equal(listed.body.trackStock, true);
+    assert.deepEqual(listed.body.stockDistribution, [
+      { name: '号A', quantity: 3 },
+      { name: '号B', quantity: 2 }
+    ]);
+    await waitFor(() => /商品已添加/.test(el(d, '#toast').textContent));
     dom.window.close();
   });
 

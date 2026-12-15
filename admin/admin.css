@@ -3172,6 +3172,60 @@ select.field-input {
   color: var(--ink);
 }
 
+.inventory-simple-row[data-action] {
+  cursor: pointer;
+}
+
+.inventory-accounts-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.inventory-accounts-summary > div {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.inventory-accounts-summary strong {
+  color: var(--ink);
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.inventory-account-list {
+  display: grid;
+  gap: 8px;
+}
+
+.inventory-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  font-size: 13px;
+}
+
+.inventory-account-row strong {
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.inventory-account-row span {
+  flex-shrink: 0;
+  color: var(--brand-deep);
+  font-weight: 700;
+}
+
 .inventory-rank {
   display: inline-flex;
   align-items: center;

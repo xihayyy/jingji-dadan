@@ -43,6 +43,7 @@ MAX_DATA_BYTES = 1500 * 1024
 STORAGE_LIMIT_MB = max(64, int(os.environ.get("STORAGE_LIMIT_MB", "2048")))
 STORAGE_LIMIT_BYTES = STORAGE_LIMIT_MB * 1024 * 1024
 PUBLIC_BASE_URL = str(os.environ.get("PUBLIC_BASE_URL") or "https://jingji-dadan.go.altare.global").rstrip("/")
+INVENTORY_TZ = timezone(timedelta(hours=8))
 
 MAX_BAN_SECONDS = 3650 * 24 * 3600
 MAX_DEVICE_LIMIT = 10
@@ -595,6 +596,7 @@ def open_db():
             owner_user_id INTEGER NOT NULL,
             name TEXT NOT NULL,
             sku TEXT NOT NULL DEFAULT '',
+            spec TEXT NOT NULL DEFAULT '',
             category TEXT NOT NULL DEFAULT '默认',
             unit TEXT NOT NULL DEFAULT '件',
             cost_cents INTEGER NOT NULL DEFAULT 0,
@@ -615,9 +617,12 @@ def open_db():
             owner_user_id INTEGER NOT NULL,
             kind TEXT NOT NULL,
             doc_date INTEGER NOT NULL,
+            doc_no TEXT NOT NULL DEFAULT '',
             partner TEXT NOT NULL DEFAULT '',
+            party_from TEXT NOT NULL DEFAULT '',
             note TEXT NOT NULL DEFAULT '',
             total_cents INTEGER NOT NULL DEFAULT 0,
+            void INTEGER NOT NULL DEFAULT 0,
             source TEXT NOT NULL DEFAULT 'manual',
             created_at INTEGER NOT NULL
         )
@@ -631,9 +636,11 @@ def open_db():
             product_id INTEGER NOT NULL DEFAULT 0,
             product_name TEXT NOT NULL DEFAULT '',
             unit TEXT NOT NULL DEFAULT '',
+            party_from TEXT NOT NULL DEFAULT '',
             quantity INTEGER NOT NULL DEFAULT 0,
             unit_cents INTEGER NOT NULL DEFAULT 0,
-            amount_cents INTEGER NOT NULL DEFAULT 0
+            amount_cents INTEGER NOT NULL DEFAULT 0,
+            affects_stock INTEGER NOT NULL DEFAULT 1
         )
         """
     )
@@ -649,6 +656,32 @@ def open_db():
         "CREATE INDEX IF NOT EXISTS idx_inventory_items_doc "
         "ON inventory_document_items(document_id)"
     )
+    inventory_product_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(inventory_products)")
+    }
+    if "spec" not in inventory_product_columns:
+        conn.execute(
+            "ALTER TABLE inventory_products ADD COLUMN spec TEXT NOT NULL DEFAULT ''"
+        )
+    inventory_document_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(inventory_documents)")
+    }
+    for column, ddl in (
+        ("doc_no", "ALTER TABLE inventory_documents ADD COLUMN doc_no TEXT NOT NULL DEFAULT ''"),
+        ("party_from", "ALTER TABLE inventory_documents ADD COLUMN party_from TEXT NOT NULL DEFAULT ''"),
+        ("void", "ALTER TABLE inventory_documents ADD COLUMN void INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in inventory_document_columns:
+            conn.execute(ddl)
+    inventory_item_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(inventory_document_items)")
+    }
+    for column, ddl in (
+        ("party_from", "ALTER TABLE inventory_document_items ADD COLUMN party_from TEXT NOT NULL DEFAULT ''"),
+        ("affects_stock", "ALTER TABLE inventory_document_items ADD COLUMN affects_stock INTEGER NOT NULL DEFAULT 1"),
+    ):
+        if column not in inventory_item_columns:
+            conn.execute(ddl)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS feedback (
@@ -2656,6 +2689,9 @@ INV_PRODUCT_SKU_KEYS = (
     "sku", "code", "barcode", "bar_code", "goodsno", "goods_no", "编号",
     "条形码", "条码", "货号",
 )
+INV_PRODUCT_SPEC_KEYS = (
+    "spec", "specification", "model", "规格", "型号",
+)
 INV_PRODUCT_CATEGORY_KEYS = (
     "category", "categoryname", "category_name", "categoryid", "category_id",
     "type", "分类", "类别",
@@ -2683,7 +2719,7 @@ INV_PRODUCT_STOCK_KEYS = (
 )
 INV_PRODUCT_LOW_KEYS = (
     "lowstock", "low_stock", "lowstockthreshold", "low_stock_threshold",
-    "minstock", "min_stock", "warnstock", "warn_stock", "threshold",
+    "minstock", "min_stock", "warnstock", "warn_stock", "warn", "threshold",
     "低库存", "库存预警", "预警值", "最低库存",
 )
 INV_PRODUCT_NOTE_KEYS = ("note", "remark", "memo", "备注", "说明")
@@ -2697,11 +2733,23 @@ INV_DOC_KIND_KEYS = (
 )
 INV_DOC_DATE_KEYS = (
     "date", "docdate", "doc_date", "createdat", "created_at", "time", "timestamp",
-    "recorddate", "record_date", "日期", "时间", "单据日期",
+    "ts", "recorddate", "record_date", "日期", "时间", "单据日期",
+)
+INV_DOC_NO_KEYS = (
+    "no", "docno", "doc_no", "number", "billno", "bill_no", "orderno", "order_no",
+    "单号", "单据编号", "单据号",
 )
 INV_DOC_PARTNER_KEYS = (
     "partner", "customer", "supplier", "channel", "contact", "person", "unit",
     "target", "往来单位", "客户", "供应商", "渠道", "对方", "单位",
+)
+INV_DOC_FROM_KEYS = (
+    "from", "partyfrom", "party_from", "sourcefrom", "source_from", "origin",
+    "来源", "来源方", "发货方", "来源单位",
+)
+INV_DOC_VOID_KEYS = (
+    "void", "isvoid", "is_void", "cancelled", "canceled", "invalid",
+    "作废", "已作废", "是否作废",
 )
 INV_DOC_NOTE_KEYS = ("note", "remark", "memo", "description", "备注", "说明")
 INV_DOC_TOTAL_CENTS_KEYS = (
@@ -2724,7 +2772,7 @@ INV_ITEM_NAME_KEYS = (
 )
 INV_ITEM_REF_KEYS = (
     "productid", "product_id", "goodsid", "goods_id", "itemid", "item_id",
-    "sku", "code", "barcode", "bar_code", "goodsid", "goodsno", "id",
+    "gid", "sku", "code", "barcode", "bar_code", "goodsid", "goodsno", "id",
     "编号", "条形码", "条码", "货号",
 )
 INV_ITEM_UNIT_CENTS_KEYS = (
@@ -2792,6 +2840,17 @@ def inv_int(value, minimum=0, maximum=1000000):
     return max(minimum, min(maximum, int(round(number))))
 
 
+def inv_bool(value):
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return value != 0
+    text = str(value).strip().lower()
+    return text in ("true", "1", "yes", "y", "on", "是", "已作废", "作废", "作废的")
+
+
 def inv_date_ts(value, default=None):
     if value is None or value == "":
         return default
@@ -2846,6 +2905,7 @@ def normalize_inventory_product(raw):
     if not name:
         return None
     sku = inv_pick(data, INV_PRODUCT_SKU_KEYS)
+    spec = inv_pick(data, INV_PRODUCT_SPEC_KEYS)
     category = inv_pick(data, INV_PRODUCT_CATEGORY_KEYS)
     unit = inv_pick(data, INV_PRODUCT_UNIT_KEYS)
     cost = inv_pick(data, INV_PRODUCT_COST_CENTS_KEYS)
@@ -2869,6 +2929,7 @@ def normalize_inventory_product(raw):
     return {
         "name": name[:120],
         "sku": str(sku).strip()[:80] if sku is not None else "",
+        "spec": str(spec).strip()[:80] if spec is not None else "",
         "category": str(category).strip()[:60] if category is not None and str(category).strip() else "默认",
         "unit": str(unit).strip()[:20] if unit is not None and str(unit).strip() else "件",
         "cost_cents": cost_cents if cost_cents is not None else 0,
@@ -2937,11 +2998,15 @@ def normalize_inventory_document(raw):
         unit = inv_pick(item, INV_ITEM_UNIT_KEYS)
         if unit is None:
             unit = inv_pick(data, INV_ITEM_UNIT_KEYS)
+        item_from = inv_pick(item, INV_DOC_FROM_KEYS)
+        if item_from is None:
+            item_from = inv_pick(data, INV_DOC_FROM_KEYS)
         items.append({
             "name": str(name).strip()[:120] if name is not None else "",
             "refs": refs,
             "quantity": quantity,
             "unit": str(unit).strip()[:20] if unit is not None else "",
+            "party_from": str(item_from).strip()[:80] if item_from is not None else "",
             "unit_cents": unit_cents,
             "amount_cents": amount_cents,
         })
@@ -2956,11 +3021,19 @@ def normalize_inventory_document(raw):
         total_cents = sum(item["amount_cents"] for item in items)
     partner = inv_pick(data, INV_DOC_PARTNER_KEYS)
     note = inv_pick(data, INV_DOC_NOTE_KEYS)
+    doc_no = inv_pick(data, INV_DOC_NO_KEYS)
+    party_from = inv_pick(data, INV_DOC_FROM_KEYS)
+    if party_from is None:
+        party_from = items[0].get("party_from") or ""
+    void_raw = inv_pick(data, INV_DOC_VOID_KEYS)
     return {
         "kind": kind,
         "doc_date": inv_date_ts(inv_pick(data, INV_DOC_DATE_KEYS), now_ts()),
+        "doc_no": str(doc_no).strip()[:80] if doc_no is not None else "",
         "partner": str(partner).strip()[:80] if partner is not None else "",
+        "party_from": str(party_from).strip()[:80] if party_from is not None else "",
         "note": str(note).strip()[:300] if note is not None else "",
+        "void": inv_bool(void_raw),
         "total_cents": total_cents,
         "items": items,
     }
@@ -5559,6 +5632,37 @@ class Handler(BaseHTTPRequestHandler):
             )
         self._mall_add_stock(product_id, account["id"], quantity, now)
 
+    def _mall_apply_stock_distribution(self, product_id, body, now, store_id):
+        """Copy stock by account (for example when listing an inventory-book product)."""
+        rows = body.get("stockDistribution")
+        if rows is None:
+            return
+        if not isinstance(rows, list):
+            raise ApiError(400, "库存分布格式不正确")
+        if len(rows) > 100:
+            raise ApiError(400, "一张商品最多导入 100 个库存账号")
+        merged = {}
+        for raw in rows:
+            if not isinstance(raw, dict):
+                raise ApiError(400, "库存分布格式不正确")
+            name = self._mall_stock_account_name(raw.get("name") or raw.get("account"))
+            try:
+                quantity = int(raw.get("quantity") or 0)
+            except (TypeError, ValueError):
+                raise ApiError(400, "库存分布数量必须是整数")
+            if quantity < 0 or quantity > 999999:
+                raise ApiError(400, "库存分布数量需在 0–999999 之间")
+            if quantity == 0:
+                continue
+            merged[name.lower()] = [name, merged.get(name.lower(), [name, 0])[1] + quantity]
+        for name, quantity in merged.values():
+            if quantity > 999999:
+                raise ApiError(400, "库存分布数量超出允许范围")
+            account = self._mall_stock_account_by_name(
+                name, create=True, store_id=store_id
+            )
+            self._mall_add_stock(product_id, account["id"], quantity, now)
+
     def _api_admin_mall_product_create(self):
         admin, scope, staff_store_id = self._staff_context()
         body = self._read_json()
@@ -5595,6 +5699,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     product_id = cursor.lastrowid
                     self._mall_apply_initial_stock(product_id, body, now, store_id)
+                    self._mall_apply_stock_distribution(product_id, body, now, store_id)
                     row = DB.execute(
                         "SELECT * FROM mall_products WHERE id = ?", (product_id,)
                     ).fetchone()
@@ -5689,6 +5794,7 @@ class Handler(BaseHTTPRequestHandler):
                         ),
                     )
                     self._mall_apply_initial_stock(product_id, body, now, new_store_id)
+                    self._mall_apply_stock_distribution(product_id, body, now, new_store_id)
                     row = DB.execute(
                         "SELECT * FROM mall_products WHERE id = ?", (product_id,)
                     ).fetchone()
@@ -8914,6 +9020,7 @@ class Handler(BaseHTTPRequestHandler):
             "id": row["id"],
             "name": row["name"] or "",
             "sku": row["sku"] or "",
+            "spec": row["spec"] or "",
             "category": row["category"] or "默认",
             "unit": row["unit"] or "件",
             "costCents": safe_int(row["cost_cents"]),
@@ -8931,9 +9038,12 @@ class Handler(BaseHTTPRequestHandler):
             "id": row["id"],
             "kind": row["kind"] or "in",
             "docDate": iso_utc(safe_int(row["doc_date"])),
+            "docNo": row["doc_no"] or "",
             "partner": row["partner"] or "",
+            "partyFrom": row["party_from"] or "",
             "note": row["note"] or "",
             "totalCents": safe_int(row["total_cents"]),
+            "void": bool(row["void"]),
             "source": row["source"] or "manual",
             "createdAt": iso_utc(safe_int(row["created_at"])),
             "items": [
@@ -8941,9 +9051,11 @@ class Handler(BaseHTTPRequestHandler):
                     "productId": item["product_id"],
                     "productName": item["product_name"] or "",
                     "unit": item["unit"] or "",
+                    "partyFrom": item["party_from"] or "",
                     "quantity": safe_int(item["quantity"]),
                     "unitCents": safe_int(item["unit_cents"]),
                     "amountCents": safe_int(item["amount_cents"]),
+                    "affectsStock": bool(item["affects_stock"]),
                 }
                 for item in items
             ],
@@ -8975,9 +9087,48 @@ class Handler(BaseHTTPRequestHandler):
             self._inventory_document_json(row, item_map.get(row["id"], []))
             for row in document_rows
         ]
+        product_accounts = {item["id"]: {} for item in products}
+        for document in documents:
+            if document["void"]:
+                continue
+            for item in document["items"]:
+                product_id = safe_int(item.get("productId"))
+                if product_id not in product_accounts:
+                    continue
+                if document["kind"] == "out":
+                    account = (
+                        item.get("partyFrom")
+                        or document.get("partyFrom")
+                        or document.get("partner")
+                        or ""
+                    ).strip()
+                    delta = -safe_int(item.get("quantity"))
+                else:
+                    account = (
+                        document.get("partner")
+                        or item.get("partyFrom")
+                        or document.get("partyFrom")
+                        or ""
+                    ).strip()
+                    delta = safe_int(item.get("quantity"))
+                if not account:
+                    account = "未填写账号"
+                bucket = product_accounts[product_id]
+                bucket[account] = bucket.get(account, 0) + delta
+        for item in products:
+            account_map = product_accounts.get(item["id"], {})
+            accounts = [
+                {"account": account, "quantity": quantity}
+                for account, quantity in account_map.items()
+                if quantity > 0
+            ]
+            accounts.sort(key=lambda row: (-row["quantity"], row["account"]))
+            item["accounts"] = accounts
+            item["accountCount"] = len(accounts)
+            item["accountStock"] = sum(row["quantity"] for row in accounts)
         now = now_ts()
-        current = datetime.fromtimestamp(now, timezone.utc)
-        month_start = int(datetime(current.year, current.month, 1, tzinfo=timezone.utc).timestamp())
+        current = datetime.fromtimestamp(now, INVENTORY_TZ)
+        month_start = int(datetime(current.year, current.month, 1, tzinfo=INVENTORY_TZ).timestamp())
         stats = {
             "productCount": len(products),
             "totalStock": sum(item["stock"] for item in products),
@@ -9000,11 +9151,11 @@ class Handler(BaseHTTPRequestHandler):
             while month <= 0:
                 month += 12
                 year -= 1
-            start = datetime(year, month, 1, tzinfo=timezone.utc)
+            start = datetime(year, month, 1, tzinfo=INVENTORY_TZ)
             if month == 12:
-                end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+                end = datetime(year + 1, 1, 1, tzinfo=INVENTORY_TZ)
             else:
-                end = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+                end = datetime(year, month + 1, 1, tzinfo=INVENTORY_TZ)
             months.append({
                 "year": year,
                 "month": month,
@@ -9017,6 +9168,8 @@ class Handler(BaseHTTPRequestHandler):
                 "outboundDocs": 0,
             })
         for document in documents:
+            if document["void"]:
+                continue
             if document["kind"] == "out":
                 stats["outboundCount"] += 1
                 if safe_int(inv_date_ts(document["docDate"], 0)) >= month_start:
@@ -9125,6 +9278,7 @@ class Handler(BaseHTTPRequestHandler):
         if not name or len(name) > 120:
             raise ApiError(400, "商品名称需为 1–120 个字")
         sku = str(body.get("sku") or "").strip()[:80]
+        spec = str(body.get("spec") or "").strip()[:80]
         category = str(body.get("category") or "").strip()[:60] or "默认"
         unit = str(body.get("unit") or "").strip()[:20] or "件"
         if "costCents" in body or "cost" in body:
@@ -9154,6 +9308,7 @@ class Handler(BaseHTTPRequestHandler):
         return {
             "name": name,
             "sku": sku,
+            "spec": spec,
             "category": category,
             "unit": unit,
             "cost_cents": cost_cents,
@@ -9174,12 +9329,12 @@ class Handler(BaseHTTPRequestHandler):
                 cursor = DB.execute(
                     """
                     INSERT INTO inventory_products
-                        (owner_user_id, name, sku, category, unit, cost_cents, price_cents,
+                        (owner_user_id, name, sku, spec, category, unit, cost_cents, price_cents,
                          stock, low_stock, note, active, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                     """,
                     (
-                        admin["id"], parsed["name"], parsed["sku"], parsed["category"],
+                        admin["id"], parsed["name"], parsed["sku"], parsed["spec"], parsed["category"],
                         parsed["unit"], parsed["cost_cents"], parsed["price_cents"],
                         parsed["initial_stock"], parsed["low_stock"], parsed["note"], now, now,
                     ),
@@ -9227,12 +9382,12 @@ class Handler(BaseHTTPRequestHandler):
             DB.execute(
                 """
                 UPDATE inventory_products
-                SET name = ?, sku = ?, category = ?, unit = ?, cost_cents = ?,
+                SET name = ?, sku = ?, spec = ?, category = ?, unit = ?, cost_cents = ?,
                     price_cents = ?, low_stock = ?, note = ?, updated_at = ?
                 WHERE id = ? AND owner_user_id = ?
                 """,
                 (
-                    parsed["name"], parsed["sku"], parsed["category"], parsed["unit"],
+                    parsed["name"], parsed["sku"], parsed["spec"], parsed["category"], parsed["unit"],
                     parsed["cost_cents"], parsed["price_cents"], parsed["low_stock"],
                     parsed["note"], now_ts(), product_id, admin["id"],
                 ),
@@ -9265,6 +9420,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(raw_items) > 100:
             raise ApiError(400, "一张单据最多添加 100 个商品明细")
         partner = str(body.get("partner") or "").strip()[:80]
+        party_from = str(body.get("partyFrom") or body.get("from") or "").strip()[:80]
+        doc_no = str(body.get("docNo") or body.get("no") or "").strip()[:80]
         note = str(body.get("note") or "").strip()[:300]
         doc_date = inv_date_ts(body.get("date") or body.get("docDate"), now_ts())
         now = now_ts()
@@ -9325,6 +9482,9 @@ class Handler(BaseHTTPRequestHandler):
                         "product_id": product_id,
                         "product_name": row["name"],
                         "unit": row["unit"] or "",
+                        "party_from": str(
+                            raw_item.get("partyFrom") or raw_item.get("from") or party_from
+                        ).strip()[:80],
                         "quantity": quantity,
                         "unit_cents": unit_cents,
                         "amount_cents": amount_cents,
@@ -9333,22 +9493,28 @@ class Handler(BaseHTTPRequestHandler):
                 cursor = DB.execute(
                     """
                     INSERT INTO inventory_documents
-                        (owner_user_id, kind, doc_date, partner, note, total_cents, source, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)
+                        (owner_user_id, kind, doc_date, doc_no, partner, party_from,
+                         note, total_cents, void, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'manual', ?)
                     """,
-                    (admin["id"], kind, doc_date, partner, note, total_cents, now),
+                    (
+                        admin["id"], kind, doc_date, doc_no, partner, party_from,
+                        note, total_cents, now,
+                    ),
                 )
                 document_id = cursor.lastrowid
                 for item in prepared:
                     DB.execute(
                         """
                         INSERT INTO inventory_document_items
-                            (document_id, product_id, product_name, unit, quantity, unit_cents, amount_cents)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                            (document_id, product_id, product_name, unit, party_from,
+                             quantity, unit_cents, amount_cents, affects_stock)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
                         """,
                         (
                             document_id, item["product_id"], item["product_name"], item["unit"],
-                            item["quantity"], item["unit_cents"], item["amount_cents"],
+                            item["party_from"], item["quantity"], item["unit_cents"],
+                            item["amount_cents"],
                         ),
                     )
                 DB.execute("COMMIT")
@@ -9387,7 +9553,10 @@ class Handler(BaseHTTPRequestHandler):
                     (document_id,),
                 ).fetchall()
                 kind = row["kind"] or "in"
+                is_void = bool(row["void"])
                 for item in items:
+                    if is_void or not bool(item["affects_stock"]):
+                        continue
                     product = self._inventory_fetch_product(
                         admin["id"], item["product_id"], DB
                     )
@@ -9473,28 +9642,36 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
         mapped_documents = []
+        ignored_item_count = 0
         for document in normalized["documents"]:
             mapped_items = []
             for item in document["items"]:
                 index = lookup_product(item)
                 if index is None:
-                    product_name = str(item.get("name") or "").strip() or "导入商品"
-                    work.append({
-                        "name": product_name[:120],
-                        "sku": "",
-                        "category": "默认",
-                        "unit": item.get("unit") or "件",
-                        "cost_cents": item["unit_cents"] if document["kind"] == "in" else 0,
-                        "price_cents": item["unit_cents"] if document["kind"] == "out" else 0,
-                        "stock": None,
-                        "low_stock": 0,
-                        "note": "",
-                        "refs": [],
-                    })
-                    index = len(work) - 1
+                    product_name = str(item.get("name") or "").strip()
+                    if not product_name:
+                        ignored_item_count += 1
+                        continue
                     name_key = product_name.strip().lower()
-                    if name_key:
-                        name_map.setdefault(name_key, index)
+                    if name_key in name_map:
+                        index = name_map[name_key]
+                    else:
+                        work.append({
+                            "name": product_name[:120],
+                            "sku": "",
+                            "spec": "",
+                            "category": "默认",
+                            "unit": item.get("unit") or "件",
+                            "cost_cents": item["unit_cents"] if document["kind"] == "in" else 0,
+                            "price_cents": item["unit_cents"] if document["kind"] == "out" else 0,
+                            "stock": None,
+                            "low_stock": 0,
+                            "note": "",
+                            "refs": [],
+                        })
+                        index = len(work) - 1
+                        if name_key:
+                            name_map[name_key] = index
                 product = work[index]
                 if not product.get("refs"):
                     product["refs"] = []
@@ -9502,6 +9679,11 @@ class Handler(BaseHTTPRequestHandler):
                     "index": index,
                     "product_name": str(item.get("name") or product["name"])[:120],
                     "unit": item.get("unit") or product["unit"],
+                    "party_from": str(
+                        item.get("party_from")
+                        or document.get("party_from")
+                        or ""
+                    )[:80],
                     "quantity": item["quantity"],
                     "unit_cents": item["unit_cents"],
                     "amount_cents": item["amount_cents"],
@@ -9510,24 +9692,30 @@ class Handler(BaseHTTPRequestHandler):
                 mapped_documents.append({
                     "kind": document["kind"],
                     "doc_date": document["doc_date"],
+                    "doc_no": document["doc_no"],
                     "partner": document["partner"],
+                    "party_from": document["party_from"],
                     "note": document["note"],
+                    "void": document["void"],
                     "total_cents": document["total_cents"],
                     "items": mapped_items,
                 })
 
-        explicit_names = {
-            item["name"].strip().lower()
-            for item in normalized["products"] if item.get("stock") is not None
+        explicit_indexes = {
+            index for index, item in enumerate(work)
+            if item.get("stock") is not None
         }
-        for item in work:
+        for index, item in enumerate(work):
             if item.get("stock") is None:
                 item["stock"] = 0
         for document in sorted(mapped_documents, key=lambda item: item["doc_date"]):
             for item in document["items"]:
                 product = work[item["index"]]
-                key = product["name"].strip().lower()
-                if key in explicit_names:
+                affects_stock = (
+                    not document["void"] and item["index"] not in explicit_indexes
+                )
+                item["affects_stock"] = affects_stock
+                if not affects_stock:
                     continue
                 if document["kind"] == "out":
                     product["stock"] = max(0, safe_int(product["stock"]) - item["quantity"])
@@ -9566,11 +9754,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not replace and key in existing_products:
                         product_id = existing_products[key]
                         DB.execute(
-                            "UPDATE inventory_products SET sku = ?, category = ?, unit = ?, "
+                            "UPDATE inventory_products SET sku = ?, spec = ?, category = ?, unit = ?, "
                             "cost_cents = ?, price_cents = ?, stock = ?, low_stock = ?, note = ?, "
                             "updated_at = ? WHERE id = ? AND owner_user_id = ?",
                             (
-                                product["sku"], product["category"], product["unit"],
+                                product["sku"], product["spec"], product["category"], product["unit"],
                                 product["cost_cents"], product["price_cents"], product["stock"],
                                 product["low_stock"], product["note"], now, product_id, admin["id"],
                             ),
@@ -9579,12 +9767,13 @@ class Handler(BaseHTTPRequestHandler):
                         cursor = DB.execute(
                             """
                             INSERT INTO inventory_products
-                                (owner_user_id, name, sku, category, unit, cost_cents, price_cents,
+                                (owner_user_id, name, sku, spec, category, unit, cost_cents, price_cents,
                                  stock, low_stock, note, active, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                             """,
                             (
-                                admin["id"], product["name"], product["sku"], product["category"],
+                                admin["id"], product["name"], product["sku"], product["spec"],
+                                product["category"],
                                 product["unit"], product["cost_cents"], product["price_cents"],
                                 product["stock"], product["low_stock"], product["note"], now, now,
                             ),
@@ -9596,12 +9785,14 @@ class Handler(BaseHTTPRequestHandler):
                     cursor = DB.execute(
                         """
                         INSERT INTO inventory_documents
-                            (owner_user_id, kind, doc_date, partner, note, total_cents, source, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, 'import', ?)
+                            (owner_user_id, kind, doc_date, doc_no, partner, party_from,
+                             note, total_cents, void, source, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'import', ?)
                         """,
                         (
                             admin["id"], document["kind"], document["doc_date"],
-                            document["partner"], document["note"], document["total_cents"], now,
+                            document["doc_no"], document["partner"], document["party_from"],
+                            document["note"], document["total_cents"], int(document["void"]), now,
                         ),
                     )
                     document_id = cursor.lastrowid
@@ -9609,12 +9800,15 @@ class Handler(BaseHTTPRequestHandler):
                         DB.execute(
                             """
                             INSERT INTO inventory_document_items
-                                (document_id, product_id, product_name, unit, quantity, unit_cents, amount_cents)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                (document_id, product_id, product_name, unit, party_from,
+                                 quantity, unit_cents, amount_cents, affects_stock)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 document_id, new_ids[item["index"]], item["product_name"],
-                                item["unit"], item["quantity"], item["unit_cents"], item["amount_cents"],
+                                item["unit"], item["party_from"], item["quantity"],
+                                item["unit_cents"], item["amount_cents"],
+                                int(bool(item.get("affects_stock"))),
                             ),
                         )
                 DB.execute("COMMIT")
@@ -9628,8 +9822,14 @@ class Handler(BaseHTTPRequestHandler):
             "ok": True,
             "productCount": len(work),
             "documentCount": len(mapped_documents),
+            "voidDocumentCount": sum(1 for item in mapped_documents if item["void"]),
+            "ignoredItemCount": ignored_item_count,
             "replaced": replace,
-            "note": "库存本数据已导入当前管理员账号；其他管理员和普通用户的数据不受影响。",
+            "note": (
+                "库存本数据已导入当前管理员账号；其他管理员和普通用户的数据不受影响。"
+                + (" 有 %d 条明细没有商品名称且未匹配到商品，已跳过。" % ignored_item_count
+                   if ignored_item_count else "")
+            ),
         })
 
     # ---------- HTTP 方法 ----------

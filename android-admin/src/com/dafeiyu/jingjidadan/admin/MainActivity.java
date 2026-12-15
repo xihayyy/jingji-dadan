@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         try {
-            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.07");
+            settings.setUserAgentString(settings.getUserAgentString() + " JingjiDadanAdmin/1.08");
         } catch (Exception ignored) {
         }
 

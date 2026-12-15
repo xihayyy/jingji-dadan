@@ -1,4 +1,4 @@
-/* 鲸记·打单 管理端 v1.07 */
+/* 鲸记·打单 管理端 v1.08 */
 (function () {
   'use strict';
 
@@ -1138,7 +1138,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.07</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、普通用户账号、反馈、认证、福利和公告。游客身份已移到独立的「游客」页面；页面每 20 秒自动刷新预警和概览。</p>' +
       '</section>' +
@@ -1330,7 +1330,7 @@
   /* ---------- 游客用户（独立 UI） ---------- */
   function guestsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.07</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
         '<h1>游客用户</h1>' +
         '<p>游客不注册正式账号，只生成游客 ID。这里只查看服务器保存的游客身份、反馈次数和客服会话次数；游客本机账单不会上传，也不会显示在普通用户列表中。</p>' +
       '</section>' +
@@ -1439,7 +1439,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.07</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1558,7 +1558,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.07</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1738,7 +1738,7 @@
   function welfareShellHtml() {
     var selected = welfareState.selected;
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.07</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利只进入用户 App 内的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -1812,7 +1812,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.07</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告只在 App 内以顶部横幅和消息中心显示，不发邮件、短信或 QQ；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -2433,8 +2433,24 @@
   }
 
   function openProductModal(item) {
+    if (!item && auth.role === 'admin') {
+      api('GET', '/api/admin/inventory').then(function (data) {
+        inventoryState.data = data;
+        renderProductModal(item);
+      }).catch(function () {
+        renderProductModal(item);
+      });
+      return;
+    }
+    renderProductModal(item);
+  }
+
+  function renderProductModal(item) {
     var editing = !!item;
-    productEditor = { id: editing ? item.id : null, imageData: '', qrData: '', removeImage: false, removeQr: false, busy: false };
+    productEditor = {
+      id: editing ? item.id : null, imageData: '', qrData: '',
+      removeImage: false, removeQr: false, busy: false, inventorySource: null
+    };
     var accounts = (productState.accounts || []).filter(function (account) { return account.active; });
     var accountSelectHtml = accounts.map(function (account, index) {
       return '<option value="' + esc(account.id) + '"' + (index === 0 ? ' selected' : '') + '>' +
@@ -2465,10 +2481,24 @@
         }).join('') : '<option value="">默认店铺</option>') +
         '</select></label>';
     }
+    var inventorySourceField = '';
+    if (!editing && auth.role === 'admin') {
+      var invProducts = (inventoryState.data && inventoryState.data.products) || [];
+      inventorySourceField = '<label class="field-block compact"><span class="field-label">从库存本选择上架（可选）</span>' +
+        '<select class="field-input" id="productInventorySource"><option value="">不选择，手动填写</option>' +
+        invProducts.map(function (inv) {
+          var accountCount = Number(inv.accountCount != null ? inv.accountCount : (inv.accounts || []).length) || 0;
+          return '<option value="' + esc(inv.id) + '">' + esc(inv.name) +
+            ' · 库存 ' + esc(inv.stock) + ' ' + esc(inv.unit || '件') +
+            ' · ' + accountCount + ' 个账号</option>';
+        }).join('') + '</select></label>' +
+        '<p class="field-hint" id="productInventoryHint">选择后会带入名称、分类、单位、售价，并把该库存本商品当前各账号库存复制为商城库存。</p>';
+    }
     openModal({
       title: editing ? '编辑商品' : '添加商品',
       bodyHtml:
         '<p class="modal-lead">商品图片和收款码会在本机压缩到 1MB 内再上传；库存可以选择已有账号或新建账号。</p>' +
+        inventorySourceField +
         '<label class="field-block compact"><span class="field-label">商品名称</span>' +
           '<input class="field-input" id="productName" type="text" maxlength="60" value="' + esc(item ? item.name : '') + '" placeholder="例如：排位上星 1 星"></label>' +
         '<label class="field-block compact"><span class="field-label">商品分类（选填，用于库存分组）</span>' +
@@ -2492,7 +2522,7 @@
         '<div class="product-stock-editor"><div class="product-stock-head"><strong>库存与账号</strong>' +
           '<label class="check-line"><input id="productTrackStock" type="checkbox"' + (editing && item.trackStock ? ' checked' : '') + '><span>启用库存管理（库存为 0 自动售罄；不启用则不限制库存）</span></label></div>' +
           currentStock +
-          '<div class="field-row"><label class="field-block compact grow"><span class="field-label">库存账号</span>' +
+          '<div id="productManualStock"><div class="field-row"><label class="field-block compact grow"><span class="field-label">库存账号</span>' +
             '<select class="field-input" id="productStockAccount">' + accountSelectHtml + '</select></label>' +
             '<label class="field-block compact grow" id="productStockNewAccountWrap"' + newAccountHidden + '><span class="field-label">新库存账号名称</span>' +
             '<input class="field-input" id="productStockAccountName" type="text" maxlength="30" placeholder="例如：号 A / 工作室 1 号"></label>' +
@@ -2500,6 +2530,7 @@
             '<input class="field-input" id="productStockQuantity" type="number" min="0" max="999999" step="1" inputmode="numeric" value="0"></label>' +
           '</div>' +
           '<p class="panel-sub">填写数量后会入库到所选账号；新账号会自动创建。不填写数量时只保存商品和库存设置。</p></div>' +
+          '<div class="panel-sub" id="productInventoryStockInfo" hidden></div></div>' +
         '<div class="field-grid">' +
           '<div class="field-block compact"><span class="field-label">商品图片（自动压缩）</span>' +
             '<input class="file-input" id="productImageFile" type="file" accept="image/jpeg,image/png,image/webp">' +
@@ -2529,6 +2560,12 @@
         if (track && Number(stockQuantity.value) > 0) track.checked = true;
       });
     }
+    var inventorySource = $('#productInventorySource');
+    if (inventorySource) {
+      inventorySource.addEventListener('change', function () {
+        applyProductInventorySource(inventorySource.value);
+      });
+    }
     if (editing && item.qrAvailable) {
       apiBlob('/api/admin/mall-products/' + encodeURIComponent(String(item.id)) + '/qr').then(function (blob) {
         if (!modalState || productEditor.id !== item.id || productEditor.qrData) return;
@@ -2541,6 +2578,47 @@
         if (el) el.textContent = '收款码读取失败';
       });
     }
+  }
+
+  function applyProductInventorySource(sourceId) {
+    var inv = null;
+    var products = (inventoryState.data && inventoryState.data.products) || [];
+    products.forEach(function (row) {
+      if (String(row.id) === String(sourceId)) inv = row;
+    });
+    if (productEditor) productEditor.inventorySource = inv;
+    var manual = $('#productManualStock');
+    var info = $('#productInventoryStockInfo');
+    var hint = $('#productInventoryHint');
+    if (!inv) {
+      if (manual) manual.hidden = false;
+      if (info) { info.hidden = true; info.textContent = ''; }
+      if (hint) hint.textContent = '选择后会带入名称、分类、单位、售价，并把该库存本商品当前各账号库存复制为商城库存。';
+      return;
+    }
+    var nameEl = $('#productName');
+    var categoryEl = $('#productCategory');
+    var unitEl = $('#productUnit');
+    var priceEl = $('#productPrice');
+    if (nameEl) nameEl.value = String(inv.name || '').slice(0, 60);
+    if (categoryEl) categoryEl.value = String(inv.category || '').slice(0, 30);
+    if (unitEl) unitEl.value = String(inv.unit || '件').slice(0, 8);
+    if (priceEl) priceEl.value = ((Number(inv.priceCents) || 0) / 100).toFixed(2);
+    var track = $('#productTrackStock');
+    if (track) track.checked = true;
+    if (manual) manual.hidden = true;
+    var accounts = inv.accounts || [];
+    if (info) {
+      info.hidden = false;
+      info.textContent = accounts.length
+        ? '将按账号复制库存：' + accounts.map(function (row) {
+            return row.account + ' ' + row.quantity + (inv.unit || '件');
+          }).join('、') + '；共 ' + accounts.reduce(function (sum, row) {
+            return sum + (Number(row.quantity) || 0);
+          }, 0) + ' ' + (inv.unit || '件') + '。'
+        : ('该商品库存本中暂无可分配的账号库存；保存后仍可在库存总览中添加入库。');
+    }
+    if (hint) hint.textContent = '已带入库存本商品信息；名称、分类、单位、售价仍可在保存前修改。';
   }
 
   function saveProductFromModal() {
@@ -2593,7 +2671,17 @@
       active: active, trackStock: trackStock
     };
     if (auth.role === 'admin' && storeIdText) payload.storeId = Number(storeIdText);
-    if (stockQuantity > 0) {
+    if (!productEditor.id && productEditor.inventorySource) {
+      var sourceAccounts = (productEditor.inventorySource.accounts || []).filter(function (row) {
+        return Number(row.quantity) > 0;
+      }).map(function (row) {
+        return { name: String(row.account || '').trim(), quantity: Number(row.quantity) };
+      }).filter(function (row) {
+        return row.name && isFinite(row.quantity) && row.quantity > 0;
+      });
+      payload.trackStock = true;
+      if (sourceAccounts.length) payload.stockDistribution = sourceAccounts;
+    } else if (stockQuantity > 0) {
       payload.stockQuantity = stockQuantity;
       if (stockAccountValue === '__new__' || !stockAccountValue) payload.stockAccountName = stockAccountName;
       else payload.stockAccountId = Number(stockAccountValue);
@@ -3059,7 +3147,7 @@
       '<p class="panel-sub">人工客服已统一，不再区分二级处理；所有管理员都能回复人工会话。内置企业微信二维码会随联系方式一起展示。</p>' +
       '<div class="support-contact-admin-grid">' +
         '<div class="support-contact-admin-preview">' +
-          '<img src="/support-contact-qr.png?v=1.07.0" alt="内置企业微信二维码">' +
+          '<img src="/support-contact-qr.png?v=1.08.0" alt="内置企业微信二维码">' +
           '<span class="field-hint">内置企业微信二维码</span>' +
         '</div>' +
         '<div class="support-contact-admin-fields">' +
@@ -4331,7 +4419,7 @@
 
   function inventoryShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.07</p>' +
+        '<p class="hero-eyebrow">鲸记·打单 · 管理端 1.08</p>' +
         '<h1>库存本</h1>' +
         '<p>个人库存与出入库记录，按管理员账号隔离保存，所有管理员初始为空。支持导入超凡库存/库存本导出的 JSON 数据。</p>' +
         '<div class="form-actions inventory-hero-actions">' +
@@ -4358,13 +4446,18 @@
     var itemText = items.map(function (item) {
       return esc(item.productName || '商品') + ' × ' + esc(item.quantity);
     }).join('，');
+    var title = (doc.docNo ? esc(doc.docNo) + ' · ' : '') +
+      (kind === 'out' ? '出库' : '入库') + ' · ' +
+      esc(doc.partner || (doc.source === 'import' ? '导入' : '未填写往来单位'));
     return '<article class="inventory-doc-card ' + kind + '">' +
       '<div class="inventory-doc-main">' +
-        '<div class="product-title"><strong>' + (kind === 'out' ? '出库' : '入库') + ' · ' + esc(doc.partner || (doc.source === 'import' ? '导入' : '未填写往来单位')) + '</strong>' +
+        '<div class="product-title"><strong>' + title + '</strong>' +
           '<span class="chip ' + (kind === 'out' ? 'gold' : 'brand') + '">' + esc(money(doc.totalCents)) + '</span>' +
+          (doc.void ? '<span class="chip danger-chip">已作废</span>' : '') +
           (doc.source === 'import' ? '<span class="chip muted">导入</span>' : '') +
         '</div>' +
         '<div class="product-meta"><span>' + esc(fmtTime(doc.docDate)) + '</span>' +
+          (doc.partyFrom ? '<span>来源：' + esc(doc.partyFrom) + '</span>' : '') +
           '<span>' + esc(itemText || '无明细') + '</span></div>' +
         (doc.note ? '<p class="product-desc">' + esc(doc.note) + '</p>' : '') +
       '</div>' +
@@ -4428,6 +4521,7 @@
               (low ? '<span class="chip danger-chip">低库存</span>' : '') +
             '</div>' +
             '<div class="product-meta"><span>SKU ' + esc(item.sku || '—') + '</span>' +
+              (item.spec ? '<span>规格 ' + esc(item.spec) + '</span>' : '') +
               '<span>库存 ' + esc(item.stock) + ' ' + esc(item.unit || '件') + '</span>' +
               '<span>成本 ' + esc(money(item.costCents)) + '</span>' +
               '<span>售价 ' + esc(money(item.priceCents)) + '</span></div>' +
@@ -4437,6 +4531,7 @@
               (item.note ? ' · ' + esc(item.note) : '') + '</p>' +
           '</div>' +
           '<div class="product-actions">' +
+            '<button class="ghost-btn sm" type="button" data-action="inventory-product-accounts" data-id="' + esc(item.id) + '">各账号库存</button>' +
             '<button class="ghost-btn sm" type="button" data-action="inventory-product-edit" data-id="' + esc(item.id) + '">编辑</button>' +
             '<button class="ghost-btn sm danger-text" type="button" data-action="inventory-product-delete" data-id="' + esc(item.id) + '">删除</button>' +
           '</div>' +
@@ -4451,7 +4546,9 @@
     var documents = (data.documents || []).filter(function (doc) {
       return inventoryState.kindFilter === 'all' || doc.kind === inventoryState.kindFilter;
     });
-    var html = '<section class="panel"><div class="panel-head"><h2>出入库单据（' + (data.documents || []).length + '）</h2>' +
+    var voidCount = (data.documents || []).filter(function (doc) { return !!doc.void; }).length;
+    var html = '<section class="panel"><div class="panel-head"><h2>出入库单据（' + (data.documents || []).length +
+      (voidCount ? '，含作废 ' + voidCount : '') + '）</h2>' +
       '<div class="feedback-actions">' +
         '<button class="primary-btn sm" type="button" data-action="inventory-doc-add" data-kind="in">＋ 入库</button>' +
         '<button class="ghost-btn sm" type="button" data-action="inventory-doc-add" data-kind="out">＋ 出库</button>' +
@@ -4497,7 +4594,7 @@
       html += '<div class="empty-card">暂无商品排行数据。</div>';
     } else {
       html += '<div class="inventory-simple-list">' + topProducts.map(function (item, index) {
-        return '<div class="inventory-simple-row"><span class="inventory-rank">' + (index + 1) + '</span>' +
+        return '<div class="inventory-simple-row" role="button" tabindex="0" data-action="inventory-product-accounts" data-id="' + esc(item.id) + '"><span class="inventory-rank">' + (index + 1) + '</span>' +
           '<strong>' + esc(item.name) + '</strong>' +
           '<span>库存 ' + esc(item.stock) + ' · 售价货值 ' + esc(money(item.stock * item.priceCents)) + '</span></div>';
       }).join('') + '</div>';
@@ -4568,6 +4665,8 @@
             '<input class="field-input" id="invProductName" type="text" maxlength="120" value="' + esc(item.name || '') + '" placeholder="例如：王者代练券"></label>' +
           '<label class="field-block compact"><span class="field-label">SKU / 编号（选填）</span>' +
             '<input class="field-input" id="invProductSku" type="text" maxlength="80" value="' + esc(item.sku || '') + '"></label>' +
+          '<label class="field-block compact"><span class="field-label">规格（选填）</span>' +
+            '<input class="field-input" id="invProductSpec" type="text" maxlength="80" value="' + esc(item.spec || '') + '"></label>' +
           '<label class="field-block compact"><span class="field-label">分类</span>' +
             '<input class="field-input" id="invProductCategory" type="text" maxlength="60" value="' + esc(item.category || '默认') + '"></label>' +
           '<label class="field-block compact"><span class="field-label">单位</span>' +
@@ -4591,6 +4690,7 @@
         var payload = {
           name: name,
           sku: String(($('#invProductSku') || {}).value || '').trim(),
+          spec: String(($('#invProductSpec') || {}).value || '').trim(),
           category: String(($('#invProductCategory') || {}).value || '').trim(),
           unit: String(($('#invProductUnit') || {}).value || '').trim(),
           costCents: inventoryCents(($('#invProductCost') || {}).value),
@@ -4634,6 +4734,38 @@
           setError($('#modalError'), errorText(err));
         });
       }
+    });
+  }
+
+  function openInventoryAccountsModal(product) {
+    var accounts = product.accounts || [];
+    var unit = product.unit || '件';
+    var accountStock = accounts.reduce(function (sum, row) {
+      return sum + (Number(row.quantity) || 0);
+    }, 0);
+    var html = '<div class="inventory-accounts-summary">' +
+      '<div><span class="stat-label">商品</span><strong>' + esc(product.name) + '</strong></div>' +
+      '<div><span class="stat-label">库存总量</span><strong>' + esc(product.stock) + ' ' + esc(unit) + '</strong></div>' +
+      '<div><span class="stat-label">存在账号</span><strong>' + accounts.length + ' 个</strong></div>' +
+    '</div>';
+    if (!accounts.length) {
+      html += '<div class="empty-card">还没有按账号统计的库存记录。通过入库单填写往来单位/账号、出库单填写发货账号后，这里会显示每个账号持有的库存。</div>';
+    } else {
+      html += '<div class="inventory-account-list">' + accounts.map(function (row) {
+        return '<div class="inventory-account-row"><strong>' + esc(row.account) + '</strong>' +
+          '<span>' + esc(row.quantity) + ' ' + esc(unit) + '</span></div>';
+      }).join('') + '</div>';
+      if (accountStock !== Number(product.stock)) {
+        html += '<p class="field-hint">账号合计 ' + esc(accountStock) + ' ' + esc(unit) +
+          '，库存总量 ' + esc(product.stock) + ' ' + esc(unit) +
+          '；差异可能来自导入时的库存快照或没有填写账号的历史单据。</p>';
+      }
+    }
+    openModal({
+      title: product.name + ' · 各账号库存',
+      bodyHtml: html,
+      confirmLabel: '关闭',
+      onConfirm: function () { closeModal(true); }
     });
   }
 
@@ -4688,8 +4820,12 @@
       bodyHtml: '<div class="field-grid-2">' +
           '<label class="field-block compact"><span class="field-label">日期</span>' +
             '<input class="field-input" id="invDocDate" type="date" value="' + inventoryDocDateToday() + '"></label>' +
-          '<label class="field-block compact"><span class="field-label">' + (kind === 'out' ? '客户 / 渠道' : '供应商 / 来源') + '</span>' +
+          '<label class="field-block compact"><span class="field-label">' + (kind === 'out' ? '客户 / 渠道' : '往来单位 / 账号') + '</span>' +
             '<input class="field-input" id="invDocPartner" type="text" maxlength="80" placeholder="选填"></label>' +
+          '<label class="field-block compact"><span class="field-label">单号（选填）</span>' +
+            '<input class="field-input" id="invDocNo" type="text" maxlength="80" placeholder="例如 RK20261207-001"></label>' +
+          '<label class="field-block compact"><span class="field-label">' + (kind === 'out' ? '发货账号' : '来源 / 发货方') + '（选填）</span>' +
+            '<input class="field-input" id="invDocPartyFrom" type="text" maxlength="80" placeholder="选填"></label>' +
         '</div>' +
         '<div class="inventory-doc-add-row">' +
           '<label class="field-block compact grow"><span class="field-label">商品</span>' +
@@ -4715,7 +4851,9 @@
         var payload = {
           kind: draft.kind,
           date: String(($('#invDocDate') || {}).value || ''),
+          docNo: String(($('#invDocNo') || {}).value || '').trim(),
           partner: String(($('#invDocPartner') || {}).value || '').trim(),
+          partyFrom: String(($('#invDocPartyFrom') || {}).value || '').trim(),
           note: String(($('#invDocNote') || {}).value || '').trim(),
           items: draft.lines.map(function (line) {
             return { productId: line.productId, quantity: line.quantity, unitCents: line.unitCents };
@@ -4763,14 +4901,22 @@
   }
 
   function openInventoryDocDelete(doc) {
+    var adjustsStock = !doc.void && (doc.items || []).some(function (item) {
+      return item.affectsStock !== false;
+    });
+    var hint = doc.void
+      ? '这张单据已作废，删除后不会调整库存。'
+      : (adjustsStock
+        ? '删除后会按明细反向调整库存。'
+        : '这是导入的历史单据，库存以导入快照为准，删除不会调整当前库存。');
     openModal({
       title: '删除单据', confirmLabel: '删除', danger: true,
-      bodyHtml: '<p>确定删除这张' + (doc.kind === 'out' ? '出库' : '入库') + '单吗？删除后会按明细反向调整库存。</p>',
+      bodyHtml: '<p>确定删除这张' + (doc.kind === 'out' ? '出库' : '入库') + '单吗？' + hint + '</p>',
       onConfirm: function () {
         setModalBusy(true);
         api('DELETE', '/api/admin/inventory/documents/' + encodeURIComponent(String(doc.id))).then(function () {
           closeModal(true);
-          toast('单据已删除，库存已调整');
+          toast(adjustsStock ? '单据已删除，库存已调整' : '单据已删除');
           loadInventory();
         }).catch(function (err) {
           if (!auth.token) return;
@@ -4790,7 +4936,7 @@
         '<label class="field-block compact"><span class="field-label">或粘贴 JSON</span>' +
           '<textarea class="field-textarea" id="inventoryImportText" rows="8" placeholder="粘贴库存本导出的 JSON 内容…"></textarea></label>' +
         '<label class="check-row"><input type="checkbox" id="inventoryImportReplace" checked> 导入前清空当前库存本数据（推荐首次导入）</label>' +
-        '<p class="field-hint">支持本系统导出的备份，以及包含商品、库存、单据/出入库记录的常见 JSON 结构；导入后请核对商品数量和库存。</p>',
+        '<p class="field-hint">支持本系统导出的备份，以及超凡库存导出的 JSON（商品明细 gid、单号、来源、作废状态、规格会保留）。导入后请核对商品数量和库存；作废单据只保留记录，不计入报表和账号库存。</p>',
       confirmLabel: '开始导入',
       onConfirm: function () {
         var text = String(($('#inventoryImportText') || {}).value || '').trim();
@@ -4799,7 +4945,9 @@
         setModalBusy(true);
         api('POST', '/api/admin/inventory/import', { data: text, replace: replace }).then(function (res) {
           closeModal(true);
-          toast('已导入 ' + (res.productCount || 0) + ' 个商品、' + (res.documentCount || 0) + ' 张单据');
+          toast('已导入 ' + (res.productCount || 0) + ' 个商品、' + (res.documentCount || 0) +
+            ' 张单据' + (res.voidDocumentCount ? '（含作废 ' + res.voidDocumentCount + ' 张）' : '') +
+            (res.ignoredItemCount ? '，跳过 ' + res.ignoredItemCount + ' 条未识别明细' : ''));
           loadInventory();
         }).catch(function (err) {
           if (!auth.token) return;
@@ -4923,6 +5071,9 @@
       openInventoryExportModal();
     } else if (action === 'inventory-product-add') {
       openInventoryProductModal(null);
+    } else if (action === 'inventory-product-accounts') {
+      var accountProduct = inventoryProductById(target.getAttribute('data-id'));
+      if (accountProduct) openInventoryAccountsModal(accountProduct);
     } else if (action === 'inventory-product-edit') {
       var invProduct = inventoryProductById(target.getAttribute('data-id'));
       if (invProduct) openInventoryProductModal(invProduct);

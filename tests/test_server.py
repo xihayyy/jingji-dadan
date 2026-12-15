@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -709,6 +710,34 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(body["items"], [])
 
+    def test_mall_product_can_copy_inventory_account_stock_distribution(self):
+        admin = self.admin_login()
+        product_name = "库存本上架-" + secrets.token_hex(4)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-products", {
+                "name": product_name,
+                "category": "库存本分类",
+                "priceCents": 348,
+                "unit": "个",
+                "active": True,
+                "trackStock": True,
+                "stockDistribution": [
+                    {"name": "库存账号甲", "quantity": 3},
+                    {"name": "库存账号乙", "quantity": 2},
+                    {"name": "库存账号甲", "quantity": 1},
+                ],
+            },
+            token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        item = body["item"]
+        self.assertEqual(item["name"], product_name)
+        self.assertEqual(item["priceCents"], 348)
+        self.assertTrue(item["trackStock"])
+        self.assertEqual(item["stock"], 6)
+        by_name = {row["accountName"]: row["quantity"] for row in item["stockByAccount"]}
+        self.assertEqual(by_name, {"库存账号甲": 4, "库存账号乙": 2})
+
     def test_mall_inventory_accounts_stock_sales_and_order_reservation(self):
         admin = self.admin_login()
         product_name = "库存测试商品-" + secrets.token_hex(4)
@@ -1393,6 +1422,105 @@ class ServerTest(unittest.TestCase):
         self.assertGreater(body["guestTotal"], 0)
         status, _headers, _body = self.request("GET", "/api/admin/guests")
         self.assertEqual(status, 401)
+
+    def test_admin_inventory_kcb_import_maps_gid_void_and_account_stock(self):
+        admin = self.admin_login()
+        tz = timezone(timedelta(hours=8))
+        now_local = datetime.now(tz)
+        month_ts = int(datetime(
+            now_local.year, now_local.month, 1, 12, 0, tzinfo=tz
+        ).timestamp() * 1000)
+        payload = {
+            "app": "kcb",
+            "v": 1,
+            "meta": {"name": "超凡库存", "cats": ["默认", "其他"]},
+            "goods": [
+                {
+                    "id": "g1", "name": "铂金绑", "code": "C1", "spec": "张",
+                    "cat": "其他", "unit": "个", "cost": 0, "price": 3.48,
+                    "stock": 1, "warn": 2, "note": "测试商品", "ts": month_ts,
+                },
+                {
+                    "id": "g2", "name": "黑卡", "code": "", "spec": "",
+                    "cat": "默认", "unit": "件", "cost": 1, "price": 2,
+                    "stock": 3, "warn": 0, "note": "", "ts": month_ts,
+                },
+            ],
+            "docs": [
+                {
+                    "id": "d1", "no": "CK-KCB-001", "type": "out",
+                    "items": [{"gid": "g1", "qty": 2, "price": 3.48, "from": "账号A"}],
+                    "partner": "闲鱼", "from": "账号A", "note": "出库测试",
+                    "ts": month_ts, "void": False,
+                },
+                {
+                    "id": "d2", "no": "RK-KCB-001", "type": "in",
+                    "items": [{"gid": "g1", "qty": 3, "price": 0, "from": ""}],
+                    "partner": "账号A", "from": "", "note": "",
+                    "ts": month_ts, "void": False,
+                },
+                {
+                    "id": "d3", "no": "RK-KCB-002", "type": "in",
+                    "items": [{"gid": "g2", "qty": 4, "price": 0, "from": ""}],
+                    "partner": "账号作废", "from": "", "note": "重复录入",
+                    "ts": month_ts, "void": True,
+                },
+            ],
+        }
+        status, _headers, body = self.request(
+            "POST", "/api/admin/inventory/import",
+            {"data": json.dumps(payload, ensure_ascii=False), "replace": True},
+            token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["productCount"], 2)
+        self.assertEqual(body["documentCount"], 3)
+        self.assertEqual(body["voidDocumentCount"], 1)
+        self.assertEqual(body["ignoredItemCount"], 0)
+
+        status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+        self.assertEqual(status, 200, body)
+        names = [item["name"] for item in body["products"]]
+        self.assertEqual(sorted(names), ["铂金绑", "黑卡"])
+        self.assertFalse(any("导入商品" in name for name in names))
+        g1 = next(item for item in body["products"] if item["name"] == "铂金绑")
+        self.assertEqual(g1["sku"], "C1")
+        self.assertEqual(g1["spec"], "张")
+        self.assertEqual(g1["lowStock"], 2)
+        self.assertEqual(g1["stock"], 1)
+        self.assertEqual(g1["accounts"], [{"account": "账号A", "quantity": 1}])
+        self.assertEqual(g1["accountCount"], 1)
+
+        stats = body["stats"]
+        self.assertEqual(stats["productCount"], 2)
+        self.assertEqual(stats["totalStock"], 4)
+        self.assertEqual(stats["costValueCents"], 300)
+        self.assertEqual(stats["priceValueCents"], 948)
+        self.assertEqual(stats["monthInboundDocs"], 1, "作废入库单不计入报表")
+        self.assertEqual(stats["monthOutboundDocs"], 1)
+        self.assertEqual(stats["monthOutboundCents"], 696)
+        self.assertEqual(body["reports"]["monthly"][-1]["outboundDocs"], 1)
+
+        documents = body["documents"]
+        self.assertEqual(sum(1 for doc in documents if doc["void"]), 1)
+        out_doc = next(doc for doc in documents if doc["docNo"] == "CK-KCB-001")
+        self.assertEqual(out_doc["kind"], "out")
+        self.assertEqual(out_doc["partyFrom"], "账号A")
+        self.assertEqual(out_doc["totalCents"], 696)
+        self.assertTrue(out_doc["items"][0]["affectsStock"] is False)
+        self.assertEqual(
+            out_doc["items"][0]["partyFrom"], "账号A",
+            "导入的历史单据不能再次扣减库存快照",
+        )
+
+        # 删除导入的历史单据不应改变当前库存；作废单删除也不应改变库存。
+        status, _headers, _body = self.request(
+            "DELETE", "/api/admin/inventory/documents/%d" % out_doc["id"], token=admin,
+        )
+        self.assertEqual(status, 200)
+        status, _headers, body = self.request("GET", "/api/admin/inventory", token=admin)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["stats"]["totalStock"], 4)
 
     def test_admin_inventory_book_crud_stock_import_and_isolation(self):
         admin = self.admin_login()

@@ -43,13 +43,13 @@
 
 - 主 App 安装包：[`jingji-dadan-1.8.1.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-1.8.1.apk?v=1.8.1)
   - SHA256：`612a820f34ed0426e199f967c38ce207d4a0827c088f90449dc2fbe979a717b1`
-- 管理端安装包：`jingji-dadan-admin-1.07.apk`（单独交付）
-  - 版本号 v1.07，versionCode 107，包名 `com.dafeiyu.jingjidadan.admin`
-  - SHA256：`554f8857dbe96d90ba0ce5c3314cf93a84c6dc8e58913b9d179441b87c3ba78c`（不公开放到下载目录）
+- 管理端安装包：`jingji-dadan-admin-1.08.apk`（单独交付）
+  - 版本号 v1.08，versionCode 108，包名 `com.dafeiyu.jingjidadan.admin`
+  - SHA256：`5ef28c543aed445c93f947c81778ba5e7be7837635cb4b9ef51970835481afb6`（不公开放到下载目录）
 
 主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 12，versionName 1.8.1。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
 
-1.8.1 新增站内下单链接（手续费 0%，支付由商家收款码/付款链接完成）；管理端折叠菜单、普通用户与游客分离、按用户 ID 增加当前设备注册次数；福利和公告仅站内显示，不发 QQ/163 邮件；新增按管理员隔离的库存本及导入导出。保留 1.8.0 的商品图片和收款码上传、订单通知、统一人工客服与长连接请求体修复。
+1.8.1 新增站内下单链接（手续费 0%，支付由商家收款码/付款链接完成）；管理端折叠菜单、普通用户与游客分离、按用户 ID 增加当前设备注册次数；福利和公告仅站内显示，不发 QQ/163 邮件；新增按管理员隔离的库存本及导入导出。管理端 1.08 修复超凡库存本导入映射，补齐商品规格、单号、来源、作废单与低库存阈值，支持查看每个库存商品下各账号持有数量，并支持商城上架商品时直接从库存本选择并复制各账号库存。保留 1.8.0 的商品图片和收款码上传、订单通知、统一人工客服与长连接请求体修复。
 
 iPhone / iPad 没有 iOS 安装包，使用网页版 / PWA：Safari 打开 <https://jingji-dadan.go.altare.global>，点「分享 → 添加到主屏幕」。网页版与安卓 App 登录同一账号可同步账本。
 
@@ -134,7 +134,7 @@ DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/se
 - 服务端：Python 标准库 + SQLite，同时托管网页、管理员页面和版本发布信息。
 - 构建依赖 Android SDK 平台 jar、build-tools `dx`、JDK 与 `tools/vendor` 中的 apksigner。
 
-`tools/build_apk.sh` 输出 `dist/jingji-dadan-1.8.1.apk`；`tools/build_admin_apk.sh` 输出 `dist/jingji-dadan-admin-1.07.apk`。
+`tools/build_apk.sh` 输出 `dist/jingji-dadan-1.8.1.apk`；`tools/build_admin_apk.sh` 输出 `dist/jingji-dadan-admin-1.08.apk`。
 
 ## 开源许可
 
