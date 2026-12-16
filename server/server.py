@@ -6451,11 +6451,8 @@ class Handler(BaseHTTPRequestHandler):
                 "WHERE p.active = 1 AND s.active = 1 AND s.status = 'normal' "
                 "ORDER BY CASE WHEN p.layout_order > 0 THEN 1 ELSE 0 END DESC, "
                 "p.layout_order DESC, (s.sort_order + s.recommend_weight) DESC, s.id ASC, "
-                "p.sort_order DESC, p.id DESC LIMIT 500"
+                "p.sort_order DESC, p.id DESC"
             ).fetchall()
-            if display_limit > 0:
-                # 管理端设置的展示数量只影响前台可见商品；0 表示不限制。
-                rows = rows[:display_limit]
             review_rows = DB.execute(
                 "SELECT product_id, COUNT(*) AS count, AVG(rating) AS avg "
                 "FROM mall_reviews GROUP BY product_id"
@@ -6471,13 +6468,16 @@ class Handler(BaseHTTPRequestHandler):
             }
             for row in review_rows
         }
-        items = [
+        all_items = [
             self._mall_product_item(row, stock_map=stock_map, review_map=review_map)
             for row in rows
         ]
+        # 管理端设置的首页展示数量只限制首页“热销商品”；店铺详情仍返回
+        # 该店铺全部已上架商品（下架商品在上面查询中已排除）。
+        items = all_items[:display_limit] if display_limit > 0 else all_items
         stores = []
         by_store = {}
-        for item in items:
+        for item in all_items:
             by_store.setdefault(item["storeId"], []).append(item)
         for store_row in store_rows:
             store = self._store_payload(store_row)

@@ -977,28 +977,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v2\.7/);
+    assert.match(el(d, '#meContent').textContent, /v2\.8/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v2.8',
-      name: 'v2.8',
+      tag_name: 'v2.9',
+      name: 'v2.9',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-2.8.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.8/jingji-dadan-2.8.apk'
+        name: 'jingji-dadan-2.9.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.9/jingji-dadan-2.9.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.8/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.9/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.8.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.9.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -1306,7 +1306,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '2.7');
+    assert.equal(posted.body.appVersion, '2.8');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
@@ -1337,7 +1337,7 @@ async function main() {
     const reported = calls.find((call) => call.url === '/api/risk/events');
     assert.ok(reported.body.clientId);
     assert.match(reported.body.events[0].message, /测试脚本异常/);
-    assert.equal(reported.body.events[0].appVersion, '2.7');
+    assert.equal(reported.body.events[0].appVersion, '2.8');
     dom.window.close();
   });
 
@@ -1349,7 +1349,7 @@ async function main() {
         if (call.url === '/api/guest/id') return { ok: true, publicId: '99887766' };
         if (call.url === '/api/risk/events') return { ok: true };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
-        if (call.url === '/api/version') return { version: '2.7', versionCode: 21 };
+        if (call.url === '/api/version') return { version: '2.8', versionCode: 22 };
         if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
         return {};
       });
@@ -1494,6 +1494,43 @@ async function main() {
     dom.window.close();
   });
 
+  await test('商城首页显示“热销商品”并按实际展示商品数量计数', async () => {
+    const products = [
+      { id: 301, name: '热销上星', storeId: 6, storeName: '测试店铺', priceCents: 1000, unit: '星', stock: 8, trackStock: true, active: true },
+      { id: 302, name: '热销陪练', storeId: 6, storeName: '测试店铺', priceCents: 2000, unit: '小时', stock: 4, trackStock: true, active: true },
+      { id: 303, name: '热销万战', storeId: 6, storeName: '测试店铺', priceCents: 3000, unit: '单', stock: 1, trackStock: true, active: true }
+    ];
+    const { dom, d } = createApp(null, (win) => {
+      installFetch(win, (call) => {
+        if (call.url === '/api/version') return { version: '2.8', versionCode: 22 };
+        if (call.url.startsWith('/api/announcements')) return { items: [] };
+        if (call.url === '/api/mall/catalog') {
+          return {
+            displayLimit: 2,
+            stores: [{
+              id: 6, name: '测试店铺', grade: 'official', gradeLabel: '官方自营',
+              description: '测试', productCount: 3, categories: [], products
+            }],
+            items: products.slice(0, 2)
+          };
+        }
+        return {};
+      });
+    }, 'https://dadan.local/index.html');
+    await waitFor(() => /热销上星/.test(el(d, '#mallContent').textContent));
+    const head = Array.from(d.querySelectorAll('#mallContent .mall-sub-head'))
+      .find((node) => /热销商品/.test(node.textContent));
+    assert.ok(head);
+    assert.match(head.textContent, /热销商品/);
+    assert.match(head.textContent, /2 件/);
+    assert.doesNotMatch(head.textContent, /全部商品/);
+    assert.equal(d.querySelectorAll('#mallContent .mall-product-card').length, 2);
+    click(d, '#mallContent [data-action="mall-store-open"][data-store-id="6"]');
+    await waitFor(() => d.querySelectorAll('#mallContent .mall-store-products .mall-product-card').length === 3);
+    assert.match(el(d, '.mall-store-products').textContent, /热销万战/);
+    dom.window.close();
+  });
+
   await test('商城商品卡片可打开完整详情，正式服用户按原因取消未发货订单', async () => {
     const calls = [];
     const longDescription = '第一行：详细说明。\n' + '稳定上分不掉星，'.repeat(30) + '完整说明最后一句';
@@ -1538,7 +1575,7 @@ async function main() {
       }));
       installFetch(win, (call) => {
         calls.push(call);
-        if (call.url === '/api/version') return { version: '2.7', versionCode: 21 };
+        if (call.url === '/api/version') return { version: '2.8', versionCode: 22 };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
         if (call.url.startsWith('/api/me')) {
           return { version: 0, unchanged: true, username: 'tester', publicId: '87654321' };
@@ -1845,7 +1882,7 @@ async function main() {
   await test('微信分享元信息覆盖首页、下载页和商城入口，且都带分享封面', async () => {
     ['index.html', 'open.html', 'mall.html'].forEach((name) => {
       const html = fs.readFileSync(path.join(ROOT, 'app', name), 'utf8');
-      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.jpg\?v=2\.7"/, name);
+      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.jpg\?v=2\.8"/, name);
       assert.match(html, /property="og:image:type" content="image\/jpeg"/, name);
       assert.match(html, /property="og:image:width" content="300"/, name);
       assert.match(html, /property="og:image:height" content="300"/, name);

@@ -2553,7 +2553,7 @@
           ? '展示前 ' + items.length + ' 个（上限 ' + displayLimit + '）'
           : '展示数量不限制（全部 ' + items.length + ' 个）') +
       '</span></div>' +
-      '<p class="panel-sub">这是按当前顺序生成的模拟商城列表；可点击左上角序号输入想移动到的位置。商品排版只改变展示优先级，不会修改上架状态、库存或价格。</p>' +
+      '<p class="panel-sub">这是按当前顺序生成的首页热销商品预览；可点击左上角序号输入想移动到的位置。点击店铺会展示该店全部已上架商品（未上架不展示）。商品排版只改变展示优先级，不会修改上架状态、库存或价格。</p>' +
       '<div class="layout-preview-grid">' + items.map(function (item, index) {
         var image = item.imagePath
           ? '<img src="' + esc(item.imagePath) + '" alt="' + esc(item.name) + '">'
@@ -2575,10 +2575,10 @@
     var items = productLayoutState.items;
     var html = '<p class="panel-sub">可点击序号输入数字，把商品直接移动到想展示的靠前位置，也可用「上移 / 下移」。调整后先点「预览排版」，确认效果无误再点底部「确认使用此排版」；保存后立即生效。</p>' +
       '<div class="layout-controls">' +
-        '<label class="layout-count-field"><span>商城展示数量</span>' +
+        '<label class="layout-count-field"><span>首页热销商品展示数量</span>' +
           '<input id="layoutDisplayLimit" type="number" min="0" max="500" inputmode="numeric" ' +
             'value="' + esc(productLayoutState.displayLimit || 0) + '"></label>' +
-        '<span class="field-hint">填 0 表示不限制；填 N 后商城只展示排在前 N 个的商品，不会强制全部展示。</span>' +
+        '<span class="field-hint">填 0 表示不限制；填 N 后首页热销商品只展示排在前 N 个。点击店铺仍会展示该店全部已上架商品（未上架不展示）。</span>' +
       '</div>';
     if (!items.length) {
       html += '<div class="empty-card">还没有可排版的商品。</div>';

@@ -3017,6 +3017,31 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(body["displayLimit"], 1)
         self.assertEqual(len(body["items"]), 1)
         self.assertEqual(body["items"][0]["id"], second_id)
+        # 首页只展示前 N 个，但点击店铺仍应返回该店全部已上架商品。
+        layout_store = next(
+            (row for row in body["stores"]
+             if any(product["id"] == second_id for product in row["products"])),
+            None,
+        )
+        self.assertIsNotNone(layout_store)
+        store_product_ids = {product["id"] for product in layout_store["products"]}
+        self.assertIn(second_id, store_product_ids)
+        self.assertIn(first_id, store_product_ids)
+        self.assertEqual(layout_store["productCount"], len(layout_store["products"]))
+        # 下架商品不出现在首页或店铺详情中。
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("UPDATE mall_products SET active = 0 WHERE id = ?", (first_id,))
+            conn.commit()
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        self.assertNotIn(first_id, [row["id"] for row in body["items"]])
+        layout_store = next(
+            (row for row in body["stores"]
+             if any(product["id"] == second_id for product in row["products"])),
+            None,
+        )
+        self.assertIsNotNone(layout_store)
+        self.assertNotIn(first_id, {product["id"] for product in layout_store["products"]})
         status, _headers, body = self.request(
             "POST", "/api/admin/mall-products/layout",
             {"order": [second_id, first_id], "displayLimit": -1}, token=admin,

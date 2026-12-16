@@ -44,17 +44,19 @@
 - 微信扫码进入商城：<https://jingji-dadan.go.altare.global/mall>（二维码图片：<https://jingji-dadan.go.altare.global/mall-qr.png>）
 - 管理员页面：<https://jingji-dadan.go.altare.global/admin>
 
-**当前版本：v2.7（玉城）**
+**当前版本：v2.8（玉城）**
 
-- 主 App 安装包：[`jingji-dadan-2.7.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-2.7.apk?v=2.7)
-  - SHA256：`7d5559cc5a7b9de298b7da14a221c95c097a62c39c8e9ddb5e1e349c0e82a8c4`
-- 管理端安装包：`jingji-dadan-admin-1.46.apk`（单独交付）
-  - 版本号 v1.46，versionCode 146，包名 `com.dafeiyu.jingjidadan.admin`
-  - SHA256：`0843a242fdccd9708c699f1f2e6f9d945fcbb33d672743bd3f590b74aafd28e0`（不公开放到下载目录）
+- 主 App 安装包：[`jingji-dadan-2.8.apk`](https://jingji-dadan.go.altare.global/downloads/jingji-dadan-2.8.apk?v=2.8)
+  - SHA256：`1094973296ab5e4625007cd6e82dd1aed5d49eaab1aa5d0294a60b1bf0c3b286`
+- 管理端安装包：`jingji-dadan-admin-1.47.apk`（单独交付）
+  - 版本号 v1.47，versionCode 147，包名 `com.dafeiyu.jingjidadan.admin`
+  - SHA256：`82caed70b9edcac6c93863b6b63ec25e4f8caa0f39eee2936761567db1540926`（不公开放到下载目录）
 
-主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 21，versionName 2.7，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
+主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 22，versionName 2.8，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
 
-1.46 更新：修复管理端 1.45 安装包 versionCode 与服务端发布记录不一致导致启动校验失败的问题；重新打包并升级 versionCode 到 146。
+1.47 更新：同步最新服务端发布校验配置并推送管理端新版安装包。
+
+2.8 更新：商城首页“全部商品”改名“热销商品”，商品数量按实际展示数量计算；管理端可自定义首页热销商品展示数量，点击店铺会展示该店全部已上架商品（未上架不展示）；服务端同步账本接口权限校验、普通用户隐藏账本数据、管理员禁用找回与负责人配置缺失 fail-closed；网页版保持账号密码登录与服务端会话令牌校验，不做 APK 启动校准。
 
 2.7 更新：商城商品卡片可点开查看完整详情；正式服订单支持按原因取消，选择“其他”时需填写说明；管理端添加或编辑商品可从历史分类中选择，也可新添分类；管理端新增微信 + 支付宝个人收款码本机合并功能，正式服商品详情和订单付款页展示二合一收款码。微信分享缩略图改为 300×300 JPEG 并压到 32KB 内，补齐首页和商城页的分享标题与描述，修复微信转发只显示网址或封面占位图。
 

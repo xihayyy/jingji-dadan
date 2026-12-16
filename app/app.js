@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '2.7';
+  var APP_VERSION = '2.8';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -4025,7 +4025,7 @@
           '<div class="mall-store-list">' + renderMallStoreList(visibleStores) + '</div>';
       }
       if (visibleProducts.length) {
-        html += '<div class="mall-sub-head"><h3>全部商品</h3><span>' + visibleProducts.length + ' 件</span></div>' +
+        html += '<div class="mall-sub-head"><h3>热销商品</h3><span>' + visibleProducts.length + ' 件</span></div>' +
           '<div class="mall-product-grid">' + visibleProducts.map(function (product) {
             return mallProductCardHtml(product, paused);
           }).join('') + '</div>';
@@ -5173,7 +5173,7 @@
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
     qr = publicAssetUrl(qr);
-    if (qr.indexOf('?') < 0) qr += '?v=2.7';
+    if (qr.indexOf('?') < 0) qr += '?v=2.8';
     var humanContact = String(contact.humanContact || contact.expedite || '');
     var online = contact.humanOnline !== false && supportState.humanOnline !== false;
     var html = '';

@@ -1698,8 +1698,8 @@ async function main() {
     await waitFor(() => d.querySelector('#productsArea [data-action="open-product-layout"]'));
     click(d, '#productsArea [data-action="open-product-layout"]');
     await waitFor(() => d.querySelector('#layoutDisplayLimit'));
-    assert.match(el(d, '#modalBody').textContent, /商城展示数量/);
-    assert.match(el(d, '#modalBody').textContent, /不会强制全部展示/);
+    assert.match(el(d, '#modalBody').textContent, /首页热销商品展示数量/);
+    assert.match(el(d, '#modalBody').textContent, /点击店铺仍会展示该店全部已上架商品/);
 
     const limitInput = el(d, '#layoutDisplayLimit');
     limitInput.value = '1';
