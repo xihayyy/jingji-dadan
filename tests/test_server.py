@@ -86,6 +86,14 @@ class ServerTest(unittest.TestCase):
             handle.write(base64.b64encode(cls.binary_payload).decode("ascii"))
         for name in ("mall.html", "mall-qr.png"):
             shutil.copyfile(os.path.join(ROOT, "app", name), os.path.join(cls.www, name))
+        os.makedirs(os.path.join(cls.www, "admin", "vendor"), exist_ok=True)
+        for name in ("payqr.js",):
+            shutil.copyfile(os.path.join(ROOT, "admin", name), os.path.join(cls.www, "admin", name))
+        for name in ("jsqr.min.js", "qrcode.min.js", "LICENSE-jsqr.txt", "LICENSE-qrcode.txt"):
+            shutil.copyfile(
+                os.path.join(ROOT, "admin", "vendor", name),
+                os.path.join(cls.www, "admin", "vendor", name),
+            )
         cls.db_path = os.path.join(cls.tmp.name, "ledger.db")
         cls.admin_username = "admin_test"
         cls.admin_password = "admin-secret-123"
@@ -326,6 +334,20 @@ class ServerTest(unittest.TestCase):
         for path in ("/server.py", "/ledger.db", "/../server.py", "/%2e%2e/server.py", "/missing.js"):
             status, _headers, _body = self.request("GET", path)
             self.assertEqual(status, 404, path)
+
+    def test_admin_payqr_static_assets(self):
+        cases = {
+            "/admin/payqr.js": ("application/javascript", "PayQrMerge"),
+            "/admin/vendor/jsqr.min.js": ("application/javascript", "jsQR"),
+            "/admin/vendor/qrcode.min.js": ("application/javascript", "QRCode"),
+            "/admin/vendor/LICENSE-jsqr.txt": ("text/plain", "Apache License"),
+            "/admin/vendor/LICENSE-qrcode.txt": ("text/plain", "MIT License"),
+        }
+        for path, (content_type, marker) in cases.items():
+            status, headers, body = self.request("GET", path)
+            self.assertEqual(status, 200, path)
+            self.assertIn(content_type, headers.get("Content-Type", ""), path)
+            self.assertIn(marker.encode("utf-8").lower(), body.lower(), path)
 
     # ---------- 注册 / 登录 ----------
     def test_register_validation(self):
@@ -2557,6 +2579,127 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         target = next(row for row in body["items"] if row["id"] == order2)
         self.assertEqual(target["status"], "canceled")
+
+    def test_mall_user_cancel_order_reasons_and_stock_restore(self):
+        admin = self.admin_login()
+        status, _headers, body = self.request("GET", "/api/mall/catalog")
+        self.assertEqual(status, 200, body)
+        store = body["stores"][0]
+        product_name = "取消测试商品-" + secrets.token_hex(4)
+        status, _headers, body = self.request("POST", "/api/admin/mall-products", {
+            "name": product_name, "priceCents": 1000, "unit": "件",
+            "category": "取消测试", "storeId": store["id"],
+            "trackStock": True, "stockQuantity": 5,
+            "stockAccountName": "取消测试号-" + secrets.token_hex(3), "active": True,
+        }, token=admin)
+        self.assertEqual(status, 200, body)
+        product_id = body["item"]["id"]
+        _username, token = self.make_user("mallcancel")
+        _other_name, other_token = self.make_user("mallcancelother")
+
+        def stock_left():
+            status, _headers, body = self.request("GET", "/api/admin/mall-products", token=admin)
+            self.assertEqual(status, 200, body)
+            row = next(item for item in body["items"] if item["id"] == product_id)
+            return row["stock"]
+
+        def place_order(suffix):
+            status, _headers, body = self.request("POST", "/api/mall/orders", {
+                "productId": product_id, "quantity": 1, "contact": "wx-cancel-" + suffix,
+            }, token=token)
+            self.assertEqual(status, 200, body)
+            return body["id"]
+
+        # 未登录不能取消；未付款订单不占库存，取消后也不回补。
+        unpaid_id = place_order("unpaid")
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % unpaid_id, {"reason": "不想要了"}
+        )
+        self.assertEqual(status, 401, body)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % unpaid_id, {}, token=token
+        )
+        self.assertEqual(status, 400, body)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % unpaid_id,
+            {"reason": "随便取消"}, token=token,
+        )
+        self.assertEqual(status, 400, body)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % unpaid_id,
+            {"reason": "其他", "detail": "   "}, token=token,
+        )
+        self.assertEqual(status, 400, body)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % unpaid_id,
+            {"reason": "其他", "detail": "字" * 201}, token=token,
+        )
+        self.assertEqual(status, 400, body)
+        self.assertEqual(stock_left(), 5)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % unpaid_id,
+            {"reason": "不想要了"}, token=token,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "canceled")
+        self.assertEqual(body["item"]["cancelReason"], "不想要了")
+        self.assertTrue(body["item"].get("canceledAt"))
+        self.assertEqual(stock_left(), 5)
+
+        # 已确认收款未发货的订单持有库存，取消后回补；"其他"原因会保存补充文字。
+        paid_id = place_order("paid")
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/payment-submitted" % paid_id, {}, token=token
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % paid_id,
+            {"action": "confirm_payment"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(stock_left(), 4)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % paid_id,
+            {"reason": "其他", "detail": "和朋友约好的时间变了"}, token=token,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "canceled")
+        self.assertEqual(body["item"]["cancelReason"], "其他：和朋友约好的时间变了")
+        self.assertEqual(stock_left(), 5)
+
+        # 已发货订单不能由用户直接取消，且他人不能取消别人的订单。
+        shipped_id = place_order("shipped")
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/payment-submitted" % shipped_id, {}, token=token
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % shipped_id,
+            {"action": "confirm_payment"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "POST", "/api/admin/mall-orders/%d/action" % shipped_id,
+            {"action": "ship"}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % shipped_id,
+            {"reason": "不想要了"}, token=token,
+        )
+        self.assertEqual(status, 409, body)
+        self.assertEqual(stock_left(), 4)
+        status, _headers, body = self.request(
+            "POST", "/api/mall/orders/%d/cancel" % shipped_id,
+            {"reason": "不想要了"}, token=other_token,
+        )
+        self.assertIn(status, (403, 404), body)
+
+        status, _headers, body = self.request("GET", "/api/mall/orders/mine", token=token)
+        self.assertEqual(status, 200, body)
+        canceled = next(row for row in body["items"] if row["id"] == unpaid_id)
+        self.assertEqual(canceled["cancelReason"], "不想要了")
+        self.assertTrue(canceled.get("canceledAt"))
 
     def test_mall_review_usage_heartbeat_and_product_layout(self):
         admin = self.admin_login()

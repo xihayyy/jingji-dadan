@@ -1,4 +1,4 @@
-/* 玉城 管理端 v1.44 */
+/* 玉城 管理端 v1.45 */
 (function () {
   'use strict';
 
@@ -1368,7 +1368,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.45</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、普通用户账号、反馈、认证、福利和公告。游客身份已移到独立的「游客」页面；页面每 20 秒自动刷新预警和概览。</p>' +
       '</section>' +
@@ -1562,7 +1562,7 @@
   /* ---------- 游客用户（独立 UI） ---------- */
   function guestsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.45</p>' +
         '<h1>游客用户</h1>' +
         '<p>游客不注册正式账号，只生成游客 ID。这里只查看服务器保存的游客身份、反馈次数和客服会话次数；游客本机账单不会上传，也不会显示在普通用户列表中。</p>' +
       '</section>' +
@@ -1671,7 +1671,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.45</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1790,7 +1790,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.45</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1970,7 +1970,7 @@
   function welfareShellHtml() {
     var selected = welfareState.selected;
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.45</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利只进入用户 App 内的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -2044,7 +2044,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.45</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告只在 App 内以顶部横幅和消息中心显示，不发邮件、短信或 QQ；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -2831,6 +2831,7 @@
       } else {
         editor.qrData = dataUrl;
         editor.removeQr = false;
+        clearPayQrMergeSources();
         productFileStatus(kind, '已压缩并选择');
         setProductQrPreview('<img class="modal-image-preview" src="' + esc(dataUrl) + '" alt="收款码预览">' +
           '<button class="ghost-btn sm" type="button" data-action="remove-product-qr">移除</button>');
@@ -2842,6 +2843,123 @@
       productFileStatus(kind, '');
       setError($('#modalError'), errorText(err));
     });
+  }
+
+  function setPayQrMergeNotice(text) {
+    var notice = $('#productPayQrNotice');
+    if (notice) notice.textContent = text || '';
+  }
+
+  function clearPayQrMergeSources() {
+    if (productEditor) {
+      productEditor.payQrWechat = '';
+      productEditor.payQrAlipay = '';
+    }
+    ['#productWechatQrFile', '#productAlipayQrFile'].forEach(function (selector) {
+      var input = $(selector);
+      if (input) input.value = '';
+    });
+    setPayQrMergeNotice('生成后请分别用微信、支付宝扫码核对收款方；非官方方案，平台更新可能失效，建议先小额测试。');
+  }
+
+  function productMergeQrChosen(kind, file) {
+    if (!file || !productEditor || productEditor.busy) return;
+    var helper = window.PayQrMerge;
+    if (!helper || typeof helper.mergeDataUrls !== 'function') {
+      setError($('#modalError'), '二合一收款码组件未加载，请刷新页面后重试');
+      return;
+    }
+    var editor = productEditor;
+    var label = kind === 'wechat' ? '微信' : '支付宝';
+    editor.busy = true;
+    setModalBusy(true);
+    setError($('#modalError'), '');
+    setPayQrMergeNotice('正在识别' + label + '收款码…');
+    helper.readFileAsDataUrl(file).then(function (dataUrl) {
+      return helper.decodeDataUrl(dataUrl).then(function (text) {
+        var actual = helper.detectKind(text);
+        if (actual !== kind) {
+          throw new Error('这张图片识别到的不是' + label + '收款码，请上传' + label + '个人收款码原图');
+        }
+        if (editor !== productEditor) return;
+        if (kind === 'wechat') editor.payQrWechat = dataUrl;
+        else editor.payQrAlipay = dataUrl;
+        var otherLabel = kind === 'wechat' ? '支付宝' : '微信';
+        if (!editor.payQrWechat || !editor.payQrAlipay) {
+          setPayQrMergeNotice('已识别' + label + '收款码，请继续上传' + otherLabel + '收款码完成合并。');
+          return;
+        }
+        setPayQrMergeNotice('正在合并二合一收款码…');
+        return helper.mergeDataUrls(editor.payQrWechat, editor.payQrAlipay).then(function (merged) {
+          if (editor !== productEditor) return;
+          editor.qrData = merged;
+          editor.removeQr = false;
+          productFileStatus('qr', '已生成二合一收款码（微信 + 支付宝）');
+          setProductQrPreview('<img class="modal-image-preview" src="' + esc(merged) +
+            '" alt="二合一收款码预览"><button class="ghost-btn sm" type="button" data-action="remove-product-qr">移除</button>');
+          setPayQrMergeNotice('已生成。请务必分别用微信、支付宝扫码核对收款方后再保存；平台更新可能影响识别。');
+          toast('二合一收款码已生成');
+        });
+      });
+    }).then(function () {
+      if (editor !== productEditor) return;
+      editor.busy = false;
+      setModalBusy(false);
+    }).catch(function (err) {
+      if (editor !== productEditor) return;
+      editor.busy = false;
+      setModalBusy(false);
+      if (editor.payQrWechat && editor.payQrAlipay) {
+        var notice = $('#productPayQrNotice');
+        if (notice) notice.textContent = '合并没有完成，请重新选择两张清晰的收款码原图。';
+      } else {
+        setPayQrMergeNotice('识别失败，请重新选择' + label + '收款码原图；生成后需分别用微信、支付宝扫码核对。');
+      }
+      setError($('#modalError'), errorText(err));
+    });
+  }
+
+  function productCategoryNames() {
+    var names = [];
+    var seen = {};
+    (productState.items || []).forEach(function (row) {
+      var category = String(row && row.category || '').trim();
+      if (!category || seen[category]) return;
+      seen[category] = true;
+      names.push(category);
+    });
+    return names.sort(function (a, b) { return a.localeCompare(b, 'zh-CN'); });
+  }
+
+  function productCategoryFieldHtml(item) {
+    var current = String(item && item.category || '').trim();
+    var names = productCategoryNames();
+    var existing = !!current && names.indexOf(current) >= 0;
+    var mode = current ? (existing ? current : '__new__') : '';
+    var options = '<option value="">不设置分类</option>' +
+      names.map(function (name) {
+        return '<option value="' + esc(name) + '"' + (mode === name ? ' selected' : '') + '>' +
+          esc(name) + '</option>';
+      }).join('') +
+      '<option value="__new__"' + (mode === '__new__' ? ' selected' : '') + '>＋ 新添分类</option>';
+    return '<div class="field-block compact"><span class="field-label">商品分类（可选历史分类，也可新添）</span>' +
+      '<select class="field-input" id="productCategorySelect">' + options + '</select>' +
+      '<div id="productCategoryNewWrap"' + (mode === '__new__' ? '' : ' hidden') + '>' +
+        '<input class="field-input" id="productCategory" type="text" maxlength="30" value="' +
+          esc(current) + '" placeholder="输入新分类名称，例如：排位上星 / 巅峰赛 / 陪练">' +
+      '</div></div>';
+  }
+
+  function setProductCategoryValue(value) {
+    var category = String(value || '').trim().slice(0, 30);
+    var names = productCategoryNames();
+    var select = $('#productCategorySelect');
+    var input = $('#productCategory');
+    var wrap = $('#productCategoryNewWrap');
+    var isNew = !!category && names.indexOf(category) < 0;
+    if (select) select.value = isNew ? '__new__' : category;
+    if (input) input.value = category;
+    if (wrap) wrap.hidden = !isNew;
   }
 
   function openProductModal(item) {
@@ -2861,7 +2979,8 @@
     var editing = !!item;
     productEditor = {
       id: editing ? item.id : null, imageData: '', qrData: '',
-      removeImage: false, removeQr: false, busy: false, inventorySource: null
+      removeImage: false, removeQr: false, busy: false, inventorySource: null,
+      payQrWechat: '', payQrAlipay: ''
     };
     var accounts = (productState.accounts || []).filter(function (account) { return account.active; });
     var accountSelectHtml = accounts.map(function (account, index) {
@@ -2913,8 +3032,7 @@
         inventorySourceField +
         '<label class="field-block compact"><span class="field-label">商品名称</span>' +
           '<input class="field-input" id="productName" type="text" maxlength="60" value="' + esc(item ? item.name : '') + '" placeholder="例如：排位上星 1 星"></label>' +
-        '<label class="field-block compact"><span class="field-label">商品分类（选填，用于库存分组）</span>' +
-          '<input class="field-input" id="productCategory" type="text" maxlength="30" value="' + esc(item ? item.category || '' : '') + '" placeholder="例如：排位上星 / 巅峰赛 / 陪练"></label>' +
+        productCategoryFieldHtml(item) +
         storeField +
         '<label class="field-block compact"><span class="field-label">商品说明（选填）</span>' +
           '<textarea class="field-textarea compact" id="productDescription" rows="2" maxlength="1000" placeholder="服务内容、时长、注意事项">' + esc(item ? item.description || '' : '') + '</textarea></label>' +
@@ -2947,11 +3065,22 @@
           '</div>' +
           '<p class="panel-sub">填写数量后会入库到所选账号；新账号会自动创建。不填写数量时只保存商品和库存设置。</p></div>' +
           '<div class="panel-sub" id="productInventoryStockInfo" hidden></div></div>' +
+        '<div class="payqr-merge" id="payQrMergeBox">' +
+          '<div class="payqr-merge-head"><strong>二合一收款码（微信 + 支付宝）</strong>' +
+            '<span class="field-hint">上传两张原始个人收款码，本机离线合并成一张；原图不会上传。单张收款码仍可用上方入口。</span></div>' +
+          '<div class="field-row">' +
+            '<label class="field-block compact grow"><span class="field-label">微信收款码原图</span>' +
+              '<input class="file-input" id="productWechatQrFile" type="file" accept="image/*"></label>' +
+            '<label class="field-block compact grow"><span class="field-label">支付宝收款码原图</span>' +
+              '<input class="file-input" id="productAlipayQrFile" type="file" accept="image/*"></label>' +
+          '</div>' +
+          '<p class="field-hint" id="productPayQrNotice">生成后请分别用微信、支付宝扫码核对收款方；非官方方案，平台更新可能失效，建议先小额测试。</p>' +
+        '</div>' +
         '<div class="field-grid">' +
           '<div class="field-block compact"><span class="field-label">商品图片（自动压缩）</span>' +
             '<input class="file-input" id="productImageFile" type="file" accept="image/jpeg,image/png,image/webp">' +
             '<span class="field-hint" id="productImageNotice"></span><div id="productImagePreview">' + currentImage + '</div></div>' +
-          '<div class="field-block compact"><span class="field-label">收款码（自动压缩，仅登录用户可见）</span>' +
+          '<div class="field-block compact"><span class="field-label">单张收款码（微信或支付宝，自动压缩）</span>' +
             '<input class="file-input" id="productQrFile" type="file" accept="image/jpeg,image/png,image/webp">' +
             '<span class="field-hint" id="productQrNotice"></span><div id="productQrPreview">' + currentQr + '</div></div>' +
         '</div>',
@@ -2962,6 +3091,18 @@
     if (imgInput) imgInput.addEventListener('change', function () { var file = this.files && this.files[0]; productFileChosen('image', file); this.value = ''; });
     var qrInput = $('#productQrFile');
     if (qrInput) qrInput.addEventListener('change', function () { var file = this.files && this.files[0]; productFileChosen('qr', file); this.value = ''; });
+    var wechatQrInput = $('#productWechatQrFile');
+    if (wechatQrInput) wechatQrInput.addEventListener('change', function () {
+      var file = this.files && this.files[0];
+      productMergeQrChosen('wechat', file);
+      this.value = '';
+    });
+    var alipayQrInput = $('#productAlipayQrFile');
+    if (alipayQrInput) alipayQrInput.addEventListener('change', function () {
+      var file = this.files && this.files[0];
+      productMergeQrChosen('alipay', file);
+      this.value = '';
+    });
     var stockAccount = $('#productStockAccount');
     if (stockAccount) {
       stockAccount.addEventListener('change', function () {
@@ -2980,6 +3121,23 @@
     if (inventorySource) {
       inventorySource.addEventListener('change', function () {
         applyProductInventorySource(inventorySource.value);
+      });
+    }
+    var categorySelect = $('#productCategorySelect');
+    if (categorySelect) {
+      categorySelect.addEventListener('change', function () {
+        var wrap = $('#productCategoryNewWrap');
+        var input = $('#productCategory');
+        var isNew = categorySelect.value === '__new__';
+        if (wrap) wrap.hidden = !isNew;
+        if (input) {
+          if (isNew) {
+            input.value = '';
+            try { input.focus(); } catch (err) { /* ignore */ }
+          } else {
+            input.value = categorySelect.value || '';
+          }
+        }
       });
     }
     if (editing && item.qrAvailable) {
@@ -3013,11 +3171,10 @@
       return;
     }
     var nameEl = $('#productName');
-    var categoryEl = $('#productCategory');
     var unitEl = $('#productUnit');
     var priceEl = $('#productPrice');
     if (nameEl) nameEl.value = String(inv.name || '').slice(0, 60);
-    if (categoryEl) categoryEl.value = String(inv.category || '').slice(0, 30);
+    setProductCategoryValue(inv.category || '');
     if (unitEl) unitEl.value = String(inv.unit || '件').slice(0, 8);
     if (priceEl) priceEl.value = ((Number(inv.priceCents) || 0) / 100).toFixed(2);
     var originalPriceEl = $('#productOriginalPrice');
@@ -3046,7 +3203,10 @@
     }
     var name = String(($('#productName') || {}).value || '').trim();
     var description = String(($('#productDescription') || {}).value || '').trim();
-    var category = String(($('#productCategory') || {}).value || '').trim();
+    var categoryMode = String(($('#productCategorySelect') || {}).value || '');
+    var category = categoryMode === '__new__'
+      ? String(($('#productCategory') || {}).value || '').trim()
+      : categoryMode.trim();
     var originalPriceText = String(($('#productOriginalPrice') || {}).value || '').trim();
     var priceText = String(($('#productPrice') || {}).value || '').trim();
     var unit = String(($('#productUnit') || {}).value || '件').trim() || '件';
@@ -3144,6 +3304,7 @@
   function removeProductQrFromModal() {
     productEditor.qrData = '';
     productEditor.removeQr = true;
+    clearPayQrMergeSources();
     productFileStatus('qr', '保存后移除收款码');
     setProductQrPreview('<span class="field-hint">保存后将移除收款码</span>');
   }
@@ -4334,6 +4495,7 @@
           '<span class="chip">合计 ' + esc(money(item.totalCents || 0)) + '</span></div>' +
         '<p class="feedback-content"><b>联系方式：</b>' + esc(item.contact || '未填写') +
           (item.note ? ' · <b>备注：</b>' + esc(item.note) : '') + '</p>' +
+        (item.cancelReason ? '<p class="feedback-content"><b>取消原因：</b>' + esc(item.cancelReason) + '</p>' : '') +
         (item.adminNote ? '<p class="feedback-content"><b>商家备注：</b>' + esc(item.adminNote) + '</p>' : '') +
         (item.trackingInfo ? '<p class="feedback-content"><b>发货信息：</b>' + esc(item.trackingInfo) + '</p>' : '') +
         '<p class="panel-sub">下单 ' + esc(fmtTime(item.createdAt)) +
@@ -4341,6 +4503,7 @@
           (item.paidAt ? ' · 确认收款 ' + esc(fmtTime(item.paidAt)) : '') +
           (item.shippedAt ? ' · 发货 ' + esc(fmtTime(item.shippedAt)) : '') +
           (item.autoCompleteAt && item.status === 'shipped' ? ' · 预计自动收货 ' + esc(fmtTime(item.autoCompleteAt)) : '') +
+          (item.canceledAt ? ' · 取消 ' + esc(fmtTime(item.canceledAt)) : '') +
           (item.completedAt ? ' · 完成 ' + esc(fmtTime(item.completedAt)) : '') + '</p>' +
       '</article>';
     }).join('') + '</div>';
@@ -5022,7 +5185,7 @@
 
   function inventoryShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.45</p>' +
         '<h1>库存本</h1>' +
         '<p>个人库存与出入库记录，按管理员账号隔离保存，所有管理员初始为空。支持导入超凡库存/库存本导出的 JSON 数据。</p>' +
         '<div class="form-actions inventory-hero-actions">' +

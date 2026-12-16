@@ -977,28 +977,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v2\.6/);
+    assert.match(el(d, '#meContent').textContent, /v2\.7/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v2.7',
-      name: 'v2.7',
+      tag_name: 'v2.8',
+      name: 'v2.8',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-2.7.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.7/jingji-dadan-2.7.apk'
+        name: 'jingji-dadan-2.8.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.8/jingji-dadan-2.8.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.7/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.8/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.7.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.8.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -1306,7 +1306,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '2.6');
+    assert.equal(posted.body.appVersion, '2.7');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
@@ -1337,7 +1337,7 @@ async function main() {
     const reported = calls.find((call) => call.url === '/api/risk/events');
     assert.ok(reported.body.clientId);
     assert.match(reported.body.events[0].message, /测试脚本异常/);
-    assert.equal(reported.body.events[0].appVersion, '2.6');
+    assert.equal(reported.body.events[0].appVersion, '2.7');
     dom.window.close();
   });
 
@@ -1349,7 +1349,7 @@ async function main() {
         if (call.url === '/api/guest/id') return { ok: true, publicId: '99887766' };
         if (call.url === '/api/risk/events') return { ok: true };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
-        if (call.url === '/api/version') return { version: '2.6', versionCode: 20 };
+        if (call.url === '/api/version') return { version: '2.7', versionCode: 21 };
         if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
         return {};
       });
@@ -1491,6 +1491,142 @@ async function main() {
     assert.match(el(d, '#supportTitle').textContent, /联系商家客服/);
     await waitFor(() => /店铺客服/.test(el(d, '#supportBody').textContent));
     assert.equal(d.querySelector('#supportBody [data-action="support-human"]'), null);
+    dom.window.close();
+  });
+
+  await test('商城商品卡片可打开完整详情，正式服用户按原因取消未发货订单', async () => {
+    const calls = [];
+    const longDescription = '第一行：详细说明。\n' + '稳定上分不掉星，'.repeat(30) + '完整说明最后一句';
+    const product = {
+      id: 301, name: '完整详情测试商品', storeId: 5, storeName: '星耀工作室',
+      category: '排位', priceCents: 6600, originalPriceCents: 8800, unit: '单',
+      description: longDescription, stock: 6, trackStock: true, active: true,
+      reviewAvg: 4.8, reviewCount: 12
+    };
+    const orders = [
+      {
+        id: 101, orderNo: 'DD101', product: '未付款测试单', storeId: 5, storeName: '星耀工作室',
+        status: 'unpaid', statusLabel: '未付款', quantity: 1, priceCents: 6600, totalCents: 6600,
+        contact: 'wx-test', createdAt: '2026-12-15T00:00:00Z'
+      },
+      {
+        id: 102, orderNo: 'DD102', product: '待发货测试单', storeId: 5, storeName: '星耀工作室',
+        status: 'awaiting_ship', statusLabel: '等待商家发货', quantity: 1, priceCents: 6600, totalCents: 6600,
+        contact: 'wx-test', createdAt: '2026-12-15T00:00:00Z'
+      },
+      {
+        id: 103, orderNo: 'DD103', product: '已发货测试单', storeId: 5, storeName: '星耀工作室',
+        status: 'shipped', statusLabel: '发货成功', quantity: 1, priceCents: 6600, totalCents: 6600,
+        contact: 'wx-test', createdAt: '2026-12-15T00:00:00Z'
+      },
+      {
+        id: 104, orderNo: 'DD104', product: '已完成测试单', storeId: 5, storeName: '星耀工作室',
+        status: 'completed', statusLabel: '已完成', quantity: 1, priceCents: 6600, totalCents: 6600,
+        contact: 'wx-test', createdAt: '2026-12-15T00:00:00Z', completedAt: '2026-12-16T00:00:00Z'
+      },
+      {
+        id: 105, orderNo: 'DD105', product: '已取消测试单', storeId: 5, storeName: '星耀工作室',
+        status: 'canceled', statusLabel: '已取消', quantity: 1, priceCents: 6600, totalCents: 6600,
+        contact: 'wx-test', createdAt: '2026-12-15T00:00:00Z',
+        cancelReason: '不想要了', canceledAt: '2026-12-15T01:00:00Z'
+      }
+    ];
+    const { dom, d, w } = createApp(null, (win) => {
+      win.localStorage.setItem('jingji.auth.v1', JSON.stringify({
+        token: 'test-token-0123456789abcdef0123456789',
+        username: 'tester', publicId: '87654321', role: 'user'
+      }));
+      installFetch(win, (call) => {
+        calls.push(call);
+        if (call.url === '/api/version') return { version: '2.7', versionCode: 21 };
+        if (call.url.startsWith('/api/announcements')) return { items: [] };
+        if (call.url.startsWith('/api/me')) {
+          return { version: 0, unchanged: true, username: 'tester', publicId: '87654321' };
+        }
+        if (call.url === '/api/mall/catalog') {
+          return {
+            stores: [{
+              id: 5, name: '星耀工作室', grade: 'official', gradeLabel: '官方自营',
+              description: '官方认证店铺', productCount: 1,
+              categories: [{ name: '排位', count: 1 }], products: [product]
+            }],
+            items: [product]
+          };
+        }
+        if (call.url === '/api/mall/orders/mine') return { items: orders };
+        if (call.url === '/api/mall/disputes/mine') return { items: [] };
+        const cancelMatch = call.url.match(/^\/api\/mall\/orders\/(\d+)\/cancel$/);
+        if (call.method === 'POST' && cancelMatch) {
+          const target = orders.find((row) => String(row.id) === cancelMatch[1]);
+          target.status = 'canceled';
+          target.statusLabel = '已取消';
+          target.cancelReason = call.body.reason === '其他'
+            ? '其他：' + call.body.detail
+            : call.body.reason;
+          target.canceledAt = '2026-12-15T02:00:00Z';
+          return { ok: true, item: Object.assign({}, target) };
+        }
+        return {};
+      });
+    }, 'https://dadan.local/index.html');
+    await waitFor(() => /完整详情测试商品/.test(el(d, '#mallContent').textContent));
+
+    // 点击整张商品卡片进入详情，展示完整说明而不是截断文案。
+    click(d, '.mall-product-card');
+    assert.equal(el(d, '#mallProductOverlay').classList.contains('open'), true);
+    assert.match(el(d, '#mallProductBody').textContent, /完整说明最后一句/);
+    assert.match(el(d, '#mallProductBody').textContent, /4\.8 分 · 12 条评价/);
+    click(d, '#mallProductOverlay [data-close="mallProduct"]');
+    assert.equal(el(d, '#mallProductOverlay').classList.contains('open'), false);
+
+    click(d, '#mallContent [data-action="mall-product-view"][data-id="301"]');
+    assert.equal(el(d, '#mallProductOverlay').classList.contains('open'), true);
+    assert.match(el(d, '#mallProductBody').textContent, /库存 6 单/);
+    click(d, '#mallProductOverlay [data-close="mallProduct"]');
+
+    // 只有未付款 / 等待商家发货的订单显示取消入口。
+    await waitFor(() => d.querySelectorAll('.mall-order-row').length === 5);
+    assert.equal(d.querySelectorAll('[data-action="mall-cancel-open"]').length, 2);
+    assert.match(el(d, '#mallContent').textContent, /取消原因：不想要了/);
+
+    click(d, '#mallContent [data-action="mall-cancel-open"][data-order-id="101"]');
+    assert.equal(el(d, '#mallCancelOverlay').classList.contains('open'), true);
+    assert.equal(d.querySelectorAll('#mallCancelBody input[name="mallCancelReason"]').length, 4);
+    assert.match(el(d, '#mallCancelBody').textContent, /买错\/多买\/拍错/);
+    assert.match(el(d, '#mallCancelBody').textContent, /不想要了/);
+    assert.match(el(d, '#mallCancelBody').textContent, /价格有疑问/);
+    assert.match(el(d, '#mallCancelBody').textContent, /其他/);
+
+    // 未选择原因或选择“其他”却没有写说明时都不能提交。
+    click(d, '#mallCancelBody [data-action="mall-cancel-submit"]');
+    assert.match(el(d, '#mallCancelBody').textContent, /请选择取消订单的原因/);
+    assert.equal(calls.some((call) => /\/cancel$/.test(call.url)), false);
+    const otherRadio = d.querySelector('#mallCancelBody input[name="mallCancelReason"][value="其他"]');
+    setChange(w, otherRadio, '其他');
+    assert.ok(d.querySelector('#mallCancelDetail'));
+    click(d, '#mallCancelBody [data-action="mall-cancel-submit"]');
+    assert.match(el(d, '#mallCancelBody').textContent, /请填写具体的取消原因/);
+    assert.equal(calls.some((call) => /\/cancel$/.test(call.url)), false);
+
+    setInput(w, '#mallCancelDetail', '时间安排有变化');
+    click(d, '#mallCancelBody [data-action="mall-cancel-submit"]');
+    await waitFor(() => calls.some((call) => call.url === '/api/mall/orders/101/cancel'));
+    const cancel101 = calls.find((call) => call.url === '/api/mall/orders/101/cancel');
+    assert.deepEqual(cancel101.body, { reason: '其他', detail: '时间安排有变化' });
+    await waitFor(() => !el(d, '#mallCancelOverlay').classList.contains('open'));
+    await waitFor(() => /订单已取消/.test(el(d, '#toast').textContent));
+    await waitFor(() => /取消原因：其他：时间安排有变化/.test(el(d, '#mallContent').textContent));
+
+    // 已确认收款未发货的订单也能取消，原因直接使用内置选项。
+    click(d, '#mallContent [data-action="mall-cancel-open"][data-order-id="102"]');
+    const reasonRadio = d.querySelector('#mallCancelBody input[name="mallCancelReason"][value="价格有疑问"]');
+    setChange(w, reasonRadio, '价格有疑问');
+    click(d, '#mallCancelBody [data-action="mall-cancel-submit"]');
+    await waitFor(() => calls.some((call) => call.url === '/api/mall/orders/102/cancel'));
+    const cancel102 = calls.find((call) => call.url === '/api/mall/orders/102/cancel');
+    assert.deepEqual(cancel102.body, { reason: '价格有疑问', detail: '' });
+    await waitFor(() => !el(d, '#mallCancelOverlay').classList.contains('open'));
+    await waitFor(() => /取消原因：价格有疑问/.test(el(d, '#mallContent').textContent));
     dom.window.close();
   });
 
@@ -1709,7 +1845,7 @@ async function main() {
   await test('微信分享元信息覆盖首页、下载页和商城入口，且都带分享封面', async () => {
     ['index.html', 'open.html', 'mall.html'].forEach((name) => {
       const html = fs.readFileSync(path.join(ROOT, 'app', name), 'utf8');
-      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.png\?v=2\.6"/, name);
+      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.png\?v=2\.7"/, name);
       assert.match(html, /property="og:image:width" content="600"/, name);
       assert.match(html, /property="og:image:height" content="600"/, name);
       assert.match(html, /property="og:title" content="玉城/, name);

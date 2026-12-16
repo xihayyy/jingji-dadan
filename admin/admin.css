@@ -4163,3 +4163,32 @@ body {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
+.payqr-merge {
+  margin: 10px 0 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-2, #f8f5ee);
+}
+
+.payqr-merge-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.payqr-merge-head strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.payqr-merge .field-row {
+  margin-bottom: 6px;
+}
+
+.payqr-merge .field-hint {
+  margin: 0;
+  line-height: 1.55;
+}

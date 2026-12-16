@@ -15,8 +15,8 @@
   <meta property="og:title" content="玉城 · 游戏在线下单与记账">
   <meta property="og:description" content="王者荣耀、超凡先锋在线下单，订单与代练账本分开管理。">
   <meta property="og:url" content="https://jingji-dadan.go.altare.global/">
-  <meta property="og:image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.6">
-  <meta property="og:image:secure_url" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.6">
+  <meta property="og:image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.7">
+  <meta property="og:image:secure_url" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.7">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="600">
   <meta property="og:image:height" content="600">
@@ -24,14 +24,14 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="玉城 · 游戏在线下单与记账">
   <meta name="twitter:description" content="王者荣耀、超凡先锋在线下单，订单与代练账本分开管理。">
-  <meta name="twitter:image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.6">
-  <meta itemprop="image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.6">
-  <link rel="image_src" href="https://jingji-dadan.go.altare.global/share-cover.png?v=2.6">
-  <link rel="manifest" href="manifest.webmanifest?v=2.6">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2.6">
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=2.6">
+  <meta name="twitter:image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.7">
+  <meta itemprop="image" content="https://jingji-dadan.go.altare.global/share-cover.png?v=2.7">
+  <link rel="image_src" href="https://jingji-dadan.go.altare.global/share-cover.png?v=2.7">
+  <link rel="manifest" href="manifest.webmanifest?v=2.7">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2.7">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=2.7">
   <title>玉城</title>
-  <link rel="stylesheet" href="style.css?v=2.6">
+  <link rel="stylesheet" href="style.css?v=2.7">
 </head>
 <body>
   <div id="app">
@@ -41,7 +41,7 @@
           <div class="scroll" id="ledgerScroll">
             <header class="topbar">
               <div class="brand">
-                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.6" alt=""></span>
+                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.7" alt=""></span>
                 <div class="brand-text">
                   <strong>玉城</strong>
                   <small>游戏在线下单与记账</small>
@@ -65,7 +65,7 @@
           <div class="scroll" id="mallScroll">
             <header class="topbar">
               <div class="brand">
-                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.6" alt=""></span>
+                <span class="brand-mark brand-logo" aria-hidden="true"><img src="icon-192.png?v=2.7" alt=""></span>
                 <div class="brand-text">
                   <h1>玉城</h1>
                   <small>目前支持王者 · 超凡</small>
@@ -557,6 +557,32 @@
     </section>
   </div>
 
+  <!-- 商品详情 -->
+  <div class="overlay" id="mallProductOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="mallProduct"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="mallProductTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="mallProduct">关闭</button>
+        <h2 id="mallProductTitle">商品详情</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="mallProductBody"></div>
+    </section>
+  </div>
+
+  <!-- 取消订单 -->
+  <div class="overlay" id="mallCancelOverlay" aria-hidden="true">
+    <div class="overlay-backdrop" data-close="mallCancel"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="mallCancelTitle">
+      <header class="sheet-head">
+        <button class="text-btn" type="button" data-close="mallCancel">关闭</button>
+        <h2 id="mallCancelTitle">取消订单</h2>
+        <span class="head-spacer"></span>
+      </header>
+      <div class="sheet-body" id="mallCancelBody"></div>
+    </section>
+  </div>
+
   <!-- 商城收款码 -->
   <div class="overlay" id="mallQrOverlay" aria-hidden="true">
     <div class="overlay-backdrop" data-close="mallQr"></div>
@@ -703,7 +729,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="importFile" accept=".json,application/json" hidden>
 
-  <script src="logic.js?v=2.6"></script>
-  <script src="app.js?v=2.6"></script>
+  <script src="logic.js?v=2.7"></script>
+  <script src="app.js?v=2.7"></script>
 </body>
 </html>

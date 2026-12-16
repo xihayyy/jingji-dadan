@@ -6026,3 +6026,163 @@ body {
     font-size: 15px;
   }
 }
+
+/* 商品详情弹窗 */
+.mall-product-card {
+  cursor: pointer;
+}
+.product-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.product-detail-media {
+  display: grid;
+  place-items: center;
+  min-height: 140px;
+  max-height: 300px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #f6f1e7;
+}
+.product-detail-media img {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+}
+.product-detail-media .mall-product-placeholder {
+  width: 110px;
+  height: 110px;
+  font-size: 42px;
+}
+.product-detail-tags {
+  margin: 0;
+}
+.product-detail-name {
+  margin: 0;
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1.35;
+}
+.product-detail-rating {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.product-detail-rating.muted {
+  color: var(--ink-3);
+}
+.product-detail-price {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.product-detail-price .mall-price-original {
+  margin-right: 4px;
+}
+.product-detail-price strong {
+  color: var(--brand-deep);
+  font-size: 25px;
+  line-height: 1.2;
+}
+.product-detail-price span:last-child {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.product-detail-desc {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+.product-detail-desc h4 {
+  margin: 0 0 6px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.product-detail-desc p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.product-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.product-detail-actions .primary-btn,
+.product-detail-actions .ghost-btn {
+  flex: 1 1 120px;
+}
+
+/* 取消订单 */
+.mall-cancel-order {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+.mall-cancel-order span,
+.mall-cancel-order small {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+.mall-cancel-order strong {
+  color: var(--ink);
+  font-size: 14px;
+}
+.mall-cancel-label {
+  margin: 12px 0 7px;
+}
+.mall-cancel-reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.mall-cancel-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mall-cancel-option.active {
+  border-color: var(--brand);
+  background: rgba(15, 107, 90, 0.06);
+  color: var(--brand-deep);
+}
+.mall-cancel-option input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--brand);
+}
+.mall-cancel-option span {
+  flex: 1;
+}
+.danger-btn {
+  background: linear-gradient(145deg, #d94a3d, #b83228) !important;
+  box-shadow: 0 7px 16px rgba(184, 50, 40, 0.22) !important;
+}
+.mall-order-cancel-reason {
+  color: #b83228 !important;
+}

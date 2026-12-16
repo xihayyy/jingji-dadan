@@ -554,6 +554,11 @@ STATIC_FILES = {
     "/admin/index.html": ("admin/index.html", "text/html; charset=utf-8"),
     "/admin/admin.css": ("admin/admin.css", "text/css; charset=utf-8"),
     "/admin/admin.js": ("admin/admin.js", "application/javascript; charset=utf-8"),
+    "/admin/payqr.js": ("admin/payqr.js", "application/javascript; charset=utf-8"),
+    "/admin/vendor/jsqr.min.js": ("admin/vendor/jsqr.min.js", "application/javascript; charset=utf-8"),
+    "/admin/vendor/qrcode.min.js": ("admin/vendor/qrcode.min.js", "application/javascript; charset=utf-8"),
+    "/admin/vendor/LICENSE-jsqr.txt": ("admin/vendor/LICENSE-jsqr.txt", "text/plain; charset=utf-8"),
+    "/admin/vendor/LICENSE-qrcode.txt": ("admin/vendor/LICENSE-qrcode.txt", "text/plain; charset=utf-8"),
     "/open": ("open.html", "text/html; charset=utf-8"),
     "/open.html": ("open.html", "text/html; charset=utf-8"),
     "/download": ("open.html", "text/html; charset=utf-8"),
@@ -982,6 +987,8 @@ def open_db():
         ("auto_complete_at", "ALTER TABLE mall_orders ADD COLUMN auto_complete_at INTEGER NOT NULL DEFAULT 0"),
         ("completed_at", "ALTER TABLE mall_orders ADD COLUMN completed_at INTEGER NOT NULL DEFAULT 0"),
         ("tracking_info", "ALTER TABLE mall_orders ADD COLUMN tracking_info TEXT NOT NULL DEFAULT ''"),
+        ("cancel_reason", "ALTER TABLE mall_orders ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT ''"),
+        ("canceled_at", "ALTER TABLE mall_orders ADD COLUMN canceled_at INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in mall_order_columns:
             conn.execute(statement)
@@ -2603,6 +2610,12 @@ MALL_ORDER_ACTIVE_STATUSES = ("unpaid", "awaiting_ship", "shipped")
 # 正式服下单限制：20 元及以上订单同时只允许存在 1 笔未结束订单。
 MALL_ORDER_SINGLE_LIMIT_CENTS = 2000
 AUTO_COMPLETE_SECONDS = 48 * 3600
+MALL_CANCEL_REASONS = (
+    "买错/多买/拍错",
+    "不想要了",
+    "价格有疑问",
+    "其他",
+)
 
 
 def normalize_order_status(status):
@@ -8454,6 +8467,8 @@ class Handler(BaseHTTPRequestHandler):
             "autoCompleteAt": iso_utc(safe_int(row["auto_complete_at"])) if "auto_complete_at" in row.keys() and safe_int(row["auto_complete_at"]) else "",
             "completedAt": iso_utc(safe_int(row["completed_at"])) if "completed_at" in row.keys() and safe_int(row["completed_at"]) else "",
             "trackingInfo": str(row["tracking_info"]) if "tracking_info" in row.keys() else "",
+            "cancelReason": str(row["cancel_reason"]) if "cancel_reason" in row.keys() else "",
+            "canceledAt": iso_utc(safe_int(row["canceled_at"])) if "canceled_at" in row.keys() and safe_int(row["canceled_at"]) else "",
             "payUrl": row_product_value(product_row, "pay_url"),
             "orderUrl": row_product_value(product_row, "order_url"),
             "qrAvailable": bool(row_product_value(product_row, "qr_file")),
@@ -8846,10 +8861,11 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         self._mall_order_restore_stock(order_id, now)
                         DB.execute(
-                            "UPDATE mall_orders SET status = 'canceled', completed_at = 0, "
+                            "UPDATE mall_orders SET status = 'canceled', cancel_reason = '商家取消', "
+                            "canceled_at = ?, completed_at = 0, "
                             "auto_complete_at = 0, handled_at = ?, handled_by = ?, updated_at = ? "
                             "WHERE id = ?",
-                            (now, staff["id"], now, order_id),
+                            (now, now, staff["id"], now, order_id),
                         )
                 if admin_note is not None:
                     DB.execute(
@@ -9059,6 +9075,59 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 DB.execute("ROLLBACK")
                 raise
+        self._send_json(200, {"ok": True, "item": self._mall_order_item(row)})
+
+    def _api_mall_order_cancel(self, order_id):
+        user = self._require_user()
+        if rate_limited("mall-cancel:" + str(user["id"]), 20, 3600):
+            raise ApiError(429, "取消订单太频繁，请稍后再试")
+        body = self._read_json()
+        reason = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("reason") or "")
+        ).strip()
+        detail = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(body.get("detail") or "")
+        ).strip()
+        if reason not in MALL_CANCEL_REASONS:
+            raise ApiError(400, "请选择取消订单的原因")
+        if reason == "其他":
+            if not detail:
+                raise ApiError(400, "请填写具体的取消原因")
+            if len(detail) > 200:
+                raise ApiError(400, "取消原因最多 200 个字")
+            cancel_reason = "其他：" + detail
+        else:
+            cancel_reason = reason
+        now = now_ts()
+        with DB_LOCK:
+            row = DB.execute(
+                "SELECT * FROM mall_orders WHERE id = ? AND user_id = ?",
+                (order_id, user["id"]),
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "订单不存在")
+            current = normalize_order_status(row["status"] or "unpaid")
+            if current == "canceled":
+                self._send_json(200, {"ok": True, "item": self._mall_order_item(row)})
+                return
+            if current not in ("unpaid", "awaiting_ship"):
+                raise ApiError(409, "已发货或已完成的订单不能直接取消，请申请客服介入")
+            DB.execute("BEGIN IMMEDIATE")
+            try:
+                # 仅已确认收款（等待发货）的订单持有库存，取消时按库存记录回补；
+                # 未付款订单尚未扣库存，回补函数会直接跳过。
+                self._mall_order_restore_stock(order_id, now)
+                DB.execute(
+                    "UPDATE mall_orders SET status = 'canceled', cancel_reason = ?, "
+                    "canceled_at = ?, completed_at = 0, auto_complete_at = 0, "
+                    "handled_at = ?, handled_by = ?, updated_at = ? WHERE id = ?",
+                    (cancel_reason, now, now, user["id"], now, order_id),
+                )
+                DB.execute("COMMIT")
+            except Exception:
+                DB.execute("ROLLBACK")
+                raise
+            row = DB.execute("SELECT * FROM mall_orders WHERE id = ?", (order_id,)).fetchone()
         self._send_json(200, {"ok": True, "item": self._mall_order_item(row)})
 
     # ---------- 订单争议、证据与人工客服处理时限 ----------
@@ -9440,10 +9509,11 @@ class Handler(BaseHTTPRequestHandler):
                     if current != "canceled":
                         self._mall_order_restore_stock(order["id"], now)
                         DB.execute(
-                            "UPDATE mall_orders SET status = 'canceled', completed_at = 0, "
+                            "UPDATE mall_orders SET status = 'canceled', cancel_reason = '客服处理取消', "
+                            "canceled_at = ?, completed_at = 0, "
                             "auto_complete_at = 0, handled_at = ?, handled_by = ?, updated_at = ? "
                             "WHERE id = ?",
-                            (now, admin["id"], now, order["id"]),
+                            (now, now, admin["id"], now, order["id"]),
                         )
                 elif action == "complete":
                     if current == "canceled":
@@ -11277,6 +11347,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_mall_order_payment_submitted(int(path.split("/")[4]))
             elif re.fullmatch(r"/api/mall/orders/\d+/receive", path):
                 self._api_mall_order_receive(int(path.split("/")[4]))
+            elif re.fullmatch(r"/api/mall/orders/\d+/cancel", path):
+                self._api_mall_order_cancel(int(path.split("/")[4]))
             elif re.fullmatch(r"/api/mall/orders/\d+/review", path):
                 self._api_mall_order_review(int(path.split("/")[4]))
             elif re.fullmatch(r"/api/mall/orders/\d+/disputes", path):

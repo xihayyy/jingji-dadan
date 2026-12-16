@@ -15,7 +15,7 @@ ZIPALIGN="$(command -v zipalign)"
 CLANG="$(command -v clang)"
 JAVAC_REAL="$(readlink -f "$JAVAC")"
 JAVA_HOME="$(cd "$(dirname "$JAVAC_REAL")/.." && pwd)"
-VERSION="1.44"
+VERSION="1.45"
 APK_NAME="jingji-dadan-admin-$VERSION.apk"
 PACKAGE_PATH="com/dafeiyu/jingjidadan/admin"
 

@@ -8,6 +8,7 @@ const ROOT = path.resolve(__dirname, '..');
 const HTML = fs.readFileSync(path.join(ROOT, 'admin/index.html'), 'utf8')
   .replace(/<script src="[^"]+"><\/script>/g, '');
 const LOGIC = fs.readFileSync(path.join(ROOT, 'app/logic.js'), 'utf8');
+const PAYQR = fs.readFileSync(path.join(ROOT, 'admin/payqr.js'), 'utf8');
 const ADMIN = fs.readFileSync(path.join(ROOT, 'admin/admin.js'), 'utf8');
 
 let passed = 0;
@@ -764,6 +765,7 @@ function createApp(mock) {
   w.localStorage.setItem('jingji.autoUpdate', '0');
   w.fetch = mock.fetch;
   w.eval(LOGIC);
+  w.eval(PAYQR);
   w.eval(ADMIN);
   return { dom, w, d: w.document };
 }
@@ -1474,6 +1476,131 @@ async function main() {
     assert.match(el(d, '#inventoryExportText').value, /jingji-inventory/);
     assert.ok(mock.calls.some((call) => call.method === 'GET' &&
       call.url === '/api/admin/inventory/export'));
+    dom.window.close();
+  });
+
+  await test('管理端添加商品可选择历史分类或新添分类', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="products"]');
+    await waitFor(() => d.querySelector('#productsArea [data-action="add-product"]'));
+    click(d, '#productsArea [data-action="add-product"]');
+    await waitFor(() => d.querySelector('#productCategorySelect'));
+
+    const select = el(d, '#productCategorySelect');
+    const optionValues = Array.from(select.options).map((option) => option.value);
+    assert.ok(optionValues.includes('排位上分'));
+    assert.ok(optionValues.includes('__new__'));
+    assert.equal(el(d, '#productCategoryNewWrap').hidden, true);
+
+    setInput(w, '#productName', '历史分类测试商品');
+    setInput(w, '#productPrice', '12.50');
+    select.value = '排位上分';
+    select.dispatchEvent(new w.Event('change', { bubbles: true }));
+    assert.equal(el(d, '#productCategory').value, '排位上分');
+    assert.equal(el(d, '#productCategoryNewWrap').hidden, true);
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.calls.some((call) => call.method === 'POST' &&
+      call.url === '/api/admin/mall-products'));
+    const savedHistory = mock.calls.filter((call) => call.method === 'POST' &&
+      call.url === '/api/admin/mall-products').pop();
+    assert.equal(savedHistory.body.category, '排位上分');
+    await waitFor(() => /商品已添加/.test(el(d, '#toast').textContent));
+
+    click(d, '#productsArea [data-action="add-product"]');
+    await waitFor(() => d.querySelector('#productCategorySelect'));
+    const nextSelect = el(d, '#productCategorySelect');
+    assert.ok(Array.from(nextSelect.options).some((option) => option.value === '排位上分'));
+    nextSelect.value = '__new__';
+    nextSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+    assert.equal(el(d, '#productCategoryNewWrap').hidden, false);
+    assert.equal(el(d, '#productCategory').value, '');
+    setInput(w, '#productName', '新分类测试商品');
+    setInput(w, '#productPrice', '8.00');
+    setInput(w, '#productCategory', '新添分类测试');
+    click(d, '#modalConfirm');
+    await waitFor(() => mock.calls.filter((call) => call.method === 'POST' &&
+      call.url === '/api/admin/mall-products').length === 2);
+    const savedNew = mock.calls.filter((call) => call.method === 'POST' &&
+      call.url === '/api/admin/mall-products').pop();
+    assert.equal(savedNew.body.category, '新添分类测试');
+    dom.window.close();
+  });
+
+  await test('管理端取消订单卡片显示取消原因', async () => {
+    const mock = createMock();
+    mock.shopOrders[0].status = 'canceled';
+    mock.shopOrders[0].statusLabel = '已取消';
+    mock.shopOrders[0].cancelReason = '其他：时间安排有变化';
+    mock.shopOrders[0].canceledAt = new Date().toISOString();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="orders"]');
+    await waitFor(() => d.querySelectorAll('#ordersArea .feedback-card').length === 2);
+    assert.match(el(d, '#ordersArea').textContent, /取消原因：其他：时间安排有变化/);
+    assert.match(el(d, '#ordersArea').textContent, /取消 /);
+    dom.window.close();
+  });
+
+  await test('管理端商品表单提供二合一收款码入口，并正确叠合微信和支付宝码', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    const helper = w.PayQrMerge;
+    assert.equal(helper.detectKind('wxp://f2f0abcdef'), 'wechat');
+    assert.equal(helper.detectKind('https://weixin.qq.com/r/abc'), 'wechat');
+    assert.equal(helper.detectKind('https://qr.alipay.com/fkx12345'), 'alipay');
+    assert.equal(helper.detectKind('https://alipay.com.evil.example/pay'), '');
+    assert.equal(helper.detectKind('https://example.com/pay'), '');
+
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+    click(d, '[data-view="products"]');
+    await waitFor(() => d.querySelector('#productsArea [data-action="add-product"]'));
+    click(d, '#productsArea [data-action="add-product"]');
+    await waitFor(() => d.querySelector('#productWechatQrFile'));
+    assert.ok(d.querySelector('#productAlipayQrFile'));
+    assert.match(el(d, '#productPayQrNotice').textContent, /微信、支付宝扫码核对收款方/);
+
+    // 模拟画布，验证叠合算法：支付宝码右下角清空后旋转 180° 叠到右下象限。
+    const calls = { clear: [], draw: [], translate: [], rotate: [] };
+    const originalCreate = d.createElement.bind(d);
+    const fakeCanvas = () => ({
+      width: 0,
+      height: 0,
+      getContext() {
+        return {
+          fillStyle: '',
+          fillRect() {},
+          save() {},
+          restore() {},
+          drawImage(image, ...args) { calls.draw.push(args); },
+          translate(x, y) { calls.translate.push([x, y]); },
+          rotate(angle) { calls.rotate.push(angle); },
+          clearRect(x, y, width, height) { calls.clear.push([x, y, width, height]); }
+        };
+      }
+    });
+    d.createElement = (tag) => tag === 'canvas' ? fakeCanvas() : originalCreate(tag);
+    try {
+      const merged = helper.compose({ width: 600, height: 600 }, { width: 600, height: 600 }, 720);
+      assert.equal(merged.width, 720);
+      assert.equal(merged.height, 720);
+      assert.deepEqual(calls.clear[0], [300, 450, 300, 150]);
+      assert.deepEqual(calls.translate[0], [720, 720]);
+      assert.equal(calls.rotate[0], Math.PI);
+      assert.deepEqual(calls.draw[calls.draw.length - 1], [0, 0, 360, 360]);
+    } finally {
+      d.createElement = originalCreate;
+    }
     dom.window.close();
   });
 

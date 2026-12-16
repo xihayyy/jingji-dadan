@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '2.6';
+  var APP_VERSION = '2.7';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -292,6 +292,8 @@
     pendingOrderId: '', pendingStoreId: '', pendingOrderBusy: false,
     orderProductId: null, orderProduct: null, orderBusy: false, orderError: '', orderSuccess: null,
     orderQrUrl: '', orderQrProductId: '', orderQrOrderId: '', orderQrLoading: false, orderQrError: '',
+    productDetailId: '', productDetail: null,
+    cancelOrderId: 0, cancelReason: '', cancelDetail: '', cancelBusy: false, cancelError: '',
     myOrders: [], ordersLoaded: false, loading: false, ordersError: '',
     orderActionBusy: '', orderFilter: 'all',
     qrProduct: null, qrUrl: '', qrLoading: false, qrError: '',
@@ -3779,7 +3781,7 @@
       ? '<div class="mall-product-rating">' + mallStarsHtml(product.reviewAvg, true) +
         '<span>' + esc(Number(product.reviewAvg || 0).toFixed(1)) + ' 分 · ' + esc(reviewCount) + ' 条评价</span></div>'
       : '';
-    return '<article class="mall-product-card card">' +
+    return '<article class="mall-product-card card" data-action="mall-product-view" data-id="' + esc(product.id) + '">' +
       '<div class="mall-product-media">' + image + (stockTag ? '<span class="mall-product-stock">' + stockTag + '</span>' : '') + '</div>' +
       '<div class="mall-product-main">' +
         '<h3 class="mall-product-name">' + esc(product.name) + '</h3>' +
@@ -3790,6 +3792,7 @@
           '<span class="mall-price">' + L.money(product.priceCents) + '<small>/' + esc(product.unit || '件') + '</small></span>' +
         '</div>' +
         '<div class="mall-product-actions">' +
+          '<button class="ghost-btn small-btn" type="button" data-action="mall-product-view" data-id="' + esc(product.id) + '">查看详情</button>' +
           '<button class="primary-btn small-primary" type="button" data-action="mall-order" data-id="' + esc(product.id) + '"' +
             (paused || soldOut ? ' disabled' : '') + '>' + (paused ? '暂停接单' : (soldOut ? '已售罄' : '立即下单')) + '</button>' +
         '</div>' +
@@ -3884,6 +3887,7 @@
     var canPay = status === 'unpaid';
     var canReceive = status === 'shipped';
     var canDispute = status !== 'canceled';
+    var canCancel = status === 'unpaid' || status === 'awaiting_ship';
     var dispute = mallDisputeForOrder(order.id);
     var openDispute = dispute && dispute.status === 'open';
     var busy = String(mallState.orderActionBusy || '') === String(order.id);
@@ -3905,6 +3909,9 @@
     if (canReceive) {
       actions += '<button class="primary-btn small-primary" type="button" data-action="mall-order-receive" data-order-id="' + esc(order.id) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '处理中…' : '确认收货') + '</button>';
     }
+    if (canCancel && !openDispute) {
+      actions += '<button class="ghost-btn small-btn danger-text" type="button" data-action="mall-cancel-open" data-order-id="' + esc(order.id) + '">取消订单</button>';
+    }
     if (canDispute && !openDispute) {
       actions += '<button class="ghost-btn small-btn" type="button" data-action="mall-dispute-open" data-order-id="' + esc(order.id) + '" data-product="' + esc(order.product || '') + '">申请客服介入</button>';
     }
@@ -3925,6 +3932,7 @@
     if (order.shippedAt) timeParts.push('发货 ' + shortDateTime(order.shippedAt));
     if (order.autoCompleteAt && status === 'shipped') timeParts.push('预计自动收货 ' + shortDateTime(order.autoCompleteAt));
     if (order.completedAt) timeParts.push('完成 ' + shortDateTime(order.completedAt));
+    if (order.canceledAt) timeParts.push('取消 ' + shortDateTime(order.canceledAt));
     var reviewHtml = '';
     if (order.review) {
       reviewHtml = '<div class="mall-order-review">' +
@@ -3943,6 +3951,9 @@
         '<span>' + esc(order.quantity) + ' × ' + L.money(order.priceCents || 0) + ' · 合计 ' + L.money(order.totalCents || 0) + '</span>' +
         '<span class="mall-order-contact">联系：' + esc(order.contact || '—') + '</span>' +
         (order.note ? '<span class="mall-order-contact">备注：' + esc(order.note) + '</span>' : '') +
+        (status === 'canceled' && order.cancelReason
+          ? '<span class="mall-order-contact mall-order-cancel-reason">取消原因：' + esc(order.cancelReason) + '</span>'
+          : '') +
         (order.adminNote ? '<span class="mall-order-admin-note">商家备注：' + esc(order.adminNote) + '</span>' : '') +
         (order.trackingInfo ? '<span class="mall-order-contact">发货信息：' + esc(order.trackingInfo) + '</span>' : '') +
         (status === 'shipped' ? '<span class="mall-order-contact">发货后 48 小时自动收货' + (order.autoCompleteAt ? '（' + esc(shortDateTime(order.autoCompleteAt)) + '）' : '') + '</span>' : '') +
@@ -4603,6 +4614,183 @@
     renderMallOrderOverlay();
   }
 
+  function openMallProductDetail(id) {
+    var product = mallProductById(id);
+    if (!product) { showToast('商品不存在或已下架'); return; }
+    mallState.productDetailId = String(product.id);
+    mallState.productDetail = product;
+    openOverlay('mallProduct');
+    renderMallProductDetail();
+  }
+
+  function renderMallProductDetail() {
+    if (!isOpen('mallProduct')) return;
+    var body = $('#mallProductBody');
+    if (!body) return;
+    var product = mallProductById(mallState.productDetailId) || mallState.productDetail;
+    if (!product) {
+      body.innerHTML = '<div class="mini-empty">商品已失效，请关闭后刷新商城。</div>';
+      return;
+    }
+    var service = mallServiceInfo();
+    var paused = service.acceptOrders === false || service.status === 'paused';
+    var stockTracked = !!product.trackStock;
+    var stockLeft = Math.max(0, Number(product.stock) || 0);
+    var soldOut = stockTracked && stockLeft <= 0;
+    var store = mallStoreById(product.storeId);
+    var storeName = product.storeName || (store && store.name) || '玉城商城';
+    var image = product.imagePath
+      ? '<img src="' + esc(publicAssetUrl(product.imagePath)) + '" alt="' + esc(product.name) + '" loading="lazy">'
+      : '<span class="mall-product-placeholder">玉</span>';
+    var originalPrice = Math.max(0, Number(product.originalPriceCents) || 0);
+    var originalPriceHtml = originalPrice > Number(product.priceCents || 0)
+      ? '<span class="mall-price-original">原价 ' + L.money(originalPrice) + '</span>'
+      : '';
+    var reviewCount = Math.max(0, Number(product.reviewCount) || 0);
+    var ratingHtml = reviewCount > 0
+      ? '<div class="product-detail-rating">' + mallStarsHtml(product.reviewAvg, true) +
+        '<span>' + esc(Number(product.reviewAvg || 0).toFixed(1)) + ' 分 · ' + esc(reviewCount) + ' 条评价</span></div>'
+      : '<div class="product-detail-rating muted">暂无评价</div>';
+    var stockHtml = stockTracked
+      ? '<span class="chip ' + (soldOut ? 'danger-chip' : 'brand') + '">' +
+        (soldOut ? '已售罄' : '库存 ' + stockLeft + ' ' + esc(product.unit || '件')) + '</span>'
+      : '<span class="chip muted">不限库存</span>';
+    var description = String(product.description || '').trim();
+    var disabled = paused || soldOut;
+    body.innerHTML = '<div class="product-detail">' +
+      '<div class="product-detail-media">' + image + '</div>' +
+      '<div class="chip-row product-detail-tags">' +
+        '<span class="chip">' + esc(storeName) + '</span>' +
+        (product.category ? '<span class="chip">' + esc(product.category) + '</span>' : '') +
+        stockHtml +
+      '</div>' +
+      '<h3 class="product-detail-name">' + esc(product.name) + '</h3>' +
+      ratingHtml +
+      '<div class="product-detail-price">' + originalPriceHtml +
+        '<strong>' + L.money(product.priceCents) + '</strong><span>/' + esc(product.unit || '件') + '</span></div>' +
+      '<div class="product-detail-desc"><h4>商品详情</h4><p>' +
+        (description ? esc(description) : '商家暂未填写商品说明。') + '</p></div>' +
+      (paused ? '<div class="notice-inline">商城当前暂停接单，请稍后再下单。</div>' : '') +
+      (soldOut ? '<div class="notice-inline">该商品已售罄，请稍后再来看看。</div>' : '') +
+      '<div class="product-detail-actions">' +
+        '<button class="primary-btn" type="button" data-action="mall-order" data-id="' + esc(product.id) + '"' +
+          (disabled ? ' disabled' : '') + '>' + (paused ? '暂停接单' : (soldOut ? '已售罄' : '立即下单')) + '</button>' +
+        (product.storeId
+          ? '<button class="ghost-btn" type="button" data-action="mall-contact-store" data-store-id="' +
+            esc(product.storeId) + '" data-store-name="' + esc(storeName) + '">联系商家客服</button>'
+          : '') +
+      '</div>' +
+    '</div>';
+  }
+
+  function openMallCancelOverlay(orderId) {
+    if (!isLoggedIn()) { showToast('请先登录'); return; }
+    var target = String(orderId || '');
+    var order = null;
+    (mallState.myOrders || []).forEach(function (item) {
+      if (String(item.id) === target) order = item;
+    });
+    if (!order) { showToast('找不到这个订单'); return; }
+    if (order.status !== 'unpaid' && order.status !== 'awaiting_ship') {
+      showToast(order.status === 'canceled'
+        ? '订单已经取消'
+        : '已发货或已完成的订单不能直接取消，请申请客服介入');
+      return;
+    }
+    mallState.cancelOrderId = order.id;
+    mallState.cancelReason = '';
+    mallState.cancelDetail = '';
+    mallState.cancelBusy = false;
+    mallState.cancelError = '';
+    openOverlay('mallCancel');
+    renderMallCancelOverlay();
+  }
+
+  function renderMallCancelOverlay() {
+    if (!isOpen('mallCancel')) return;
+    var body = $('#mallCancelBody');
+    if (!body) return;
+    var order = null;
+    (mallState.myOrders || []).forEach(function (item) {
+      if (String(item.id) === String(mallState.cancelOrderId)) order = item;
+    });
+    if (!order) {
+      body.innerHTML = '<div class="mini-empty">订单已失效，请关闭后重试。</div>';
+      return;
+    }
+    var reasons = ['买错/多买/拍错', '不想要了', '价格有疑问', '其他'];
+    var optionsHtml = reasons.map(function (reason) {
+      var checked = mallState.cancelReason === reason;
+      return '<label class="mall-cancel-option' + (checked ? ' active' : '') + '">' +
+        '<input type="radio" name="mallCancelReason" value="' + esc(reason) + '"' + (checked ? ' checked' : '') + '>' +
+        '<span>' + esc(reason) + '</span></label>';
+    }).join('');
+    var paid = order.status === 'awaiting_ship';
+    body.innerHTML = '<div class="mall-cancel-order">' +
+        '<span>取消订单</span><strong>' + esc(order.product || '商城商品') + '</strong>' +
+        (order.orderNo ? '<small>订单号 ' + esc(order.orderNo) + '</small>' : '') +
+      '</div>' +
+      (paid
+        ? '<div class="notice-inline">该订单已确认收款但商家尚未发货；取消后系统会回补库存，已付款项请联系商家处理退款。</div>'
+        : '<div class="notice-inline">取消后订单将关闭，不影响其他订单。</div>') +
+      '<div class="field-label mall-cancel-label">请选择取消原因（必选）</div>' +
+      '<div class="mall-cancel-reasons" role="radiogroup" aria-label="取消原因">' + optionsHtml + '</div>' +
+      (mallState.cancelReason === '其他'
+        ? '<label class="field-block"><span class="field-label">具体原因（必填，最多 200 字）</span>' +
+          '<textarea class="field-input" id="mallCancelDetail" rows="3" maxlength="200" placeholder="请说说取消订单的具体原因">' +
+          esc(mallState.cancelDetail || '') + '</textarea></label>'
+        : '') +
+      (mallState.cancelError ? '<div class="form-error" role="alert">' + esc(mallState.cancelError) + '</div>' : '') +
+      '<button class="primary-btn danger-btn" type="button" data-action="mall-cancel-submit"' +
+        (mallState.cancelBusy ? ' disabled' : '') + '>' +
+        (mallState.cancelBusy ? '正在取消…' : '确认取消订单') + '</button>';
+  }
+
+  function submitMallCancelOrder() {
+    if (mallState.cancelBusy || !mallState.cancelOrderId) return;
+    var detailEl = $('#mallCancelDetail');
+    if (detailEl) mallState.cancelDetail = String(detailEl.value || '');
+    var reason = String(mallState.cancelReason || '');
+    var detail = String(mallState.cancelDetail || '').trim();
+    if (!reason) {
+      mallState.cancelError = '请选择取消订单的原因';
+      renderMallCancelOverlay();
+      return;
+    }
+    if (reason === '其他' && !detail) {
+      mallState.cancelError = '请填写具体的取消原因';
+      renderMallCancelOverlay();
+      return;
+    }
+    if (detail.length > 200) {
+      mallState.cancelError = '取消原因最多 200 个字';
+      renderMallCancelOverlay();
+      return;
+    }
+    mallState.cancelBusy = true;
+    mallState.cancelError = '';
+    renderMallCancelOverlay();
+    apiRequest('POST', '/api/mall/orders/' + encodeURIComponent(String(mallState.cancelOrderId)) + '/cancel', {
+      reason: reason, detail: reason === '其他' ? detail : ''
+    }).then(function (res) {
+      mallState.cancelBusy = false;
+      var updated = res && res.item;
+      if (updated) {
+        mallState.myOrders = mallState.myOrders.map(function (order) {
+          return String(order.id) === String(updated.id) ? updated : order;
+        });
+      }
+      closeOverlay('mallCancel');
+      mallState.cancelOrderId = 0;
+      showToast('订单已取消');
+      return refreshMallAfterOrderAction();
+    }).catch(function (err) {
+      mallState.cancelBusy = false;
+      mallState.cancelError = apiErrorText(err);
+      renderMallCancelOverlay();
+    });
+  }
+
   function consumePendingMallOrder() {
     if (!mallState.pendingOrderId) return;
     if (!mallState.catalogLoaded) {
@@ -4716,12 +4904,12 @@
         esc(done.productId) + '" data-order-id="' + esc(done.id || '') + '">重试</button>';
     } else if (mallState.orderQrUrl) {
       inner = '<div class="mall-qr-view mall-order-qr-view"><img src="' + esc(mallState.orderQrUrl) +
-        '" alt="微信收款码"></div>';
+        '" alt="微信/支付宝收款码"></div>';
     } else {
-      inner = '<div class="mini-empty">正在读取微信收款码…</div>';
+      inner = '<div class="mini-empty">正在读取收款码…</div>';
     }
-    return '<div class="mall-pay-qr"><div class="mall-pay-qr-title">微信收款码</div>' + inner +
-      '<p class="field-hint">可扫码付款，付款后请保留订单号并点击“我已付款”。</p></div>';
+    return '<div class="mall-pay-qr"><div class="mall-pay-qr-title">微信 / 支付宝收款码</div>' + inner +
+      '<p class="field-hint">支持用微信或支付宝扫码付款；付款后请保留订单号并点击“我已付款”。</p></div>';
   }
 
   function renderMallOrderOverlay() {
@@ -4909,8 +5097,8 @@
       body.innerHTML = '<div class="form-error" role="alert">' + esc(mallState.qrError) + '</div>' +
         '<button class="ghost-btn" type="button" data-action="mall-show-qr" data-id="' + esc(product ? product.id : '') + '">重试</button>';
     } else if (mallState.qrUrl) {
-      body.innerHTML = '<div class="mall-qr-view"><img src="' + esc(mallState.qrUrl) + '" alt="' + esc(product ? product.name : '商品') + '收款码"></div>' +
-        '<p class="field-hint">付款前请核对收款方。付款完成后可在“我的订单”查看状态。</p>' +
+      body.innerHTML = '<div class="mall-qr-view"><img src="' + esc(mallState.qrUrl) + '" alt="' + esc(product ? product.name : '商品') + '微信/支付宝收款码"></div>' +
+        '<p class="field-hint">支持用微信或支付宝扫码付款。付款前请核对收款方，付款完成后可在“我的订单”查看状态。</p>' +
         '<button class="primary-btn" type="button" data-action="mall-order" data-id="' + esc(product ? product.id : '') + '">下单登记</button>';
     } else {
       body.innerHTML = '<div class="mini-empty">暂无收款码。</div>';
@@ -4985,7 +5173,7 @@
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
     qr = publicAssetUrl(qr);
-    if (qr.indexOf('?') < 0) qr += '?v=2.6';
+    if (qr.indexOf('?') < 0) qr += '?v=2.7';
     var humanContact = String(contact.humanContact || contact.expedite || '');
     var online = contact.humanOnline !== false && supportState.humanOnline !== false;
     var html = '';
@@ -6854,6 +7042,17 @@
       mallState.orderSuccess = null;
       mallState.orderError = '';
       revokeMallOrderQr();
+    } else if (name === 'mallProduct') {
+      closeOverlay('mallProduct');
+      mallState.productDetailId = '';
+      mallState.productDetail = null;
+    } else if (name === 'mallCancel') {
+      closeOverlay('mallCancel');
+      mallState.cancelOrderId = 0;
+      mallState.cancelReason = '';
+      mallState.cancelDetail = '';
+      mallState.cancelBusy = false;
+      mallState.cancelError = '';
     }
     else closeOverlay(name);
   }
@@ -6878,6 +7077,8 @@
     if (isOpen('dispute')) { handleClose('dispute'); return true; }
     if (isOpen('mallQr')) { handleClose('mallQr'); return true; }
     if (isOpen('mallReview')) { closeOverlay('mallReview'); return true; }
+    if (isOpen('mallProduct')) { handleClose('mallProduct'); return true; }
+    if (isOpen('mallCancel')) { handleClose('mallCancel'); return true; }
     if (isOpen('mallOrder')) { handleClose('mallOrder'); return true; }
     if (isOpen('record')) { requestCloseRecord(); return true; }
     if (isOpen('query')) { closeOverlay('query'); return true; }
@@ -7005,7 +7206,17 @@
       }
     }
     else if (action === 'mall-show-qr') openMallQr(trigger && trigger.getAttribute('data-id'));
-    else if (action === 'mall-order') startMallOrder(trigger && trigger.getAttribute('data-id'));
+    else if (action === 'mall-product-view') openMallProductDetail(trigger && trigger.getAttribute('data-id'));
+    else if (action === 'mall-cancel-open') openMallCancelOverlay(trigger && trigger.getAttribute('data-order-id'));
+    else if (action === 'mall-cancel-submit') submitMallCancelOrder();
+    else if (action === 'mall-order') {
+      if (isOpen('mallProduct')) {
+        closeOverlay('mallProduct');
+        mallState.productDetailId = '';
+        mallState.productDetail = null;
+      }
+      startMallOrder(trigger && trigger.getAttribute('data-id'));
+    }
     else if (action === 'mall-order-close') handleClose('mallOrder');
     else if (action === 'submit-mall-order') submitMallOrder();
     else if (action === 'open-support') openSupport();
@@ -7164,6 +7375,8 @@
     overlays.feedback = $('#feedbackOverlay');
     overlays.verification = $('#verificationOverlay');
     overlays.mallOrder = $('#mallOrderOverlay');
+    overlays.mallProduct = $('#mallProductOverlay');
+    overlays.mallCancel = $('#mallCancelOverlay');
     overlays.mallReview = $('#mallReviewOverlay');
     overlays.mallQr = $('#mallQrOverlay');
     overlays.support = $('#supportOverlay');
@@ -7179,6 +7392,23 @@
         mallState.reviewContent = event.target.value;
       }
     });
+    var mallCancelBody = $('#mallCancelBody');
+    if (mallCancelBody) {
+      mallCancelBody.addEventListener('input', function (event) {
+        if (event.target && event.target.id === 'mallCancelDetail') {
+          mallState.cancelDetail = event.target.value;
+        }
+      });
+      mallCancelBody.addEventListener('change', function (event) {
+        var target = event.target;
+        if (!target || target.name !== 'mallCancelReason') return;
+        var detailEl = $('#mallCancelDetail');
+        if (detailEl) mallState.cancelDetail = detailEl.value;
+        mallState.cancelReason = String(target.value || '');
+        mallState.cancelError = '';
+        renderMallCancelOverlay();
+      });
+    }
     var mallContent = $('#mallContent');
     if (mallContent) mallContent.addEventListener('input', function (event) {
       if (!event.target || event.target.id !== 'mallSearch') return;
