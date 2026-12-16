@@ -50,7 +50,7 @@
   - SHA256：`7d5559cc5a7b9de298b7da14a221c95c097a62c39c8e9ddb5e1e349c0e82a8c4`
 - 管理端安装包：`jingji-dadan-admin-1.45.apk`（单独交付）
   - 版本号 v1.45，versionCode 145，包名 `com.dafeiyu.jingjidadan.admin`
-  - SHA256：`d85955dda9a415bfbf9e0f8dd99e58a4746a14a1e60d18f619a402082df13212`（不公开放到下载目录）
+  - SHA256：`284e3f1d0b54fb9102afd99f2cb5785ca00a7cd10e315f76ef51697777d904a0`（不公开放到下载目录）
 
 主 App 包名 `com.dafeiyu.jingjidadan`，versionCode 21，versionName 2.7，应用名「玉城」，使用灰猫问号图标。新旧版本使用同一签名，可直接覆盖安装。管理端 APK 仅加载线上管理员页面，不包含管理员密码。
 

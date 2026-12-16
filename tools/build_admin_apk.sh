@@ -16,6 +16,7 @@ CLANG="$(command -v clang)"
 JAVAC_REAL="$(readlink -f "$JAVAC")"
 JAVA_HOME="$(cd "$(dirname "$JAVAC_REAL")/.." && pwd)"
 VERSION="1.45"
+VERSION_CODE="145"
 APK_NAME="jingji-dadan-admin-$VERSION.apk"
 PACKAGE_PATH="com/dafeiyu/jingjidadan/admin"
 
@@ -40,6 +41,11 @@ path.write_text(secrets.token_hex(32), encoding="utf-8")
 path.chmod(0o600)
 PY
   echo "已生成 admin_guard.key；请同步部署到服务端 /data/admin_guard.key"
+fi
+if ! grep -q "android:versionCode=\"$VERSION_CODE\"" "$ANDROID/AndroidManifest.xml" \
+  || ! grep -q "android:versionName=\"$VERSION\"" "$ANDROID/AndroidManifest.xml"; then
+  echo "AndroidManifest.xml 版本号与构建脚本不一致：需要 versionCode=$VERSION_CODE、versionName=$VERSION" >&2
+  exit 1
 fi
 if [[ ! "$(tr -d '[:space:]' < "$GUARD_KEY")" =~ ^[0-9a-fA-F]{64}$ ]]; then
   echo "admin_guard.key 必须是 64 位十六进制" >&2
