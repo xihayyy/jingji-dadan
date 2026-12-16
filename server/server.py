@@ -159,6 +159,33 @@ BADGE_RANKS = {
     "god": 3,
     "admin": 4,
 }
+BOOKKEEPING_BADGES = ("booster", "gold", "god")
+
+
+def can_use_bookkeeping(user):
+    """账本、统计和优惠券只能由认证打手及管理员使用，服务端必须独立判断。"""
+    if user is None:
+        return False
+    try:
+        role = str(user["role"] or "user")
+        badge = str(user["badge"] or "user")
+    except (KeyError, IndexError, TypeError):
+        return False
+    if role == "admin":
+        return True
+    return badge in BOOKKEEPING_BADGES
+
+
+def sanitize_bookkeeping_state(data):
+    """对无记账权限的账号隐藏账本数据，同时保留个人资料。"""
+    if not isinstance(data, dict):
+        return data
+    safe = dict(data)
+    for key in ("users", "coupons", "prices", "records"):
+        safe[key] = []
+    return safe
+
+
 BAN_PRESETS = (
     {"key": "risk_10m", "label": "风险管控 10分钟", "seconds": 600, "reason": "风险管控"},
     {"key": "risk_1h", "label": "风险管控 1小时", "seconds": 3600, "reason": "风险管控"},
@@ -2966,6 +2993,18 @@ def admin_owner_trusted_device(config, device):
 def verify_admin_owner_login(user, body):
     """指定负责人账号在非免验证设备上登录时，必须通过额外资料校验。"""
     config = admin_owner_guard()
+    try:
+        role = str(user["role"] or "user")
+    except (KeyError, IndexError, TypeError):
+        role = ""
+    if role == "admin" and config is None:
+        # 负责人保护配置缺失或损坏时必须拒绝管理员登录，不能静默降级为
+        # “不需要额外验证”。普通用户和商家不受影响。
+        raise ApiError(
+            503,
+            "管理员安全配置缺失，暂时禁止管理员登录，请联系服务器维护人员恢复",
+            code="admin_guard_unavailable",
+        )
     if config is None:
         return
     try:
@@ -3802,9 +3841,18 @@ class Handler(BaseHTTPRequestHandler):
         return path, parse_qs(parsed.query)
 
     def _client_ip(self):
+        # Cloudflare 会覆盖写入 CF-Connecting-IP，优先使用它，避免客户端伪造
+        # X-Forwarded-For 左端绕过登录/注册等限流。
+        cf_ip = str(self.headers.get("CF-Connecting-IP") or "").strip()
+        if cf_ip:
+            return cf_ip
         forwarded = self.headers.get("X-Forwarded-For", "")
         if forwarded:
-            return forwarded.split(",")[0].strip() or "unknown"
+            parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+            if parts:
+                # 没有 Cloudflare 头时取最右侧（离源站最近的受信代理给出的地址），
+                # 不信任客户端可以任意填写的左端。
+                return parts[-1]
         return self.client_address[0] if self.client_address else "unknown"
 
     def _enforce_app_gate(self):
@@ -4001,6 +4049,12 @@ class Handler(BaseHTTPRequestHandler):
         user = self._require_user()
         if (user["role"] or "user") != "admin":
             raise ApiError(403, "需要管理员权限")
+        if admin_owner_guard() is None:
+            raise ApiError(
+                503,
+                "管理员安全配置缺失，管理功能已暂时锁定，请联系服务器维护人员恢复",
+                code="admin_guard_unavailable",
+            )
         return user
 
     def _staff_context(self):
@@ -4008,6 +4062,12 @@ class Handler(BaseHTTPRequestHandler):
         user = self._require_user()
         role = user["role"] or "user"
         if role == "admin":
+            if admin_owner_guard() is None:
+                raise ApiError(
+                    503,
+                    "管理员安全配置缺失，管理功能已暂时锁定，请联系服务器维护人员恢复",
+                    code="admin_guard_unavailable",
+                )
             return user, "admin", 0
         if role == "merchant":
             store_id = safe_int(user["merchant_store_id"]) if "merchant_store_id" in user.keys() else 0
@@ -4346,9 +4406,14 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(429, "设备检测太频繁，请稍后再试")
         body = self._read_json()
         config = admin_owner_guard()
+        if config is None:
+            raise ApiError(
+                503,
+                "管理员安全配置缺失，暂时无法验证设备",
+                code="admin_guard_unavailable",
+            )
         trusted = False
-        if config is not None:
-            trusted = admin_owner_trusted_device(config, body.get("device"))
+        trusted = admin_owner_trusted_device(config, body.get("device"))
         self._send_json(200, {"ok": True, "trusted": bool(trusted)})
 
     def _api_app_appeal(self):
@@ -4701,7 +4766,12 @@ class Handler(BaseHTTPRequestHandler):
         if since is not None and since == version:
             payload["unchanged"] = True
         else:
-            payload["data"] = decode_stored_data(user["data_json"])
+            data = decode_stored_data(user["data_json"])
+            if not can_use_bookkeeping(user):
+                # 普通用户和商家不能读取账本、统计、优惠券等记账数据；
+                # 个人资料仍通过顶层的 username / wechatId / emails / dlId 返回。
+                data = sanitize_bookkeeping_state(data)
+            payload["data"] = data
         self._send_json(200, payload)
 
     def _api_usage_heartbeat(self):
@@ -4739,6 +4809,19 @@ class Handler(BaseHTTPRequestHandler):
         for key in ("users", "coupons", "prices", "records"):
             if not isinstance(data.get(key), list):
                 raise ApiError(400, "数据格式不对")
+        if not can_use_bookkeeping(user):
+            # 普通用户和商家仍可更新个人资料，但账本数组一律沿用数据库里的
+            # 原值，不能通过修改请求把记录、优惠券或价格写进自己的账号。
+            with DB_LOCK:
+                row = DB.execute(
+                    "SELECT data_json FROM users WHERE id = ?", (user["id"],)
+                ).fetchone()
+            existing = decode_stored_data(row["data_json"]) if row else None
+            if not isinstance(existing, dict):
+                existing = {}
+            for key in ("users", "coupons", "prices", "records"):
+                stored_list = existing.get(key)
+                data[key] = stored_list if isinstance(stored_list, list) else []
         try:
             serialized = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (TypeError, ValueError):
@@ -4847,10 +4930,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "请输入用户名和代练通ID")
             with DB_LOCK:
                 user = DB.execute(
-                    "SELECT id, username, dl_id FROM users WHERE username = ?", (username,)
+                    "SELECT id, username, dl_id, role FROM users WHERE username = ?", (username,)
                 ).fetchone()
             bound_id = str(user["dl_id"] or "").strip() if user else ""
-            if (user is None or admin_owner_protected_user(user)
+            if (user is None or str(user["role"] or "user") == "admin"
+                    or admin_owner_protected_user(user)
                     or not bound_id or not hmac.compare_digest(bound_id, dl_id)):
                 # 不区分账号不存在、未绑定和 ID 不匹配，避免被用来探测账号。
                 raise ApiError(400, "用户名或代练通ID不匹配，或账号还未绑定代练通ID")
@@ -4861,12 +4945,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "请输入微信号和已绑定的渠道邮箱")
             with DB_LOCK:
                 rows = DB.execute(
-                    "SELECT id, username, emails_json FROM users WHERE wechat_id = ? COLLATE NOCASE",
+                    "SELECT id, username, emails_json, role FROM users WHERE wechat_id = ? COLLATE NOCASE",
                     (wechat_id,),
                 ).fetchall()
             matches = [
                 row for row in rows
-                if not admin_owner_protected_user(row)
+                if str(row["role"] or "user") != "admin"
+                and not admin_owner_protected_user(row)
                 and email in parse_stored_emails(row["emails_json"])
             ]
             if len(matches) != 1:

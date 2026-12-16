@@ -263,6 +263,16 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         return username, body["token"]
 
+    def make_booster(self, prefix="booster"):
+        """注册后把测试账号设为认证打手，用于验证账本数据接口。"""
+        username, token = self.make_user(prefix)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE users SET badge = 'booster' WHERE username = ?", (username,)
+            )
+            conn.commit()
+        return username, token
+
     def admin_user_id(self, admin_token, username):
         status, _headers, body = self.request(
             "GET", "/api/admin/users?q=" + urllib.parse.quote(username),
@@ -439,7 +449,7 @@ class ServerTest(unittest.TestCase):
 
     # ---------- 数据同步 ----------
     def test_data_roundtrip_and_versioning(self):
-        _username, token = self.make_user("Sync")
+        _username, token = self.make_booster("Sync")
         status, _headers, body = self.request("GET", "/api/me", token=token)
         self.assertEqual(status, 200)
         self.assertEqual(body["version"], 0)
@@ -476,8 +486,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(body["data"]["records"]), 2)
 
     def test_data_is_isolated_between_users(self):
-        _name_a, token_a = self.make_user("Isola")
-        _name_b, token_b = self.make_user("Isolb")
+        _name_a, token_a = self.make_booster("Isola")
+        _name_b, token_b = self.make_booster("Isolb")
         data = {"users": [], "coupons": [], "prices": [], "records": [{"id": "only-a"}]}
         status, _headers, _body = self.request("PUT", "/api/data", {"data": data}, token=token_a)
         self.assertEqual(status, 200)
@@ -499,15 +509,94 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(status, 400, payload)
             self.assertIn("error", body)
 
+    def test_bookkeeping_access_is_enforced_server_side(self):
+        username, token = self.make_user("Book")
+        data = {
+            "version": 3,
+            "users": [{"id": "u1", "name": "伪造接单人"}],
+            "coupons": [{"id": "c1", "name": "伪造券", "amountCents": 100}],
+            "prices": [{"id": "p1", "name": "伪造项目", "minCents": 100, "maxCents": 200, "unit": "单"}],
+            "records": [{"id": "evil", "userId": "u1", "date": "2026-12-14", "amountCents": 9999, "feeCents": 0}],
+            "profile": {"nickname": "普通用户", "dlId": "DL-BOOK", "bio": "", "avatar": ""},
+        }
+        status, _headers, body = self.request("PUT", "/api/data", {"data": data}, token=token)
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("GET", "/api/me", token=token)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["data"]["records"], [])
+        self.assertEqual(body["data"]["coupons"], [])
+        self.assertEqual(body["data"]["prices"], [])
+        self.assertEqual(body["data"]["users"], [])
+        self.assertEqual(body["data"]["profile"]["nickname"], "普通用户")
+        self.assertEqual(body["dlId"], "DL-BOOK")
+
+        # 认证打手降级后不能再读取或覆盖原有账本；恢复认证后原数据仍在。
+        booster_name, booster_token = self.make_booster("BookKeep")
+        original = {
+            "version": 3,
+            "users": [{"id": "u1", "name": "原始接单人"}],
+            "coupons": [],
+            "prices": [],
+            "records": [{"id": "keep", "userId": "u1", "date": "2026-12-14", "amountCents": 5000, "feeCents": 500}],
+            "profile": {"nickname": "打手", "dlId": "DL-KEEP", "bio": "", "avatar": ""},
+        }
+        status, _headers, body = self.request("PUT", "/api/data", {"data": original}, token=booster_token)
+        self.assertEqual(status, 200, body)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("UPDATE users SET badge = 'user' WHERE username = ?", (booster_name,))
+            conn.commit()
+        status, _headers, body = self.request("GET", "/api/me", token=booster_token)
+        self.assertEqual(body["data"]["records"], [])
+        status, _headers, body = self.request("PUT", "/api/data", {
+            "data": dict(original, records=[{"id": "new", "userId": "u1", "amountCents": 1}])
+        }, token=booster_token)
+        self.assertEqual(status, 200, body)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("UPDATE users SET badge = 'booster' WHERE username = ?", (booster_name,))
+            conn.commit()
+        status, _headers, body = self.request("GET", "/api/me", token=booster_token)
+        self.assertEqual([item["id"] for item in body["data"]["records"]], ["keep"])
+
     def test_save_requires_token(self):
         status, _headers, _body = self.request("PUT", "/api/data", {
             "data": {"users": [], "coupons": [], "prices": [], "records": []}
         })
         self.assertEqual(status, 401)
 
+    def test_rate_limit_uses_cloudflare_and_rightmost_forwarded_for(self):
+        shared = "198.51.100.%d" % (secrets.randbelow(200) + 1)
+        payload = {"username": "nouser", "dlId": "x", "newPassword": "secret123"}
+        for i in range(20):
+            status, _headers, body = self.request(
+                "POST", "/api/forgot", payload,
+                extra_headers={"X-Forwarded-For": "203.0.113.%d, %s" % (i, shared)},
+            )
+            self.assertEqual(status, 400, body)
+        status, _headers, _body = self.request(
+            "POST", "/api/forgot", payload,
+            extra_headers={"X-Forwarded-For": "203.0.113.250, %s" % shared},
+        )
+        self.assertEqual(status, 429, "同一最右代理地址应共享限流")
+
+        cf_ip = "198.51.100.%d" % (secrets.randbelow(200) + 1)
+        for i in range(20):
+            status, _headers, body = self.request(
+                "POST", "/api/forgot", payload,
+                extra_headers={
+                    "CF-Connecting-IP": cf_ip,
+                    "X-Forwarded-For": "203.0.113.%d" % i,
+                },
+            )
+            self.assertEqual(status, 400, body)
+        status, _headers, _body = self.request(
+            "POST", "/api/forgot", payload,
+            extra_headers={"CF-Connecting-IP": cf_ip, "X-Forwarded-For": "203.0.113.250"},
+        )
+        self.assertEqual(status, 429, "Cloudflare 真实连接 IP 应优先于伪造的 XFF")
+
     # ---------- 数据压缩与个人资料 ----------
     def test_saved_data_is_compressed_and_returns_original(self):
-        _username, token = self.make_user("Zip")
+        _username, token = self.make_booster("Zip")
         data = {
             "version": 3,
             "users": [{"id": "u1", "name": "接单人A"}],
@@ -1226,6 +1315,56 @@ class ServerTest(unittest.TestCase):
         )
         self.assertEqual(status, 200, body)
 
+    def test_admin_password_recovery_is_disabled_for_all_admins(self):
+        username, _token = self.make_user("AdminReset")
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE users SET role = 'admin', badge = 'admin', dl_id = ?, "
+                "wechat_id = ?, emails_json = ? WHERE username = ?",
+                ("DL-ADMIN-RESET", "wx_admin_reset",
+                 json.dumps(["admin_reset@example.com"]), username),
+            )
+            conn.commit()
+        for payload in (
+            {"username": username, "dlId": "DL-ADMIN-RESET", "newPassword": "hijacked123"},
+            {"wechatId": "wx_admin_reset", "email": "admin_reset@example.com", "newPassword": "hijacked123"},
+        ):
+            status, _headers, body = self.request("POST", "/api/forgot", payload)
+            self.assertEqual(status, 400, (payload, body))
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": username, "password": "secret123",
+        })
+        self.assertEqual(status, 200, body)
+
+    def test_admin_login_and_apis_fail_closed_without_owner_guard(self):
+        admin = self.admin_login()
+        guard_path = os.path.join(self.tmp.name, "admin_owner_guard.json")
+        backup = guard_path + ".test-disabled"
+        os.replace(guard_path, backup)
+        try:
+            status, _headers, body = self.request("POST", "/api/login", {
+                "username": self.admin_username,
+                "password": self.admin_password,
+            })
+            self.assertEqual(status, 503, body)
+            self.assertEqual(body.get("code"), "admin_guard_unavailable")
+            status, _headers, body = self.request("GET", "/api/admin/overview", token=admin)
+            self.assertEqual(status, 503, body)
+            self.assertEqual(body.get("code"), "admin_guard_unavailable")
+            # 普通账号登录不受负责人配置影响。
+            name, _token = self.make_user("GuardPlain")
+            status, _headers, body = self.request("POST", "/api/login", {
+                "username": name, "password": "secret123",
+            })
+            self.assertEqual(status, 200, body)
+        finally:
+            os.replace(backup, guard_path)
+        status, _headers, body = self.request("POST", "/api/login", {
+            "username": self.admin_username,
+            "password": self.admin_password,
+        })
+        self.assertEqual(status, 200, body)
+
     def test_admin_endpoints_require_admin(self):
         _username, token = self.make_user("NotAdmin")
         for method, path in (
@@ -1242,7 +1381,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 401)
 
     def test_admin_can_list_inspect_reset_and_delete_users(self):
-        username, user_token = self.make_user("Manage")
+        username, user_token = self.make_booster("Manage")
         data = {
             "version": 3, "users": [], "coupons": [], "prices": [],
             "records": [
