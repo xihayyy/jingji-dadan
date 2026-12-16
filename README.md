@@ -56,7 +56,7 @@
 
 1.46 更新：修复管理端 1.45 安装包 versionCode 与服务端发布记录不一致导致启动校验失败的问题；重新打包并升级 versionCode 到 146。
 
-2.7 更新：商城商品卡片可点开查看完整详情；正式服订单支持按原因取消，选择“其他”时需填写说明；管理端添加或编辑商品可从历史分类中选择，也可新添分类；管理端新增微信 + 支付宝个人收款码本机合并功能，正式服商品详情和订单付款页展示二合一收款码。
+2.7 更新：商城商品卡片可点开查看完整详情；正式服订单支持按原因取消，选择“其他”时需填写说明；管理端添加或编辑商品可从历史分类中选择，也可新添分类；管理端新增微信 + 支付宝个人收款码本机合并功能，正式服商品详情和订单付款页展示二合一收款码。微信分享缩略图改为 300×300 JPEG 并压到 32KB 内，补齐首页和商城页的分享标题与描述，修复微信转发只显示网址或封面占位图。
 
 2.6 更新：正式服与管理端同步禁用长按文字选中和系统文字选择菜单，长按价格、账单、卡片不再弹出“换算 / 复制 / 分享 / 全选”；输入框、文本域仍可正常编辑和复制，二维码图片保留长按保存。
 
@@ -85,7 +85,7 @@ mkdir -p /tmp/dadan-data/www
 cp app/index.html app/style.css app/logic.js app/app.js \
    app/open.html app/manifest.webmanifest app/icon-192.png app/icon-512.png \
    app/apple-touch-icon.png app/robots.txt app/support-contact-qr.png \
-   app/mall.html app/mall-qr.png app/share-cover.png /tmp/dadan-data/www/
+   app/mall.html app/mall-qr.png app/share-cover.png app/share-cover.jpg /tmp/dadan-data/www/
 DATA_DIR=/tmp/dadan-data WWW_DIR=/tmp/dadan-data/www PORT=8000 python3 server/server.py
 ```
 

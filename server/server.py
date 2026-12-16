@@ -572,6 +572,7 @@ STATIC_FILES = {
     "/icon-192.png": ("icon-192.png", "image/png"),
     "/icon-512.png": ("icon-512.png", "image/png"),
     "/share-cover.png": ("share-cover.png", "image/png"),
+    "/share-cover.jpg": ("share-cover.jpg", "image/jpeg"),
     "/apple-touch-icon.png": ("icon-192.png", "image/png"),
     "/support-contact-qr.png": ("support-contact-qr.png", "image/png"),
     "/admin/support-contact-qr.png": ("support-contact-qr.png", "image/png"),

@@ -1845,11 +1845,15 @@ async function main() {
   await test('微信分享元信息覆盖首页、下载页和商城入口，且都带分享封面', async () => {
     ['index.html', 'open.html', 'mall.html'].forEach((name) => {
       const html = fs.readFileSync(path.join(ROOT, 'app', name), 'utf8');
-      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.png\?v=2\.7"/, name);
-      assert.match(html, /property="og:image:width" content="600"/, name);
-      assert.match(html, /property="og:image:height" content="600"/, name);
+      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.jpg\?v=2\.7"/, name);
+      assert.match(html, /property="og:image:type" content="image\/jpeg"/, name);
+      assert.match(html, /property="og:image:width" content="300"/, name);
+      assert.match(html, /property="og:image:height" content="300"/, name);
       assert.match(html, /property="og:title" content="玉城/, name);
+      assert.match(html, /<meta name="description" content="玉城/, name);
     });
+    const cover = fs.readFileSync(path.join(ROOT, 'app', 'share-cover.jpg'));
+    assert.ok(cover.length <= 32 * 1024, '微信分享缩略图需不超过 32KB');
   });
 
   await test('正式服长按文字不弹出系统选择菜单，输入框仍可编辑和复制', () => {

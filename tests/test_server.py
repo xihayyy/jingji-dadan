@@ -84,7 +84,7 @@ class ServerTest(unittest.TestCase):
             handle.write(base64.b64encode(cls.binary_payload).decode("ascii"))
         with open(os.path.join(binary_dir, "downloads", "test-release.apk.b64"), "w", encoding="ascii") as handle:
             handle.write(base64.b64encode(cls.binary_payload).decode("ascii"))
-        for name in ("mall.html", "mall-qr.png"):
+        for name in ("mall.html", "mall-qr.png", "share-cover.jpg"):
             shutil.copyfile(os.path.join(ROOT, "app", name), os.path.join(cls.www, name))
         os.makedirs(os.path.join(cls.www, "admin", "vendor"), exist_ok=True)
         for name in ("payqr.js",):
@@ -329,6 +329,11 @@ class ServerTest(unittest.TestCase):
         status, headers, _body = self.request("HEAD", "/")
         self.assertEqual(status, 200)
         self.assertTrue(int(headers.get("Content-Length", "0")) > 0)
+        status, headers, body = self.request("GET", "/share-cover.jpg")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/jpeg")
+        self.assertLessEqual(len(body), 32 * 1024)
+        self.assertTrue(body.startswith(b"\xff\xd8\xff"))
 
     def test_static_blocks_private_files(self):
         for path in ("/server.py", "/ledger.db", "/../server.py", "/%2e%2e/server.py", "/missing.js"):
