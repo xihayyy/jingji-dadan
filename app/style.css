@@ -45,6 +45,27 @@ body {
   margin: 0;
 }
 
+html,
+body,
+body * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+img {
+  -webkit-touch-callout: default;
+}
+
 body {
   overflow: hidden;
   background: #dde2dc;
@@ -5598,8 +5619,6 @@ body {
   color: var(--ink-3);
   word-break: break-all;
   overflow-wrap: anywhere;
-  user-select: text;
-  -webkit-user-select: text;
 }
 .mall-pay-link-row .ghost-btn {
   align-self: flex-start;

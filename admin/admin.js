@@ -1,4 +1,4 @@
-/* 玉城 管理端 v1.43 */
+/* 玉城 管理端 v1.44 */
 (function () {
   'use strict';
 
@@ -20,6 +20,7 @@
   var mallState = { tab: 'applications', apps: [], orders: [], counts: {}, seq: 0 };
   var ordersState = { status: 'all', items: [], seq: 0 };
   var riskState = { status: 'open', q: '', items: [], openCount: 0, clearedCount: 0, seq: 0 };
+  var logState = { category: '', level: '', q: '', items: [], total: 0, seq: 0, searchTimer: null };
   var alertExpanded = false;
   var disputeState = { status: 'open', items: [], seq: 0 };
   var storeState = { stores: [], merchants: [], seq: 0 };
@@ -42,7 +43,7 @@
     { id: 'users', label: '用户', defaultView: 'guests',
       views: [['guests', '游客'], ['verifications', '认证'], ['welfare', '福利'], ['announcements', '公告']] },
     { id: 'system', label: '系统', defaultView: 'risk',
-      views: [['risk', '风险预警'], ['bans', '黑名单'], ['inventory', '库存本']] }
+      views: [['risk', '风险预警'], ['bans', '黑名单'], ['inventory', '库存本'], ['logs', '操作日志']] }
   ];
   var productEditor = { id: null, imageData: '', qrData: '', removeImage: false, removeQr: false, busy: false };
   var banState = { status: 'active', items: [], counts: {}, seq: 0 };
@@ -77,6 +78,36 @@
 
   function $(selector, root) {
     return (root || document).querySelector(selector);
+  }
+
+  function blockLongPressSelectionMenu() {
+    function editableTarget(target) {
+      var node = target && target.nodeType === 1 ? target : target && target.parentElement;
+      if (!node || !node.closest) return false;
+      return !!node.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]');
+    }
+    function imageTarget(target) {
+      var node = target && target.nodeType === 1 ? target : target && target.parentElement;
+      return !!(node && node.closest && node.closest('img'));
+    }
+    function clearSelection() {
+      try {
+        var selection = window.getSelection && window.getSelection();
+        if (selection && selection.removeAllRanges) selection.removeAllRanges();
+      } catch (err) {
+        /* 忽略旧 WebView 不支持选区 API 的情况 */
+      }
+    }
+    function block(event) {
+      if (editableTarget(event.target)) return;
+      /* 保留图片长按，供保存二维码图片使用。 */
+      if (event.type === 'contextmenu' && imageTarget(event.target)) return;
+      event.preventDefault();
+      clearSelection();
+    }
+    ['contextmenu', 'selectstart', 'longpress'].forEach(function (name) {
+      document.addEventListener(name, block, true);
+    });
   }
 
   function esc(value) {
@@ -374,6 +405,7 @@
     if (next === 'support') { showSupport(); return; }
     if (next === 'orders') { showOrders(); return; }
     if (next === 'risk') { showRisk(); return; }
+    if (next === 'logs') { showLogs(); return; }
     if (next === 'disputes') { showDisputes(); return; }
     showDashboard();
   }
@@ -658,6 +690,8 @@
     mallState = { tab: 'applications', apps: [], orders: [], counts: {}, seq: 0 };
     ordersState = { status: 'all', items: [], seq: 0 };
     riskState = { status: 'open', q: '', items: [], openCount: 0, clearedCount: 0, seq: 0 };
+    window.clearTimeout(logState.searchTimer);
+    logState = { category: '', level: '', q: '', items: [], total: 0, seq: 0, searchTimer: null };
     disputeState = { status: 'open', items: [], seq: 0 };
     storeState = { stores: [], merchants: [], seq: 0 };
     productState = {
@@ -1334,7 +1368,7 @@
 
   function dashboardShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
         '<h1>服务器数据总览</h1>' +
         '<p>查看服务器负荷、普通用户账号、反馈、认证、福利和公告。游客身份已移到独立的「游客」页面；页面每 20 秒自动刷新预警和概览。</p>' +
       '</section>' +
@@ -1528,7 +1562,7 @@
   /* ---------- 游客用户（独立 UI） ---------- */
   function guestsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
         '<h1>游客用户</h1>' +
         '<p>游客不注册正式账号，只生成游客 ID。这里只查看服务器保存的游客身份、反馈次数和客服会话次数；游客本机账单不会上传，也不会显示在普通用户列表中。</p>' +
       '</section>' +
@@ -1637,7 +1671,7 @@
 
   function feedbackShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
         '<h1>反馈处理</h1>' +
         '<p>回复用户反馈；处理完成后会压缩归档，保留 ' + esc(feedbackState.retentionHours || 168) + ' 小时后自动清除。游客反馈没有账号，可通过用户留下的联系方式跟进。</p>' +
       '</section>' +
@@ -1756,7 +1790,7 @@
 
   function verificationsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
         '<h1>认证审核</h1>' +
         '<p>普通用户注册后自动获得；打手、黄金打手、战神打手和管理员需要管理员审核授权。战神 2100+，黄金 1800+，打手 1200+。</p>' +
       '</section>' +
@@ -1936,7 +1970,7 @@
   function welfareShellHtml() {
     var selected = welfareState.selected;
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
         '<h1>发送福利</h1>' +
         '<p>可以搜索用户并选择，或从账号详情页点击「发送福利」；也可以向全服务器广播。福利只进入用户 App 内的消息中心，VIP 天数会直接累加。</p>' +
       '</section>' +
@@ -2010,7 +2044,7 @@
 
   function announcementsShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
         '<h1>公告管理</h1>' +
         '<p>公告只在 App 内以顶部横幅和消息中心显示，不发邮件、短信或 QQ；设置有效期后到期自动隐藏。</p>' +
       '</section>' +
@@ -4450,6 +4484,87 @@
     }).catch(function (err) { toast(errorText(err)); });
   }
 
+  function logCategoryOptionsHtml() {
+    return [['', '全部分类'], ['管理员操作', '管理员操作'], ['登录', '登录'],
+      ['安全', '安全'], ['系统', '系统'], ['服务器', '服务器']].map(function (pair) {
+      return '<option value="' + esc(pair[0]) + '"' +
+        (logState.category === pair[0] ? ' selected' : '') + '>' + esc(pair[1]) + '</option>';
+    }).join('');
+  }
+
+  function logLevelOptionsHtml() {
+    return [['', '全部级别'], ['info', '信息'], ['warn', '警告'], ['error', '错误']].map(function (pair) {
+      return '<option value="' + esc(pair[0]) + '"' +
+        (logState.level === pair[0] ? ' selected' : '') + '>' + esc(pair[1]) + '</option>';
+    }).join('');
+  }
+
+  function showLogs() {
+    if (auth.role === 'merchant') { showOrders(); return; }
+    view = 'logs';
+    setNavActive();
+    $('#main').innerHTML = '<section class="page-head"><div><h1>操作日志</h1>' +
+      '<p>服务器记录的管理员操作、登录事件与接口异常；只保留最近 5000 条，不保存密码和请求正文。</p></div>' +
+      '<button class="ghost-btn sm" type="button" data-action="logs-refresh">刷新</button></section>' +
+      '<section class="panel">' +
+      '<div class="log-filters">' +
+      '<select class="field-input" id="logCategoryFilter" aria-label="日志分类">' + logCategoryOptionsHtml() + '</select>' +
+      '<select class="field-input" id="logLevelFilter" aria-label="日志级别">' + logLevelOptionsHtml() + '</select>' +
+      '<input class="field-input" id="logSearch" type="search" maxlength="100" placeholder="搜索操作、操作人、路径或 IP" value="' + esc(logState.q || '') + '">' +
+      '</div><div class="list-summary" id="logSummary">正在加载…</div>' +
+      '<div id="logsArea"><div class="loading-card">正在加载操作日志…</div></div></section>';
+    try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+    loadLogs();
+  }
+
+  function loadLogs() {
+    if (auth.role === 'merchant') return;
+    var seq = ++logState.seq;
+    var url = '/api/admin/operation-logs?limit=150';
+    if (logState.category) url += '&category=' + encodeURIComponent(logState.category);
+    if (logState.level) url += '&level=' + encodeURIComponent(logState.level);
+    if (logState.q) url += '&q=' + encodeURIComponent(logState.q);
+    return api('GET', url).then(function (res) {
+      if (seq !== logState.seq || view !== 'logs') return;
+      logState.items = Array.isArray(res && res.items) ? res.items : [];
+      logState.total = Number(res && res.total) || 0;
+      var summary = $('#logSummary');
+      if (summary) {
+        summary.textContent = '共 ' + logState.total + ' 条 · 显示最近 ' + logState.items.length +
+          ' 条 · 更新于 ' + fmtTime(res && res.serverTime);
+      }
+      var area = $('#logsArea');
+      if (area) area.innerHTML = logsAreaHtml();
+    }).catch(function (err) {
+      if (!auth.token || seq !== logState.seq || view !== 'logs') return;
+      var area = $('#logsArea');
+      if (area) area.innerHTML = '<div class="error-card">' + esc(errorText(err)) + '</div>';
+    });
+  }
+
+  function logsAreaHtml() {
+    var items = logState.items || [];
+    if (!items.length) return '<div class="empty-card">当前没有符合条件的操作日志。</div>';
+    return '<div class="log-list">' + items.map(function (item) {
+      var levelClass = item.level === 'error' ? 'danger-chip' :
+        (item.level === 'warn' ? 'gold' : 'brand');
+      var meta = [];
+      if (item.actor) meta.push('操作人：' + item.actor);
+      if (item.ip) meta.push('IP：' + item.ip);
+      if (Number(item.statusCode) > 0) meta.push('HTTP ' + item.statusCode);
+      return '<article class="log-row">' +
+        '<div class="log-head"><div class="chip-row">' +
+          '<span class="chip ' + levelClass + '">' + esc(item.levelLabel || item.level || '信息') + '</span>' +
+          '<span class="chip">' + esc(item.category || '系统') + '</span>' +
+          '<strong>' + esc(item.action || '') + '</strong>' +
+        '</div><time>' + esc(fmtTime(item.createdAt)) + '</time></div>' +
+        (meta.length ? '<div class="log-meta">' + esc(meta.join(' · ')) + '</div>' : '') +
+        (item.detail ? '<p class="log-detail">' + esc(item.detail) + '</p>' : '') +
+        (item.userAgent ? '<p class="log-agent">' + esc(item.userAgent) + '</p>' : '') +
+      '</article>';
+    }).join('') + '</div>';
+  }
+
   function showDisputes() {
     view = 'disputes';
     setNavActive();
@@ -4907,7 +5022,7 @@
 
   function inventoryShellHtml() {
     return '<section class="hero">' +
-        '<p class="hero-eyebrow">玉城 · 管理端 1.43</p>' +
+        '<p class="hero-eyebrow">玉城 · 管理端 1.44</p>' +
         '<h1>库存本</h1>' +
         '<p>个人库存与出入库记录，按管理员账号隔离保存，所有管理员初始为空。支持导入超凡库存/库存本导出的 JSON 数据。</p>' +
         '<div class="form-actions inventory-hero-actions">' +
@@ -5772,6 +5887,8 @@
       var riskItem = null;
       (riskState.items || []).forEach(function (r) { if (String(r.id) === String(target.getAttribute('data-id'))) riskItem = r; });
       if (riskItem) openRiskEvents(riskItem);
+    } else if (action === 'logs-refresh') {
+      loadLogs(); toast('正在刷新操作日志');
     } else if (action === 'disputes-refresh') {
       loadDisputes(); toast('正在刷新争议');
     } else if (action === 'dispute-status') {
@@ -5950,6 +6067,10 @@
         riskState.q = String(event.target.value || '').trim();
         if (riskState.searchTimer) clearTimeout(riskState.searchTimer);
         riskState.searchTimer = setTimeout(function () { loadRisk(); }, 350);
+      } else if (event.target && event.target.id === 'logSearch') {
+        logState.q = String(event.target.value || '').trim();
+        if (logState.searchTimer) clearTimeout(logState.searchTimer);
+        logState.searchTimer = setTimeout(function () { loadLogs(); }, 350);
       } else if (event.target && event.target.id === 'guestsSearch') {
         guestsState.q = String(event.target.value || '').trim();
         scheduleGuestsSearch();
@@ -6010,6 +6131,12 @@
       if (event.target.id === 'welfareBroadcast') {
         var targetBox = $('#welfareTargetBox');
         if (targetBox) targetBox.hidden = !!event.target.checked;
+      } else if (event.target.id === 'logCategoryFilter') {
+        logState.category = String(event.target.value || '');
+        loadLogs();
+      } else if (event.target.id === 'logLevelFilter') {
+        logState.level = String(event.target.value || '');
+        loadLogs();
       } else if (event.target.id === 'inventoryImportFile') {
         var importFile = event.target.files && event.target.files[0];
         if (!importFile) return;
@@ -6084,6 +6211,7 @@
   window.__adminPollOrders = pollNewOrdersForNotify;
 
   function init() {
+    blockLongPressSelectionMenu();
     bind();
     setNavOpen(window.innerWidth > 760);
     var saved = readAuth();

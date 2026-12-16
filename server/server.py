@@ -279,6 +279,93 @@ def set_setting(key, value):
         )
 
 
+OPERATION_LOG_LIMIT = 5000
+OPERATION_ACTION_RULES = (
+    (r"^/api/admin/users$", "创建用户"),
+    (r"^/api/admin/users/\d+/ban$", "封禁/解封用户"),
+    (r"^/api/admin/users/\d+/reset-password$", "重置用户密码"),
+    (r"^/api/admin/users/\d+$", "删除用户"),
+    (r"^/api/admin/app-bans/\d+/action$", "处理服务器黑名单"),
+    (r"^/api/admin/device-registration-grants$", "增加设备注册次数"),
+    (r"^/api/admin/settings$", "保存系统设置"),
+    (r"^/api/admin/feedback/\d+/reply$", "回复反馈"),
+    (r"^/api/admin/verifications/\d+/review$", "审核认证"),
+    (r"^/api/admin/welfare$", "发送福利/站内消息"),
+    (r"^/api/admin/announcements/\d+$", "删除公告"),
+    (r"^/api/admin/announcements$", "发布公告"),
+    (r"^/api/admin/risk-users/\d+/clear$", "处理风险预警"),
+    (r"^/api/admin/disputes/\d+/evidence$", "添加争议证据"),
+    (r"^/api/admin/disputes/\d+/resolve$", "处理争议"),
+    (r"^/api/admin/support/threads/\d+/reply$", "回复人工客服"),
+    (r"^/api/admin/support/threads/\d+/close$", "关闭人工客服"),
+    (r"^/api/admin/support/keywords/\d+$", "删除客服关键词"),
+    (r"^/api/admin/support/keywords$", "保存客服关键词"),
+    (r"^/api/admin/support/settings$", "保存客服设置"),
+    (r"^/api/admin/mall-applications/\d+/handle$", "处理合作入驻申请"),
+    (r"^/api/admin/mall-orders/\d+/handle$", "更新商城订单状态"),
+    (r"^/api/admin/mall-orders/\d+/action$", "处理商城订单"),
+    (r"^/api/admin/mall-products/layout$", "保存商品排版"),
+    (r"^/api/admin/mall-products/\d+$", "修改/删除商城商品"),
+    (r"^/api/admin/mall-products$", "新增商城商品"),
+    (r"^/api/admin/mall-stores/\d+/moderation$", "店铺限制/封禁"),
+    (r"^/api/admin/mall-stores/\d+$", "修改/删除店铺"),
+    (r"^/api/admin/mall-stores$", "新增店铺"),
+    (r"^/api/admin/merchants$", "创建商家账号"),
+    (r"^/api/admin/mall-service$", "修改商城营业状态"),
+    (r"^/api/admin/mall-stock/accounts/\d+$", "修改/删除库存账号"),
+    (r"^/api/admin/mall-stock/accounts$", "新增库存账号"),
+    (r"^/api/admin/mall-stock/adjust$", "调整库存"),
+    (r"^/api/admin/mall-stock/import$", "导入库存"),
+    (r"^/api/admin/inventory/products/\d+$", "修改/删除库存本商品"),
+    (r"^/api/admin/inventory/products$", "新增库存本商品"),
+    (r"^/api/admin/inventory/documents/\d+$", "删除库存本单据"),
+    (r"^/api/admin/inventory/documents$", "新增库存本单据"),
+    (r"^/api/admin/inventory/import$", "导入库存本数据"),
+    (r"^/api/admin/alerts/read$", "标记预警已读"),
+)
+
+
+def operation_action_label(method, path):
+    for pattern, label in OPERATION_ACTION_RULES:
+        if re.match(pattern, path):
+            return label
+    return ("%s %s" % (method, path)).strip()
+
+
+def write_operation_log(level, category, action, actor="", actor_id=None,
+                        target="", detail="", ip="", user_agent="", status_code=0):
+    """写入管理端可查看的服务器操作日志；不保存请求体和任何密码。"""
+    if DB is None:
+        return
+    try:
+        with DB_LOCK:
+            DB.execute(
+                "INSERT INTO operation_logs "
+                "(created_at, level, category, action, actor, actor_id, target, detail, ip, user_agent, status_code) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    now_ts(),
+                    str(level or "info")[:16],
+                    str(category or "系统")[:32],
+                    str(action or "")[:120],
+                    str(actor or "")[:80],
+                    int(actor_id) if actor_id not in (None, "") else None,
+                    str(target or "")[:240],
+                    str(detail or "")[:1200],
+                    str(ip or "")[:80],
+                    str(user_agent or "")[:240],
+                    safe_int(status_code),
+                ),
+            )
+            DB.execute(
+                "DELETE FROM operation_logs WHERE id <= COALESCE("
+                "(SELECT id FROM operation_logs ORDER BY id DESC LIMIT 1 OFFSET ?), 0)",
+                (OPERATION_LOG_LIMIT,),
+            )
+    except Exception:
+        traceback.print_exc()
+
+
 def device_registration_limit():
     try:
         value = int(get_setting("device_registration_limit", str(DEFAULT_DEVICE_LIMIT)))
@@ -1205,6 +1292,24 @@ def open_db():
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS operation_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at INTEGER NOT NULL,
+            level TEXT NOT NULL DEFAULT 'info',
+            category TEXT NOT NULL DEFAULT '系统',
+            action TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL DEFAULT '',
+            actor_id INTEGER,
+            target TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            ip TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '',
+            status_code INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_users_device_hash ON users(device_hash)")
@@ -1254,6 +1359,9 @@ def open_db():
     conn.execute("CREATE INDEX IF NOT EXISTS idx_support_threads_scope ON support_threads(scope, store_id, status, updated_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_risk_events_subject ON risk_events(subject_key, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_risk_users_status ON risk_users(status, risk_score DESC, last_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_operation_logs_created ON operation_logs(id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_operation_logs_category ON operation_logs(category, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_operation_logs_level ON operation_logs(level, id DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_mall_stores_sort ON mall_stores(active, sort_order DESC, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_mall_stores_catalog ON mall_stores(status, active, sort_order DESC, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_mall_products_store ON mall_products(store_id, active, sort_order, id)")
@@ -3568,6 +3676,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send_bytes(status, body, "application/json; charset=utf-8", cache="no-store")
 
     def _dispatch(self, function):
+        audit = {
+            "method": str(self.command or "GET").upper(),
+            "path": unquote(urlparse(self.path).path or "/"),
+            "status": 200,
+            "error": "",
+        }
         try:
             self._body_consumed = False
             self._raw_body = None
@@ -3575,6 +3689,8 @@ class Handler(BaseHTTPRequestHandler):
             self._enforce_admin_app_gate()
             function()
         except ApiError as err:
+            audit["status"] = err.status
+            audit["error"] = err.message
             if err.status == 404:
                 try:
                     note_unknown_request(self._client_ip(), self.path.split("?", 1)[0])
@@ -3587,7 +3703,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(err.status, payload)
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except Exception:
+        except Exception as err:
+            audit["status"] = 500
+            audit["error"] = "服务器内部错误"
             traceback.print_exc()
             try:
                 self._send_json(500, {"error": "服务器暂时出错，请稍后再试"})
@@ -3597,6 +3715,47 @@ class Handler(BaseHTTPRequestHandler):
             # HTTP/1.1 长连接下，未读取的请求体会残留到连接缓冲区，
             # 污染下一次请求行（例如 "{}POST /api/..."），让后续请求直接失败。
             self._drain_request_body()
+            self._audit_request(audit)
+
+    def _audit_request(self, audit):
+        """记录管理员写操作和服务器异常，供管理端“操作日志”查看。"""
+        path = str(audit.get("path") or "")
+        method = str(audit.get("method") or "GET").upper()
+        status = safe_int(audit.get("status") or 200)
+        error = str(audit.get("error") or "")
+        ip = self._client_ip()
+        user_agent = self.headers.get("User-Agent", "")
+        try:
+            user = self._current_user()
+        except Exception:
+            user = None
+        is_admin = bool(user is not None and str(user["role"] or "user") == "admin")
+        skip_actions = ("/api/admin/owner-device-check", "/api/admin/alerts/read")
+        is_admin_write = (
+            path.startswith("/api/admin/")
+            and method in ("POST", "PUT", "DELETE")
+            and path not in skip_actions
+        )
+        try:
+            if is_admin_write and is_admin:
+                level = "info" if status < 400 else ("warn" if status < 500 else "error")
+                detail = "%s %s" % (method, path)
+                if error:
+                    detail += " · " + error[:200]
+                write_operation_log(
+                    level, "管理员操作", operation_action_label(method, path),
+                    actor=str(user["username"] or ""), actor_id=user["id"],
+                    target=path, detail=detail, ip=ip,
+                    user_agent=user_agent, status_code=status,
+                )
+            elif status >= 500:
+                write_operation_log(
+                    "error", "服务器", "接口异常", target=path,
+                    detail=("%s %s" % (method, path)) + (" · " + error[:200] if error else ""),
+                    ip=ip, user_agent=user_agent, status_code=status,
+                )
+        except Exception:
+            traceback.print_exc()
 
     def _drain_request_body(self):
         if getattr(self, "_body_consumed", False):
@@ -4396,15 +4555,32 @@ class Handler(BaseHTTPRequestHandler):
         if user is None:
             # 用一个固定的假哈希做一次运算，避免通过响应时间判断用户名是否存在。
             hash_password("wrong-password-placeholder", "0" * 32)
+            if portal == "admin":
+                write_operation_log(
+                    "warn", "安全", "管理员登录失败", actor=username,
+                    detail="用户名或密码错误", ip=self._client_ip(),
+                    user_agent=self.headers.get("User-Agent", ""),
+                )
             raise ApiError(401, "用户名或密码不对")
         candidate = hash_password(password, user["salt"])
         if not hmac.compare_digest(candidate, user["pass_hash"]):
+            if portal == "admin":
+                write_operation_log(
+                    "warn", "安全", "管理员登录失败", actor=username,
+                    detail="用户名或密码错误", ip=self._client_ip(),
+                    user_agent=self.headers.get("User-Agent", ""),
+                )
             raise ApiError(401, "用户名或密码不对")
         blocked = ban_error(user)
         if blocked is not None:
             raise blocked
         role = user["role"] or "user"
         if portal == "admin" and role != "admin":
+            write_operation_log(
+                "warn", "安全", "管理员登录被拒绝", actor=username,
+                detail="该账号不是管理员", ip=self._client_ip(),
+                user_agent=self.headers.get("User-Agent", ""),
+            )
             raise ApiError(403, "该账号不是管理员，请选择商家入口或个人账号登录")
         if portal == "merchant" and role != "merchant":
             raise ApiError(403, "该账号不是商家账号，请选择正确入口")
@@ -4432,6 +4608,18 @@ class Handler(BaseHTTPRequestHandler):
             token = create_session(user["id"])
         owner_config = admin_owner_guard()
         display_name = admin_owner_display_name(owner_config, stored_name)
+        if role == "admin":
+            write_operation_log(
+                "info", "登录", "管理员登录成功", actor=str(display_name or stored_name),
+                actor_id=user["id"], detail="管理端登录", ip=self._client_ip(),
+                user_agent=self.headers.get("User-Agent", ""),
+            )
+        elif role == "merchant":
+            write_operation_log(
+                "info", "登录", "商家登录成功", actor=stored_name,
+                actor_id=user["id"], detail="管理端商家入口登录", ip=self._client_ip(),
+                user_agent=self.headers.get("User-Agent", ""),
+            )
         self._send_json(200, {
             "ok": True,
             "token": token,
@@ -4715,6 +4903,14 @@ class Handler(BaseHTTPRequestHandler):
                     "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
                     (user["id"], current_digest),
                 )
+        if str(user["role"] or "user") == "admin":
+            write_operation_log(
+                "info", "管理员操作", "修改管理员密码",
+                actor=str(user["username"] or ""), actor_id=user["id"],
+                target="/api/account/password", detail="POST /api/account/password",
+                ip=self._client_ip(), user_agent=self.headers.get("User-Agent", ""),
+                status_code=200,
+            )
         self._send_json(200, {"ok": True})
 
     # ---------- 管理员接口 ----------
@@ -4854,6 +5050,86 @@ class Handler(BaseHTTPRequestHandler):
         with DB_LOCK:
             DB.execute("UPDATE alerts SET seen = 1 WHERE seen = 0")
         self._send_json(200, {"ok": True})
+
+    def _api_admin_operation_logs(self, query):
+        self._require_admin()
+        category = str((query.get("category") or [""])[0] or "").strip()
+        level = str((query.get("level") or [""])[0] or "").strip().lower()
+        keyword = str((query.get("q") or [""])[0] or "").strip()
+        try:
+            limit = int((query.get("limit") or ["100"])[0])
+        except (TypeError, ValueError):
+            limit = 100
+        limit = max(1, min(limit, 300))
+        clauses = []
+        params = []
+        if category:
+            clauses.append("category = ?")
+            params.append(category)
+        if level in ("info", "warn", "error"):
+            clauses.append("level = ?")
+            params.append(level)
+        if keyword:
+            needle = keyword.lower()
+            clauses.append(
+                "(instr(lower(action), ?) > 0 OR instr(lower(actor), ?) > 0 "
+                "OR instr(lower(target), ?) > 0 OR instr(lower(detail), ?) > 0 "
+                "OR instr(lower(ip), ?) > 0)"
+            )
+            params.extend([needle] * 5)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with DB_LOCK:
+            rows = DB.execute(
+                "SELECT id, created_at, level, category, action, actor, actor_id, "
+                "target, detail, ip, user_agent, status_code FROM operation_logs"
+                + where + " ORDER BY id DESC LIMIT ?",
+                params + [limit],
+            ).fetchall()
+            total_row = DB.execute(
+                "SELECT COUNT(*) AS count FROM operation_logs" + where, params
+            ).fetchone()
+            category_rows = DB.execute(
+                "SELECT category, COUNT(*) AS count FROM operation_logs GROUP BY category"
+            ).fetchall()
+            level_rows = DB.execute(
+                "SELECT level, COUNT(*) AS count FROM operation_logs GROUP BY level"
+            ).fetchall()
+        level_names = {"info": "信息", "warn": "警告", "error": "错误"}
+        items = [
+            {
+                "id": row["id"],
+                "createdAt": iso_utc(safe_int(row["created_at"])),
+                "level": row["level"] or "info",
+                "levelLabel": level_names.get(row["level"] or "info", row["level"] or "信息"),
+                "category": row["category"] or "系统",
+                "action": row["action"] or "",
+                "actor": row["actor"] or "",
+                "actorId": row["actor_id"],
+                "target": row["target"] or "",
+                "detail": row["detail"] or "",
+                "ip": row["ip"] or "",
+                "userAgent": row["user_agent"] or "",
+                "statusCode": safe_int(row["status_code"]),
+            }
+            for row in rows
+        ]
+        self._send_json(200, {
+            "ok": True,
+            "items": items,
+            "total": safe_int(total_row["count"]) if total_row else 0,
+            "limit": limit,
+            "categories": [
+                {"id": row["category"] or "系统", "count": safe_int(row["count"])}
+                for row in category_rows
+            ],
+            "levels": [
+                {"id": row["level"] or "info",
+                 "label": level_names.get(row["level"] or "info", row["level"] or "信息"),
+                 "count": safe_int(row["count"])}
+                for row in level_rows
+            ],
+            "serverTime": iso_utc(now_ts()),
+        })
 
     def _api_admin_users(self, query, admin):
         keyword = str((query.get("q") or [""])[0] or "").strip().lower()
@@ -10908,6 +11184,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_me(query)
             elif path == "/api/admin/overview":
                 self._api_admin_overview()
+            elif path == "/api/admin/operation-logs":
+                self._api_admin_operation_logs(query)
             elif path == "/api/admin/settings":
                 self._api_admin_settings()
             elif path == "/api/admin/app-bans":
@@ -11169,6 +11447,10 @@ def main():
     init_db()
     bootstrap_admin()
     materialize_binary_uploads()
+    write_operation_log(
+        "info", "系统", "服务启动",
+        detail="玉城 server listening on %s:%s" % (HOST, PORT),
+    )
     for worker, name in (
         (mail_worker_loop, "mail-worker"),
         (feedback_cleanup_loop, "feedback-cleanup"),

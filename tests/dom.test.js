@@ -977,28 +977,28 @@ async function main() {
     });
     click(d, '[data-tab="me"]');
     assert.match(el(d, '#meContent').textContent, /关于与更新/);
-    assert.match(el(d, '#meContent').textContent, /v2\.5/);
+    assert.match(el(d, '#meContent').textContent, /v2\.6/);
     assert.match(el(d, '#meContent').textContent, /开源仓库/);
 
     click(d, '#meContent [data-action="check-update"]');
     assert.ok(calls.check >= 1);
     const release = {
-      tag_name: 'v2.6',
-      name: 'v2.6',
+      tag_name: 'v2.7',
+      name: 'v2.7',
       body: '- 新增渠道\n- 修复问题',
       assets: [{
-        name: 'jingji-dadan-2.6.apk',
-        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.6/jingji-dadan-2.6.apk'
+        name: 'jingji-dadan-2.7.apk',
+        browser_download_url: 'https://github.com/xihayyy/jingji-dadan/releases/download/v2.7/jingji-dadan-2.7.apk'
       }]
     };
     w.__onUpdateResult(JSON.stringify({ ok: true, status: 200, body: JSON.stringify(release) }));
-    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.6/);
+    assert.match(el(d, '#meContent').textContent, /发现新版本 v2\.7/);
     assert.match(el(d, '#meContent').textContent, /新增渠道/);
     assert.match(el(d, '#meContent').textContent, /下载更新/);
 
     click(d, '#meContent [data-action="download-update"]');
     assert.equal(calls.downloads.length, 1);
-    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.6.apk');
+    assert.equal(calls.downloads[0][1], 'jingji-dadan-2.7.apk');
     assert.match(el(d, '#meContent').textContent, /重新下载更新/);
 
     click(d, '#meContent [data-action="open-github"]');
@@ -1306,7 +1306,7 @@ async function main() {
     assert.ok(posted);
     assert.equal(posted.body.category, '功能建议');
     assert.equal(posted.body.content, '申请一个合作入驻入口');
-    assert.equal(posted.body.appVersion, '2.5');
+    assert.equal(posted.body.appVersion, '2.6');
     assert.ok(String(posted.body.deviceId || '').length >= 8);
     assert.match(w.localStorage.getItem('jingji.feedback.tickets.v1') || '', /ticket-0123456789abcdef/);
     dom.window.close();
@@ -1337,7 +1337,7 @@ async function main() {
     const reported = calls.find((call) => call.url === '/api/risk/events');
     assert.ok(reported.body.clientId);
     assert.match(reported.body.events[0].message, /测试脚本异常/);
-    assert.equal(reported.body.events[0].appVersion, '2.5');
+    assert.equal(reported.body.events[0].appVersion, '2.6');
     dom.window.close();
   });
 
@@ -1349,7 +1349,7 @@ async function main() {
         if (call.url === '/api/guest/id') return { ok: true, publicId: '99887766' };
         if (call.url === '/api/risk/events') return { ok: true };
         if (call.url.startsWith('/api/announcements')) return { items: [] };
-        if (call.url === '/api/version') return { version: '2.5', versionCode: 19 };
+        if (call.url === '/api/version') return { version: '2.6', versionCode: 20 };
         if (call.url === '/api/mall/catalog') return { stores: [], items: [] };
         return {};
       });
@@ -1709,11 +1709,42 @@ async function main() {
   await test('微信分享元信息覆盖首页、下载页和商城入口，且都带分享封面', async () => {
     ['index.html', 'open.html', 'mall.html'].forEach((name) => {
       const html = fs.readFileSync(path.join(ROOT, 'app', name), 'utf8');
-      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.png\?v=2\.5"/, name);
+      assert.match(html, /property="og:image" content="https:\/\/jingji-dadan\.go\.altare\.global\/share-cover\.png\?v=2\.6"/, name);
       assert.match(html, /property="og:image:width" content="600"/, name);
       assert.match(html, /property="og:image:height" content="600"/, name);
       assert.match(html, /property="og:title" content="玉城/, name);
     });
+  });
+
+  await test('正式服长按文字不弹出系统选择菜单，输入框仍可编辑和复制', () => {
+    const { dom, w, d } = createApp(null);
+    const card = el(d, '#mallContent');
+    const context = new w.Event('contextmenu', { bubbles: true, cancelable: true });
+    card.dispatchEvent(context);
+    assert.equal(context.defaultPrevented, true);
+    const select = new w.Event('selectstart', { bubbles: true, cancelable: true });
+    card.dispatchEvent(select);
+    assert.equal(select.defaultPrevented, true);
+
+    const input = d.createElement('input');
+    d.body.appendChild(input);
+    const inputContext = new w.Event('contextmenu', { bubbles: true, cancelable: true });
+    input.dispatchEvent(inputContext);
+    assert.equal(inputContext.defaultPrevented, false);
+    const inputSelect = new w.Event('selectstart', { bubbles: true, cancelable: true });
+    input.dispatchEvent(inputSelect);
+    assert.equal(inputSelect.defaultPrevented, false);
+
+    const image = d.createElement('img');
+    d.body.appendChild(image);
+    const imageContext = new w.Event('contextmenu', { bubbles: true, cancelable: true });
+    image.dispatchEvent(imageContext);
+    assert.equal(imageContext.defaultPrevented, false);
+
+    const css = fs.readFileSync(path.join(ROOT, 'app/style.css'), 'utf8');
+    assert.match(css, /body \*[\s\S]*?-webkit-user-select:\s*none/);
+    assert.match(css, /input,[\s\S]*?-webkit-user-select:\s*text/);
+    dom.window.close();
   });
 
   console.log('\n' + passed + ' DOM tests passed');

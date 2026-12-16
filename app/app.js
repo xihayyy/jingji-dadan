@@ -3,7 +3,7 @@
   'use strict';
 
   var L = window.LedgerLogic;
-  var APP_VERSION = '2.5';
+  var APP_VERSION = '2.6';
   var GITHUB_OWNER = 'xihayyy';
   var GITHUB_REPO = 'jingji-dadan';
   var GITHUB_REPO_URL = 'https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO;
@@ -77,6 +77,36 @@
     var token = appToken();
     if (token) next['X-Jingji-App'] = token;
     return next;
+  }
+
+  function blockLongPressSelectionMenu() {
+    function editableTarget(target) {
+      var node = target && target.nodeType === 1 ? target : target && target.parentElement;
+      if (!node || !node.closest) return false;
+      return !!node.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]');
+    }
+    function imageTarget(target) {
+      var node = target && target.nodeType === 1 ? target : target && target.parentElement;
+      return !!(node && node.closest && node.closest('img'));
+    }
+    function clearSelection() {
+      try {
+        var selection = window.getSelection && window.getSelection();
+        if (selection && selection.removeAllRanges) selection.removeAllRanges();
+      } catch (err) {
+        /* 忽略旧 WebView 不支持选区 API 的情况 */
+      }
+    }
+    function block(event) {
+      if (editableTarget(event.target)) return;
+      /* 保留图片长按，供保存二维码图片使用。 */
+      if (event.type === 'contextmenu' && imageTarget(event.target)) return;
+      event.preventDefault();
+      clearSelection();
+    }
+    ['contextmenu', 'selectstart', 'longpress'].forEach(function (name) {
+      document.addEventListener(name, block, true);
+    });
   }
 
   function applyAppSignature(method, path, bodyText, headers) {
@@ -4955,7 +4985,7 @@
     var contact = supportState.contact || {};
     var qr = String(contact.qrPath || '/support-contact-qr.png');
     qr = publicAssetUrl(qr);
-    if (qr.indexOf('?') < 0) qr += '?v=2.5';
+    if (qr.indexOf('?') < 0) qr += '?v=2.6';
     var humanContact = String(contact.humanContact || contact.expedite || '');
     var online = contact.humanOnline !== false && supportState.humanOnline !== false;
     var html = '';
@@ -7476,6 +7506,7 @@
   }
 
   function init() {
+    blockLongPressSelectionMenu();
     if (hasNativeAppToken() && !appToken()) {
       lockNativeApp('当前安装包未能通过官方完整性校验。请从官方渠道下载最新版；校验失败时不能继续使用。');
       return;

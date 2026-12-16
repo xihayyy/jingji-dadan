@@ -38,6 +38,27 @@ body {
   min-height: 100%;
 }
 
+html,
+body,
+body * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+img {
+  -webkit-touch-callout: default;
+}
+
 * {
   -webkit-tap-highlight-color: transparent;
 }
@@ -4067,4 +4088,78 @@ body {
   .bottom-nav-btn {
     min-height: 56px;
   }
+}
+
+.log-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.log-filters .field-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  height: 40px;
+  background: #fff;
+}
+
+.log-filters select.field-input {
+  flex: 0 1 130px;
+}
+
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.log-row {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.log-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.log-head strong {
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.log-head time {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.log-meta {
+  margin-top: 6px;
+  color: var(--ink-2);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.log-detail {
+  margin: 5px 0 0;
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.log-agent {
+  margin: 4px 0 0;
+  color: var(--ink-3);
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }

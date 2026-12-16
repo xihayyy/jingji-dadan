@@ -53,7 +53,7 @@ public class MainActivity extends Activity {
     private static final String API_BASE_URL = "https://" + ADMIN_HOST;
     private static final String ADMIN_APP_CHALLENGE_API = API_BASE_URL + "/api/admin-app/challenge";
     private static final String ADMIN_APP_VERIFY_API = API_BASE_URL + "/api/admin-app/verify";
-    private static final String ADMIN_USER_AGENT = "JingjiDadanAdmin/1.43";
+    private static final String ADMIN_USER_AGENT = "JingjiDadanAdmin/1.44";
     private static final String GUARD_RETRY_URL = "jingjiadmin://retry";
     private static final String GUARD_RETRY_LINK = "javascript:void(location.href='" + GUARD_RETRY_URL + "')";
 

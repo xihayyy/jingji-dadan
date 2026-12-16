@@ -161,6 +161,15 @@ function createMock() {
     }],
     merchantToken: 'C'.repeat(43)
   };
+  mock.operationLogs = [{
+    id: 2, createdAt: now, level: 'info', levelLabel: '信息', category: '管理员操作',
+    action: '保存系统设置', actor: 'admin', actorId: 1, target: '/api/admin/settings',
+    detail: 'PUT /api/admin/settings', ip: '127.0.0.1', userAgent: 'AdminTest/1.0', statusCode: 200
+  }, {
+    id: 1, createdAt: now, level: 'warn', levelLabel: '警告', category: '安全',
+    action: '管理员登录失败', actor: 'admin', actorId: null, target: '/api/login',
+    detail: '用户名或密码错误', ip: '127.0.0.1', userAgent: 'AdminTest/1.0', statusCode: 0
+  }];
   summary.deviceBonus = 0;
   summary.effectiveDeviceRegistrationLimit = mock.deviceLimit;
   mock.guests = [{
@@ -266,6 +275,23 @@ function createMock() {
           createdAt: now, seen: mock.unread === 0
         }],
         unreadAlertCount: mock.unread
+      });
+    }
+    if (method === 'GET' && pathname === '/api/admin/operation-logs') {
+      const category = parsed.searchParams.get('category') || '';
+      const level = parsed.searchParams.get('level') || '';
+      const q = (parsed.searchParams.get('q') || '').toLowerCase();
+      const items = mock.operationLogs.filter((item) => {
+        if (category && item.category !== category) return false;
+        if (level && item.level !== level) return false;
+        if (q && ![item.action, item.actor, item.detail, item.ip].join(' ').toLowerCase().includes(q)) return false;
+        return true;
+      });
+      return respond(200, {
+        ok: true, items, total: items.length, limit: 150,
+        categories: [{ id: '管理员操作', count: 1 }, { id: '安全', count: 1 }],
+        levels: [{ id: 'info', label: '信息', count: 1 }, { id: 'warn', label: '警告', count: 1 }],
+        serverTime: now
       });
     }
     if (method === 'POST' && pathname === '/api/admin/alerts/read') {
@@ -1616,6 +1642,72 @@ async function main() {
     assert.match(el(merchantApp.d, '#adminSubnav').textContent, /订单/);
     assert.doesNotMatch(el(merchantApp.d, '#adminSubnav').textContent, /争议处理/);
     merchantApp.dom.window.close();
+  });
+
+  await test('管理端系统页可查看服务器操作日志并筛选', async () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    setInput(w, '#loginUser', 'admin');
+    setInput(w, '#loginPass', 'admin123');
+    click(d, '#loginBtn');
+    await waitFor(() => d.querySelectorAll('#usersArea .user-card').length === 2);
+
+    click(d, '#adminBottomNav [data-tab="system"]');
+    await waitFor(() => d.querySelector('#adminSubnav [data-view="logs"]'));
+    assert.match(el(d, '#adminSubnav').textContent, /操作日志/);
+    click(d, '#adminSubnav [data-view="logs"]');
+    await waitFor(() => d.querySelectorAll('#logsArea .log-row').length === 2);
+    assert.match(el(d, '#main h1').textContent, /操作日志/);
+    assert.match(el(d, '#logSummary').textContent, /共 2 条/);
+    assert.match(el(d, '#logsArea').textContent, /保存系统设置/);
+    assert.match(el(d, '#logsArea').textContent, /管理员登录失败/);
+    assert.match(el(d, '#logsArea').textContent, /操作人：admin/);
+    assert.match(el(d, '#logsArea').textContent, /IP：127\.0\.0\.1/);
+    assert.match(el(d, '#logsArea').textContent, /警告/);
+
+    const category = el(d, '#logCategoryFilter');
+    category.value = '安全';
+    category.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await waitFor(() => d.querySelectorAll('#logsArea .log-row').length === 1);
+    assert.match(el(d, '#logsArea').textContent, /管理员登录失败/);
+    assert.doesNotMatch(el(d, '#logsArea').textContent, /保存系统设置/);
+    assert.ok(mock.calls.some((call) => call.method === 'GET' &&
+      call.url.indexOf('/api/admin/operation-logs') === 0 &&
+      call.url.indexOf('category=' + encodeURIComponent('安全')) > -1));
+    dom.window.close();
+  });
+
+  await test('管理端长按文字不弹出系统选择菜单，输入框和二维码图片保留长按', () => {
+    const mock = createMock();
+    const { dom, w, d } = createApp(mock);
+    const price = d.createElement('div');
+    price.textContent = '¥1.00-¥5.00 /星';
+    d.body.appendChild(price);
+    const context = new w.Event('contextmenu', { bubbles: true, cancelable: true });
+    price.dispatchEvent(context);
+    assert.equal(context.defaultPrevented, true);
+    const select = new w.Event('selectstart', { bubbles: true, cancelable: true });
+    price.dispatchEvent(select);
+    assert.equal(select.defaultPrevented, true);
+
+    const input = el(d, '#loginUser');
+    const inputContext = new w.Event('contextmenu', { bubbles: true, cancelable: true });
+    input.dispatchEvent(inputContext);
+    assert.equal(inputContext.defaultPrevented, false);
+    const inputSelect = new w.Event('selectstart', { bubbles: true, cancelable: true });
+    input.dispatchEvent(inputSelect);
+    assert.equal(inputSelect.defaultPrevented, false);
+
+    const image = d.createElement('img');
+    d.body.appendChild(image);
+    const imageContext = new w.Event('contextmenu', { bubbles: true, cancelable: true });
+    image.dispatchEvent(imageContext);
+    assert.equal(imageContext.defaultPrevented, false);
+
+    const css = fs.readFileSync(path.join(ROOT, 'admin/admin.css'), 'utf8');
+    assert.match(css, /body \*[\s\S]*?-webkit-user-select:\s*none/);
+    assert.match(css, /input,[\s\S]*?-webkit-user-select:\s*text/);
+    dom.window.close();
   });
 
   console.log('\n' + passed + ' admin tests passed');

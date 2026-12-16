@@ -1307,6 +1307,50 @@ class ServerTest(unittest.TestCase):
             ), "管理端账号分类筛选结果不正确")
             self.assertGreaterEqual(users["classes"]["all"], users["classes"][account_class])
 
+    def test_admin_operation_logs(self):
+        status, _headers, body = self.request("GET", "/api/admin/operation-logs")
+        self.assertEqual(status, 401, body)
+
+        admin = self.admin_login()
+        status, _headers, body = self.request(
+            "GET", "/api/admin/operation-logs?category=" + urllib.parse.quote("登录"),
+            token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(any(item["action"] == "管理员登录成功" for item in body["items"]))
+        self.assertGreaterEqual(body["total"], 1)
+
+        status, _headers, body = self.request(
+            "PUT", "/api/admin/settings", {"deviceRegistrationLimit": 2}, token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request(
+            "GET", "/api/admin/operation-logs?category=" + urllib.parse.quote("管理员操作") +
+            "&q=" + urllib.parse.quote("保存系统设置"),
+            token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(any(
+            item["action"] == "保存系统设置" and item["actor"] == self.admin_username
+            for item in body["items"]
+        ))
+
+        status, _headers, _body = self.request("POST", "/api/login", {
+            "username": self.admin_username,
+            "password": "definitely-wrong-password",
+            "portal": "admin",
+        })
+        self.assertEqual(status, 401)
+        status, _headers, body = self.request(
+            "GET", "/api/admin/operation-logs?level=warn&q=" + urllib.parse.quote("管理员登录失败"),
+            token=admin,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(any(
+            item["action"] == "管理员登录失败" and item["actor"] == self.admin_username
+            for item in body["items"]
+        ))
+
     def test_admin_device_registration_limit_is_enforced(self):
         admin = self.admin_login()
         status, _headers, body = self.request(
